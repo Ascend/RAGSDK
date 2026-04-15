@@ -370,16 +370,16 @@ class GraphRAGModel(QABaseModel):
         
         # Get graph contexts with timing
         start_time = time.time()
-        triples = self.get_contexts_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
-        return triples
+        triples = self.get_triples_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
+        contexts = self.construct_context_from_triples(triples)
 
-        # context_time = (time.time() - start_time) * 1000
-        #
-        # if context_time > 100:  # Only log timing if it's slow(>100ms)
-        #     logger.debug(f"Context retrieval: {context_time:.4f}ms for {len(contexts)} contexts")
-        #
-        # # Rerank contexts
-        # return self._rerank(contexts, question) if contexts else []
+        context_time = (time.time() - start_time) * 1000
+
+        if context_time > 100:  # Only log timing if it's slow(>100ms)
+            logger.debug(f"Context retrieval: {context_time:.4f}ms for {len(contexts)} contexts")
+
+        # Rerank contexts
+        return self._rerank(contexts, question) if contexts else []
 
     def _generate_answers_batch(self, prompts: List[str]) -> List[str]:
         """Generate answers for all prompts in parallel."""

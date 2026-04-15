@@ -321,7 +321,7 @@ class GraphRAGPipeline:
                     attributes = {**attributes, "number_id": i + 1}
                     nodes[index] = attributes
 
-        return {"entity": entities_list, "nodes": nodes, "links": links}
+        return {"entity": entities_list[0], "nodes": nodes, "links": links}
 
     def as_retriever(self, **kwargs):
         self._setup_save_path(self.graph_name)
