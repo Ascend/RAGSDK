@@ -56,6 +56,7 @@ class Text2TextLLM(LLM):
     model_name: str = Field(min_length=1, max_length=MAX_MODEL_NAME_LENGTH)
     llm_config: LLMParameterConfig = LLMParameterConfig()
     client_param: ClientParam = ClientParam()
+    token: str = Field(min_length=1, max_length=MAX_URL_LENGTH)
 
     @property
     def _client(self):
@@ -84,7 +85,8 @@ class Text2TextLLM(LLM):
         request_body = self._get_request_body(query, sys_messages, role, llm_config)
         request_body["stream"] = False
         response = self._client.post(url=self.base_url, body=json.dumps(request_body),
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": f"Bearer {self.token}"})
         if response.success:
             try:
                 data = json.loads(response.data)

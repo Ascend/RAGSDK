@@ -203,8 +203,8 @@ class GraphRAGModel(QABaseModel):
             self._build_neighbor_subgraph(nodes, n)
             triples = self._extract_edges_with_attributes()
         if not self.use_text:
-            return [f"{u} {r} {v}" for u, r, v in triples]
-
+            # return [f"{u} {r} {v}" for u, r, v in triples]
+            return triples
         text_nodes = []
         seen = set()
         for _, r, v in triples:
@@ -250,6 +250,36 @@ class GraphRAGModel(QABaseModel):
         
         # Step 4: Generate answers in parallel
         return all_contexts if retrieve_only else self._generate_answers_batch(prompts)
+
+    @validate_params(questions=dict(validator=lambda x: isinstance(x, list) and len(x) < 10000,
+                                    message="questions must be a list and its length less than 10000"))
+    def generate_new(self, questions: List[str], max_triples: int = 150):
+        """
+        Generates answers for a list of questions using graph-based retrieval and LLM.
+
+        Args:
+            questions: List of question strings.
+            max_triples: Maximum number of triples to include in the prompt.
+
+        Returns:
+            List of generated responses.
+        """
+        logger.info("Generating using graph...")
+
+        # Step 1: Extract entities from all questions
+        entities_list = self._extract_entities_batch(questions)
+
+        # Step 2: Retrieve nodes for all unique entities
+        entity_to_nodes = self._retrieve_nodes_batch(entities_list)
+
+        retrieved_nodes = self._gather_nodes_for_question(entities_list[0], entity_to_nodes)
+
+        triples = self.get_contexts_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
+        # Step 3: get all subgraph
+        # prompts, all_contexts = self._prepare_prompts_batch(questions, entities_list, entity_to_nodes, max_triples)
+
+        # Step 4: Generate answers in parallel
+        return entities_list, entity_to_nodes, triples
 
     def _extract_entities_batch(self, questions: List[str]) -> List[List[str]]:
         """Extract entities from all questions in parallel."""
@@ -313,14 +343,16 @@ class GraphRAGModel(QABaseModel):
         
         # Get graph contexts with timing
         start_time = time.time()
-        contexts = self.get_contexts_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
-        context_time = (time.time() - start_time) * 1000
-        
-        if context_time > 100:  # Only log timing if it's slow(>100ms)
-            logger.debug(f"Context retrieval: {context_time:.4f}ms for {len(contexts)} contexts")
-        
-        # Rerank contexts
-        return self._rerank(contexts, question) if contexts else []
+        triples = self.get_contexts_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
+        return triples
+
+        # context_time = (time.time() - start_time) * 1000
+        #
+        # if context_time > 100:  # Only log timing if it's slow(>100ms)
+        #     logger.debug(f"Context retrieval: {context_time:.4f}ms for {len(contexts)} contexts")
+        #
+        # # Rerank contexts
+        # return self._rerank(contexts, question) if contexts else []
 
     def _generate_answers_batch(self, prompts: List[str]) -> List[str]:
         """Generate answers for all prompts in parallel."""

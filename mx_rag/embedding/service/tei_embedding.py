@@ -46,12 +46,14 @@ class TEIEmbedding(Embeddings):
         embed_mode=dict(validator=lambda x: isinstance(x, str) and x in ('dense', 'sparse'),
                         message=f"param must be str and in ('dense', 'sparse')"),
     )
-    def __init__(self, url: str, client_param=ClientParam(), embed_mode: str = 'dense'):
+    def __init__(self, url: str, client_param=ClientParam(), embed_mode: str = 'dense', token="", model_name=""):
         self.url = url.rstrip("/")
         self.embed_mode = embed_mode
         self.client = None
+        self.model_name = model_name
         self.headers = {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'Authorization': f'Bearer {token}'
         }
         try:
             self.client = RequestUtils(client_param=client_param)
@@ -97,7 +99,7 @@ class TEIEmbedding(Embeddings):
                 raise ValueError('tei response return data with different size')
             data = resp_data
 
-        elif self.url.endswith('/v1/embeddings'):
+        elif self.url.endswith('/embeddings'):
             if "data" not in resp_data:
                 raise ValueError('tei response has no data field')
 
@@ -138,9 +140,9 @@ class TEIEmbedding(Embeddings):
 
             request_body = {}
             if self.url.endswith('/embed') or self.url.endswith('/embed_sparse'):
-                request_body = {'inputs': texts_batch, 'truncate': True}
-            elif self.url.endswith('/v1/embeddings'):
-                request_body = {'input': texts_batch}
+                request_body = {'inputs': texts_batch, 'truncate': True, 'model': self.model_name}
+            elif self.url.endswith('/embeddings'):
+                request_body = {'input': texts_batch, 'model': self.model_name}
 
             resp = self.client.post(self.url, json.dumps(request_body), headers=self.headers)
 

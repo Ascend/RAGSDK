@@ -44,11 +44,14 @@ class TEIReranker(Reranker):
         client_param=dict(validator=lambda x: isinstance(x, ClientParam),
                           message="param must be instance of ClientParam")
     )
-    def __init__(self, url: str, k: int = 1, client_param=ClientParam()):
+    def __init__(self, url: str, k: int = 1, client_param=ClientParam(), token: str = "", model_name: str = ""):
         super(TEIReranker, self).__init__(k)
         self.url = url.rstrip("/")
         self.client = None
-        self.headers = {'Content-Type': 'application/json'}
+        self.token = token
+        self.model_name = model_name
+        self.headers = {'Content-Type': 'application/json',
+                        'Authorization': f'Bearer {self.token}'}
         try:
             self.client = RequestUtils(client_param=client_param)
         except FileCheckError as e:
@@ -138,9 +141,14 @@ class TEIReranker(Reranker):
             request_body = {}
 
             if self.url.endswith('/v1/rerank'):
-                request_body = {'query': query, 'documents': texts_batch}
+                request_body = {'query': query,
+                                'documents': texts_batch,
+                                'model': self.model_name}
             elif self.url.endswith('/rerank'):
-                request_body = {'query': query, 'texts': texts_batch, 'truncate': True}
+                request_body = {'query': query,
+                                'texts': texts_batch,
+                                'truncate': True,
+                                'model': self.model_name}
 
             resp = self.client.post(self.url, json.dumps(request_body), headers=self.headers)
             if resp.success:

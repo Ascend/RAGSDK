@@ -193,6 +193,9 @@ class GraphRAGPipeline:
             merger.merge(relations, lang)
             merger.save_graph(self.graph_save_path, self.encrypt_fn)
 
+            self._setup_save_path(self.graph_name)
+            self._setup_graph()
+
             if self.conceptualize:
                 self._process_concepts_and_clusters(lang, top_k, threshold, max_workers, batch_size)
             logger.info("Graph built successfully")
@@ -205,6 +208,16 @@ class GraphRAGPipeline:
         except Exception as e:
             raise GraphRAGError("Graph building failed") from e
 
+    def delete_graph(
+            self,
+            **kwargs,
+    ):
+        self.graph.delete_graph()
+
+        self.node_vector_store.drop_collection()
+        if self.concept_vector_store is not None:
+            self.concept_vector_store.drop_collection()
+
     @validate_params(
         question=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
                       message=f"param must be a str and its length meets (0, {TEXT_MAX_LEN}]"))
@@ -212,7 +225,101 @@ class GraphRAGPipeline:
         if self.graph.number_of_nodes() == 0:
             raise GraphRAGError("Empty graph, first build the graph")
 
-        return self.as_retriever(**kwargs).invoke(question)
+        contexts = self.as_retriever(**kwargs).invoke(question)
+        links =[]
+        nodes = []
+        seen_nodes = set()
+
+        for context in contexts:
+            elements = context.split("-->")
+            if len(elements) != 3:
+                logger.warning(f"current context no meet u-->r--v")
+                continue
+            u, r, v = elements[0], elements[1], elements[2]
+            u_attributes = self.graph.get_node_attributes(u)
+            v_attributes = self.graph.get_node_attributes(v)
+            link =   {"relation": r,"source": u,"target": v}
+            links.append(link)
+            if u not in seen_nodes:
+                seen_nodes.add(u)
+                nodes.append({"name":u, "attributes": u_attributes})
+            if v not in seen_nodes:
+                seen_nodes.add(v)
+                nodes.append({"name":v, "attributes": v_attributes})
+
+        return {"nodes": nodes, "links": links}
+
+    def retrieve_graph_new(self, question: str, **kwargs):
+        if self.graph.number_of_nodes() == 0:
+            raise GraphRAGError("Empty graph, first build the graph")
+
+        use_text = kwargs.pop("use_text", True)
+        batch_size = kwargs.pop("batch_size", 4)
+        similarity_tail_threshold = kwargs.pop("similarity_tail_threshold", 0.0)
+        retrieval_top_k = kwargs.pop("retrieval_top_k", 40)
+        reranker_top_k = kwargs.pop("reranker_top_k", 20)
+        subgraph_depth = kwargs.pop("subgraph_depth", 2)
+        node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
+        if self.conceptualize:
+            concept_vector_store_wrapper = VectorStoreWrapper(vector_store=self.concept_vector_store)
+        else:
+            concept_vector_store_wrapper = None
+
+        rag_model = GraphRAGModel(
+            llm=self.llm, llm_config=self.llm.llm_config,
+            embed_func=self.embedding_model.embed_documents,
+            graph_store=self.graph,
+            vector_store=node_vector_store_wrapper,
+            vector_store_concept=concept_vector_store_wrapper,
+            reranker=self.rerank_model,
+            use_text=use_text,
+            batch_size=batch_size,
+            similarity_tail_threshold=similarity_tail_threshold,
+            retrieval_top_k=retrieval_top_k,
+            reranker_top_k=reranker_top_k,
+            subgraph_depth=subgraph_depth
+        )
+
+        entities_list, entity_to_nodes, triples = rag_model.generate_new([question])
+        links = []
+        nodes = []
+
+        nodes_index = {}
+        index = 0
+        for triple in triples:
+            u, r, v = triple
+
+            u_attributes = self.graph.get_node_attributes(u)
+            v_attributes = self.graph.get_node_attributes(v)
+            link = {"source": u, "target": v, "relation": r, }
+            links.append(link)
+
+            if nodes_index.get(u, -1) == -1:
+                nodes_index[u] = index
+                nodes.append({"name": u, "attributes": u_attributes})
+                index = index + 1
+            if nodes_index.get(v, -1) == -1:
+                nodes_index[v] = index
+                nodes.append({"name": v, "attributes": v_attributes})
+                index = index + 1
+
+        logger.info(f"-------------------entities_list:{entities_list}")
+        for entity in set(entities_list[0]):
+            nodes.append({"name": entity, "attributes": {"type": "sub_question"}})
+            index = index + 1
+
+            nodes_retrieved_by_entity = entity_to_nodes[entity]
+            for i, node in enumerate(nodes_retrieved_by_entity):
+                link = {"source": entity, "target": node, "relation": "direct_connect", }
+                links.append(link)
+
+                if nodes_index.get(node, -1) != -1:
+                    index = nodes_index.get(node, -1)
+                    attributes = nodes[index]
+                    attributes = {**attributes, "number_id": i + 1}
+                    nodes[index] = attributes
+
+        return {"entity": entities_list, "nodes": nodes, "links": links}
 
     def as_retriever(self, **kwargs):
         self._setup_save_path(self.graph_name)

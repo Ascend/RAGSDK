@@ -42,6 +42,7 @@ class NetworkxGraph(GraphStore):
         """
         self.is_digraph = is_digraph
         self.graph: Union[nx.Graph, nx.DiGraph] = nx.DiGraph() if self.is_digraph else nx.Graph()
+        self.path = path
         if path:
             self._load_graph(path, decrypt_fn)
 
@@ -342,6 +343,18 @@ class NetworkxGraph(GraphStore):
         """
         self.graph = graph
         return self
+
+    def delete_graph(self):
+        edges = self.get_edges(with_data=False)
+        for edge in edges:
+            self.remove_edge(edge[0], edge[1])
+
+        nodes = self.get_nodes(with_data=False)
+        for node in nodes:
+            self.remove_node(node)
+
+        os.remove(self.path)
+        logger.info(f"delete graph successfully")
 
     def _load_graph(self, path: str, decrypt_fn: Callable) -> None:
         """

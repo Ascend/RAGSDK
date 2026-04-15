@@ -163,3 +163,7 @@ class GraphStore(ABC):
     @abstractmethod
     def save(self, output_path: str, encrypt_fn: Callable = None):
         pass
+
+    @abstractmethod
+    def delete_graph(self):
+        pass

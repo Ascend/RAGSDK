@@ -780,6 +780,15 @@ class OpenGaussGraph(GraphStore):
     ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
         raise NotImplementedError
 
+    def delete_graph(self):
+        edges = self.get_edges(with_data=False)
+        for edge in edges:
+            self.remove_edge(edge[0], edge[1])
+
+        nodes = self.get_nodes(with_data=False)
+        for node in nodes:
+            self.remove_node(node)
+
     def _get_node_index_definitions(self) -> List[Tuple[str, str, bool]]:
         """Get all node index definitions with their configurations."""
         return [
