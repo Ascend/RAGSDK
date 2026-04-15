@@ -79,11 +79,10 @@ TRIPLE_PROMPTS = {
 请从以下文本中提取所有重要实体及其关系，并严格遵守以下规则：
 
 ## 要求
-1. 实体必须为名词，尽量简洁，通常中文词语，包含两个及以上中文字符；  
-2. 关系必须为一个动词，准确描述“头实体”与“尾实体”之间的具体联系，且不得重复头、尾实体的字面信息；  
-3. 头实体与尾实体均不得为“是”，不得使用代词；
-4. 实体和关系不能为空字符串，不能为仅包含标点符号的字符串；
-4. 输出必须采用下列 JSON 格式，禁止添加、删除或修改任何字段：
+1. 实体必须为名词，不能使用代词，尽量简洁，通常为中文词语，包含两个及以上中文字符；  
+2. 关系必须为一个动词，准确描述“头实体”与“尾实体”之间的具体联系，且不得重复头、尾实体的字面信息；
+3. 实体和关系不能为空字符串，不能为仅包含标点符号的字符串；
+4. 输出必须严格遵循下列 JSON 格式，禁止添加、删除或修改任何字段：
 
 [
     {
@@ -147,7 +146,7 @@ TRIPLE_PROMPTS = {
 ## 要求
 1. 一句视为一个独立事件，保留原句，不做任何省略；
 2. 列出每个事件直接参与的所有实体，不重复、不遗漏；
-3. 输出严格使用下方 JSON 格式，不允许添加或删减字段。
+3. 输出严格遵循下列JSON 格式，不允许添加或删减字段。
 
 ## JSON 格式
 [
@@ -171,7 +170,7 @@ TRIPLE_PROMPTS = {
 3. 每个三元组中的“头事件”与“尾事件”均须为段落中完整原句，且语义对应具体、可独立理解。
 4. “头事件”和“尾事件”不能为空字符串，且不能重叠；
 4. 关系不能为空字符串；
-5. 输出严格使用下方 JSON 格式，不允许添加、删减或省略任何字段。  
+5. 输出严格遵循下列 JSON 格式，不允许添加、删减或省略任何字段。  
 
 ## JSON 格式  
 [
@@ -186,6 +185,18 @@ TRIPLE_PROMPTS = {
 
 """,
 }
+
+query_entity_exact_prompt = """
+## 目标
+请从以下文本中提取所有重要实体信息，并严格遵守以下规则：
+
+## 要求
+1. 实体必须为名词，不能使用代词，尽量简洁，通常为中文词语，包含两个及以上中文字符；  
+2. 如果存在多个实体，实体与实体之间用逗号隔开；
+## 待分析文本
+
+"""
+
 # --------------------------- API ---------------------------
 app = FastAPI()
 
@@ -346,19 +357,46 @@ async def retrieve(arg: RetrievalParam):
     score_threshold = arg.retrieval_setting.get("score_threshold", 3)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
-    # sub_graph = pipeline.retrieve_graph(question=arg.query,
-    #                                    similarity_tail_threshold=score_threshold,
-    #                                    retrieval_top_k=top_k,
-    #                                    reranker_top_k=top_k,
-    #                                    subgraph_depth = subgraph_depth,
-    #                                    use_text=False)
+
+    sub_graph  = pipeline.retrieve_graph_new(question=arg.query,
+                                            similarity_tail_threshold=score_threshold,
+                                            retrieval_top_k=top_k,
+                                            reranker_top_k=top_k,
+                                            subgraph_depth=subgraph_depth,
+                                            use_text=False,
+                                            entity_extract_prompt=query_entity_exact_prompt)
+
+    contexts = []
+    unique_texts = set()
+    nodes = sub_graph["nodes"]
+    for node in nodes:
+        text = node.get("attributes", {}).get("raw_text", "")
+        if text != "" and text not in unique_texts:
+            contexts.append(text)
+            unique_texts.add(text)
+
+    prompt = "。".join(contexts)
+
+    return JSONResponse(content=prompt)
+
+
+@app.post("/dify/query")
+async def retrieve(arg: RetrievalParam):
+    logger.info(f"doing retrieval")
+
+    top_k = int(arg.retrieval_setting.get("top_k", 3))
+    score_threshold = arg.retrieval_setting.get("score_threshold", 3)
+    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
+
     sub_graph = pipeline.retrieve_graph_new(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
                                             retrieval_top_k=top_k,
                                             reranker_top_k=top_k,
                                             subgraph_depth=subgraph_depth,
-                                            use_text=False)
+                                            use_text=False,
+                                            entity_extract_prompt=query_entity_exact_prompt)
     return JSONResponse(content=sub_graph)
+
 
 @app.delete("/dify/delete_graph")
 async def delete_graph():

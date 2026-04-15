@@ -259,6 +259,8 @@ class GraphRAGPipeline:
         retrieval_top_k = kwargs.pop("retrieval_top_k", 40)
         reranker_top_k = kwargs.pop("reranker_top_k", 20)
         subgraph_depth = kwargs.pop("subgraph_depth", 2)
+        entity_extract_prompt = kwargs.pop("entity_extract_prompt", "")
+
         node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
         if self.conceptualize:
             concept_vector_store_wrapper = VectorStoreWrapper(vector_store=self.concept_vector_store)
@@ -277,7 +279,8 @@ class GraphRAGPipeline:
             similarity_tail_threshold=similarity_tail_threshold,
             retrieval_top_k=retrieval_top_k,
             reranker_top_k=reranker_top_k,
-            subgraph_depth=subgraph_depth
+            subgraph_depth=subgraph_depth,
+            entity_extract_prompt=entity_extract_prompt
         )
 
         entities_list, entity_to_nodes, triples = rag_model.generate_new([question])

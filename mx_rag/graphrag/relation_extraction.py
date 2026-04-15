@@ -207,13 +207,26 @@ class LLMRelationExtractor:
     def query(self, docs: List[Document]) -> List[dict]:
         outputs = {key: [] for key in self.user_prompts}
 
+        def _chat_llm(prompt: str) -> str:
+            max_retries = 3
+            for attempt in range(max_retries):
+                res = self.llm.chat(prompt)
+                if res.strip():
+                    return res
+                elif attempt < max_retries - 1:  # 不是最后一次尝试
+                    logger.info(f"try {attempt + 1} times, get empty result, retry...")
+
+            logger.error(f"try {max_retries + 1} times failed, get empty result")
+            # 如果所有尝试都返回空结果
+            return ""
+
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             for key, user_prompt in self.user_prompts.items():
                 texts = [doc.page_content for doc in docs]
                 outputs[key] = list(
                     tqdm(
                         executor.map(
-                            lambda text: self.llm.chat(f"{user_prompt}{text}"), texts
+                            lambda text: _chat_llm(f"{user_prompt}{text}"), texts
                         ),
                         total=len(texts),
                         desc=f"Processing {key}",

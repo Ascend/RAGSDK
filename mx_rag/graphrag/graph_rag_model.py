@@ -78,7 +78,8 @@ class GraphRAGModel(QABaseModel):
         use_text: bool = False,
         batch_size=4,
         similarity_tail_threshold=0.3,
-        min_number_texts=3
+        min_number_texts=3,
+        entity_extract_prompt: str = ""
     ):
         """
         Initialize the GraphRAGModel with required components and configuration.
@@ -97,6 +98,7 @@ class GraphRAGModel(QABaseModel):
         self.batch_size = batch_size
         self.similarity_tail_threshold = similarity_tail_threshold
         self.min_number_text = min_number_texts
+        self.entity_extract_prompt = entity_extract_prompt
         self.node_names: List[str] = []
         self.text_nodes: List[str] = []
         self.concepts: List[str] = []
@@ -181,6 +183,31 @@ class GraphRAGModel(QABaseModel):
         except Exception as e:
             logger.error(f"Error: {e}")
             return []
+
+    def get_triples_for_nodes(self, nodes: List[str], n: int) -> List[str]:
+        if isinstance(self.graph, OpenGaussGraph):
+            triples = self.graph.subgraph(nodes, n)
+        else:
+            self._build_neighbor_subgraph(nodes, n)
+            triples = self._extract_edges_with_attributes()
+
+        return triples
+
+    def construct_context_from_triples(self, triples: List[str]) -> List[str]:
+        if not self.use_text:
+            return [f"{u} {r} {v}" for u, r, v in triples]
+
+        text_nodes = []
+        seen = set()
+        for _, r, v in triples:
+            if r == 'text_conclude' and v not in seen:
+                seen.add(v)
+                text_nodes.append(v)
+
+        if not text_nodes:
+            return []
+
+        return text_nodes
 
     @validate_params(nodes=dict(validator=lambda x: isinstance(x, list) and len(x) < 100000,
                                 message="nodes must be a list and its length less than 100000"),
@@ -274,7 +301,7 @@ class GraphRAGModel(QABaseModel):
 
         retrieved_nodes = self._gather_nodes_for_question(entities_list[0], entity_to_nodes)
 
-        triples = self.get_contexts_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
+        triples = self.get_triples_for_nodes(retrieved_nodes, self.subgraph_depth)[:max_triples]
         # Step 3: get all subgraph
         # prompts, all_contexts = self._prepare_prompts_batch(questions, entities_list, entity_to_nodes, max_triples)
 
@@ -507,11 +534,14 @@ class GraphRAGModel(QABaseModel):
         Returns:
             List of extracted entities.
         """
-        prompt = (
-            "Extract all named entities from the following question. "
-            "Return a comma-separated list of entities only, no explanations or extra text.\n"
-            f"Question: {question}"
-        )
+        if self.entity_extract_prompt != "":
+            prompt = f"{self.entity_extract_prompt} {question}"
+        else:
+            prompt = (
+                "Extract all named entities from the following question. "
+                "Return a comma-separated list of entities only, no explanations or extra text.\n"
+                f"Question: {question}"
+            )
         message = [{"role": "system", "content": "You are a helpful AI assistant."}]
         entity_response = self.llm.chat(prompt, message, llm_config=self.llm_config)
         entities = [e.strip() for e in entity_response.split(',') if len(e.strip()) > 0]
