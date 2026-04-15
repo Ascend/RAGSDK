@@ -69,7 +69,7 @@ CONFIG = {
         "port": "8888",
         "database": "postgres"
     },
-    "work_dir": "./",
+    "work_dir": "./data",
     "graph_name": "dify_graph",
 }
 
@@ -197,6 +197,15 @@ query_entity_exact_prompt = """
 
 """
 
+TEXT_RAG_TEMPLATE = """You are an assistant for question-answering tasks. 
+        Use the following pieces of retrieved context to answer the question. If you don't know the answer, just say that you don't know. 
+        Use three sentences maximum and keep the answer as concise and accurate as possible.
+        Do NOT repeat the question or output any other words.
+        Context: {context} 
+        Question: {question} 
+        Answer:
+"""
+
 # --------------------------- API ---------------------------
 app = FastAPI()
 
@@ -298,7 +307,8 @@ def init_global_pipeline():
     # 模型
     # rerank_model = get_reranker()
     embedding_model = get_embedding()
-
+    if not os.path.lexists(CONFIG["work_dir"]):
+        os.makedirs(CONFIG["work_dir"])
     # Pipeline
     pipeline = GraphRAGPipeline(
         CONFIG["work_dir"], llm, embedding_model, CONFIG["embedding"]["dim"],
@@ -349,7 +359,7 @@ class RetrievalParam(BaseModel):
     retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
-@app.post("/dify/retrieval")
+@app.post("/dify/query")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval")
 
@@ -375,17 +385,40 @@ async def retrieve(arg: RetrievalParam):
             contexts.append(text)
             unique_texts.add(text)
 
-    prompt = "。".join(contexts)
+    knowledge_context = "。".join(contexts)
 
-    return JSONResponse(content=prompt)
+    llm = Text2TextLLM(
+        base_url=CONFIG["llm"]["base_url"],
+        model_name=CONFIG["llm"]["model_name"],
+        llm_config=LLMParameterConfig(
+            max_tokens=CONFIG["llm"]["max_tokens"],
+            temperature=CONFIG["llm"]["temperature"],
+            top_p=CONFIG["llm"]["top_p"]
+        ),
+        client_param=ClientParam(timeout=CONFIG["llm"]["timeout"], use_http=True),
+        token=CONFIG["token"]
+    )
+    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    max_retries = 3
+    response = ""
+    for attempt in range(1, max_retries + 1):
+        response = llm.chat(prompt)
+        if response.strip():
+            break
+        logger.warning(f"Failed to get response, retry {attempt}")
+
+    if response == "":
+        logger.warning(f'No response from LLM after {max_retries} attempts.')
+
+    return JSONResponse(content=response)
 
 
-@app.post("/dify/query")
+@app.post("/dify/retrieval")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval")
 
     top_k = int(arg.retrieval_setting.get("top_k", 3))
-    score_threshold = arg.retrieval_setting.get("score_threshold", 3)
+    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
     sub_graph = pipeline.retrieve_graph_new(question=arg.query,
