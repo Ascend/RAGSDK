@@ -335,7 +335,7 @@ async def uploadfile(file: UploadFile):
 
 class RetrievalParam(BaseModel):
     query: str
-    retrieval_setting: Optional[dict] = {"top_k": 10, "score_threshold": 0.6, "subgraph_depth": 3}
+    retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
 @app.post("/dify/retrieval")
