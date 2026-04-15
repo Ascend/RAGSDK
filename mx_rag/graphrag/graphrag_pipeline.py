@@ -303,7 +303,6 @@ class GraphRAGPipeline:
                 nodes.append({"name": v, "attributes": v_attributes})
                 index = index + 1
 
-        logger.info(f"-------------------entities_list:{entities_list}")
         for entity in set(entities_list[0]):
             nodes.append({"name": entity, "attributes": {"type": "sub_question"}})
             index = index + 1
