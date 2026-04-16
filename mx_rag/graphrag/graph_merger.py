@@ -182,7 +182,7 @@ def process_event_relations(
     keys: Dict[str, str],
     raw_text: str,
     file_id: str
-) -> List[str]:
+) -> None:
     """
     Process and add event relations to the graph, and return all unique relations.
 
@@ -210,7 +210,7 @@ def process_event_relations(
                 graph, head.strip(), tail.strip(), rel.strip(), raw_text, file_id, EVENT_TYPE, EVENT_TYPE
             )
         else:
-            logger.warning("Invalid event relation format")
+            logger.warning("Invalid event relation because of one or more of (head, relation, tail) is empty")
 
 
 def process_event_entity_relations(
@@ -219,7 +219,7 @@ def process_event_entity_relations(
     keys: Dict[str, str],
     raw_text: str,
     file_id: str
-) -> List[str]:
+) -> None:
     """
     Process and add event-entity participation relations to the graph, and return all unique relations.
 

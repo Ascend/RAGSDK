@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details.
 """
 
 import concurrent.futures
+import re
 import time
 from collections import Counter
 from typing import Any, Callable, List, Optional, Set, Tuple
@@ -543,6 +544,6 @@ class GraphRAGModel(QABaseModel):
                 f"Question: {question}"
             )
         message = [{"role": "system", "content": "You are a helpful AI assistant."}]
-        entity_response = self.llm.chat(prompt, message, llm_config=self.llm_config)
-        entities = [e.strip() for e in entity_response.split(',') if len(e.strip()) > 0]
+        entity_response = self._call_llm_with_retry(prompt)
+        entities = [e.strip() for e in re.split('[,，]', entity_response) if len(e.strip()) > 0]
         return entities
