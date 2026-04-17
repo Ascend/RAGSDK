@@ -53,8 +53,8 @@ logger.success("start to run the server")
 CONFIG = {
     "token": "12345678",
     "llm": {
-        "base_url": "http://192.168.9.146:9095/v1/chat/completions",
-        "model_name": "qwen3-coder",
+        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
+        "model_name": "Llama3-8B-Chinese-Chat",
         "max_tokens": 2048,
         "temperature": 0.01,
         "top_p": 0.9,
@@ -428,7 +428,30 @@ async def retrieve(arg: RetrievalParam):
                                             subgraph_depth=subgraph_depth,
                                             use_text=False,
                                             entity_extract_prompt=query_entity_exact_prompt)
-    return JSONResponse(content=sub_graph)
+
+    contexts = []
+    unique_texts = set()
+    nodes = sub_graph["nodes"]
+    for node in nodes:
+        text = node.get("attributes", {}).get("type", "") == "raw_text"
+        if text not in unique_texts:
+            contexts.append(node.get("name", ""))
+            unique_texts.add(node.get("name", ""))
+    knowledge_context = "。".join(contexts)
+
+    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    max_retries = 3
+    response = ""
+    for attempt in range(1, max_retries + 1):
+        response = pipeline.llm.chat(prompt)
+        if response.strip():
+            break
+        logger.warning(f"Failed to get response, retry {attempt}")
+
+    if response == "":
+        logger.warning(f'No response from LLM after {max_retries} attempts.')
+
+    return JSONResponse(content={"answer": response,**sub_graph})
 
 
 @app.delete("/dify/delete_graph")

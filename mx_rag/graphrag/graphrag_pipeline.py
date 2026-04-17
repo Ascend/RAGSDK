@@ -286,7 +286,7 @@ class GraphRAGPipeline:
         entities_list, entity_to_nodes, triples = rag_model.generate_new([question])
         links = []
         nodes = []
-
+        raw_text_nodes = set()
         nodes_index = {}
         index = 0
         for triple in triples:
@@ -294,34 +294,61 @@ class GraphRAGPipeline:
 
             u_attributes = self.graph.get_node_attributes(u)
             v_attributes = self.graph.get_node_attributes(v)
+            u_raw_text_node = u_attributes.get("raw_text_node", "")
+            v_raw_text_node = v_attributes.get("raw_text_node", "")
             link = {"source": u, "target": v, "relation": r, }
             links.append(link)
 
-            if nodes_index.get(u, -1) == -1:
+            if nodes_index.get(u, -1) == -1 and u_raw_text_node != "":
                 nodes_index[u] = index
+                index = index + 1
                 nodes.append({"name": u, "attributes": u_attributes})
-                index = index + 1
-            if nodes_index.get(v, -1) == -1:
+
+                raw_text_nodes.add(u_raw_text_node)
+                link = {"source": u, "target": u_raw_text_node, "relation": "text_from"}
+                links.append(link)
+
+            if nodes_index.get(v, -1) == -1 and v_raw_text_node != "":
                 nodes_index[v] = index
-                nodes.append({"name": v, "attributes": v_attributes})
                 index = index + 1
+                nodes.append({"name": v, "attributes": v_attributes})
+
+                raw_text_nodes.add(v_raw_text_node)
+                link = {"source": v, "target": v_raw_text_node, "relation": "text_from"}
+                links.append(link)
+
 
         for entity in set(entities_list[0]):
-            nodes.append({"name": entity, "attributes": {"type": "sub_question"}})
-            index = index + 1
+            nodes.append({"name": f"子问题：{entity}", "attributes": {"type": "sub_question"}})
+            # nodes_index[entity] = index
+            # index = index + 1
 
             nodes_retrieved_by_entity = entity_to_nodes[entity]
             for i, node in enumerate(nodes_retrieved_by_entity):
-                link = {"source": entity, "target": node, "relation": "direct_connect", }
+                link = {"source": f"子问题：{entity}", "target": node, "relation": "direct_connect", }
                 links.append(link)
 
                 if nodes_index.get(node, -1) != -1:
-                    index = nodes_index.get(node, -1)
+                    index = nodes_index.get(node)
                     attributes = nodes[index]
                     attributes = {**attributes, "number_id": i + 1}
                     nodes[index] = attributes
 
-        return {"entity": entities_list[0], "nodes": nodes, "links": links}
+        for node in raw_text_nodes:
+            attributes = self.graph.get_node_attributes(node)
+            nodes.append({"name": node, "attributes": attributes})
+
+        tmp_node_names = set()
+        tmp_nodes = []
+        tmp_links = []
+        for node in nodes:
+            if node["name"] not in tmp_node_names:
+                tmp_nodes.append(node)
+                tmp_node_names.add(node["name"])
+        for link in links:
+            if link["source"] in tmp_node_names and link["target"] in tmp_node_names:
+                tmp_links.append(link)
+        return {"nodes": tmp_nodes, "links": tmp_links}
 
     def as_retriever(self, **kwargs):
         self._setup_save_path(self.graph_name)

@@ -29,6 +29,7 @@ from mx_rag.utils.common import Lang
 RAW_TEXT_KEY = 'raw_text'
 FILE_ID_KEY = "file_id"
 TEXT_CONCLUDE = "text_conclude"
+RAW_TEXT_NODE = 'raw_text_node'
 
 CH_KEYS = {
     "entity": "实体",
@@ -133,8 +134,10 @@ def add_edge_with_attributes(
     graph.update_node_attribute(head, FILE_ID_KEY, file_id, append=True)
     graph.update_node_attribute(tail, FILE_ID_KEY, file_id, append=True)
 
-    graph.update_node_attribute(head, RAW_TEXT_KEY, raw_text, append=False)
-    graph.update_node_attribute(tail, RAW_TEXT_KEY, raw_text, append=False)
+    # graph.update_node_attribute(head, RAW_TEXT_KEY, raw_text, append=False)
+    # graph.update_node_attribute(tail, RAW_TEXT_KEY, raw_text, append=False)
+    graph.update_node_attribute(head, RAW_TEXT_NODE, raw_text, append=False)
+    graph.update_node_attribute(tail, RAW_TEXT_NODE, raw_text, append=False)
 
     graph.update_edge_attribute(head, tail, FILE_ID_KEY, file_id, append=True)
     graph.update_edge_attribute(head, raw_text, FILE_ID_KEY, file_id, append=True)
