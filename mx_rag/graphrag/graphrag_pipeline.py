@@ -48,6 +48,7 @@ from mx_rag.llm import Text2TextLLM
 from mx_rag.utils.common import validate_params, FileCheck, TEXT_MAX_LEN, GRAPH_FILE_LIMIT, write_to_json
 from mx_rag.reranker.reranker import Reranker
 from mx_rag.utils.file_check import check_disk_free_space, FileCheckError, SecFileCheck
+from mx_rag.utils.file_operate import write_jsonl_to_file
 
 
 class GraphRAGError(Exception):
@@ -148,6 +149,9 @@ class GraphRAGPipeline:
             splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
             docs = loader.load_and_split(splitter)
             self.docs.extend(docs)
+            write_jsonl_to_file([{"text": doc.page_content} for doc in self.docs],
+                                os.path.join(self.work_dir, f"{file_obj.stem}.jsonl"))
+
         if failed_files:
             logger.warning(f"{len(failed_files)} files failed to upload, please check: {','.join(failed_files)}")
 
@@ -328,11 +332,11 @@ class GraphRAGPipeline:
                 link = {"source": f"子问题：{entity}", "target": node, "relation": "direct_connect", }
                 links.append(link)
 
-                if nodes_index.get(node, -1) != -1:
-                    index = nodes_index.get(node)
-                    attributes = nodes[index]
+                index = nodes_index.get(node, -1)
+                if index != -1:
+                    attributes = nodes[index]["attributes"]
                     attributes = {**attributes, "number_id": i + 1}
-                    nodes[index] = attributes
+                    nodes[index] = {"name": node, "attributes": attributes}
 
         for node in raw_text_nodes:
             attributes = self.graph.get_node_attributes(node)
