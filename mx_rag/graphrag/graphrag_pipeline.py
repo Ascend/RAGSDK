@@ -149,7 +149,7 @@ class GraphRAGPipeline:
             splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
             docs = loader.load_and_split(splitter)
             self.docs.extend(docs)
-            write_jsonl_to_file([{"text": doc.page_content} for doc in self.docs],
+            write_jsonl_to_file([{"chunk": doc.page_content} for doc in self.docs],
                                 os.path.join(self.work_dir, f"{file_obj.stem}.jsonl"))
 
         if failed_files:

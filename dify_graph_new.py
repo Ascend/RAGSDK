@@ -10,6 +10,8 @@ from loguru import logger
 from typing import Optional, List
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
+
+from mx_rag.document.splitter import MarkdownTextSplitter
 from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
 from sqlalchemy import URL, create_engine
 
@@ -22,7 +24,7 @@ from mx_rag.utils import ClientParam
 from mx_rag.llm import LLMParameterConfig, Text2TextLLM
 from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.utils import Lang
-from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader
+from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader
 
 import sys
 
@@ -271,7 +273,8 @@ def get_loader_mng():
     loader_mng = LoaderMng()
     # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
     # 接口类自定义实现文档解析功能
-    loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt", ".md"])
+    loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
+    loader_mng.register_loader(loader_class=MarkdownLoader, file_types=[".md"])
     loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
     loader_mng.register_loader(loader_class=ExcelLoader, file_types=[".xlsx", ".xls"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
@@ -279,7 +282,7 @@ def get_loader_mng():
 
     # 注册文档切分器，可自定义实现langchain_text_splitters.base.TextSplitter基类对文档进行切分
     loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
-                                 file_types=[".docx", ".txt", ".md", ".pdf", ".xlsx", ".xls", ".pptx"],
+                                 file_types=[".docx", ".txt", ".pdf", ".xlsx", ".xls", ".pptx"],
                                  splitter_params={"separator": r"(?<=[.?!。！？])\s*",  # 正向零宽断言，匹配标点符号后的位置
                                                     "chunk_size": 50,  # 每个块的最大大小
                                                     "chunk_overlap": 0,  # 块之间的重叠部分
@@ -287,6 +290,14 @@ def get_loader_mng():
                                                     "is_separator_regex": True  # 分隔符是正则表达式
                                                   }
                                  )
+    loader_mng.register_splitter(splitter_class=MarkdownTextSplitter,
+                                 file_types=[".md"],
+                                 splitter_params={
+                                                    "chunk_size": 200,  # 每个块的最大大小
+                                                    "chunk_overlap": 50,  # 块之间的重叠部分
+                                                  }
+                                 )
+
     return loader_mng
 
 
@@ -311,7 +322,7 @@ def init_global_pipeline():
         os.makedirs(CONFIG["work_dir"])
     # Pipeline
     pipeline = GraphRAGPipeline(
-        CONFIG["work_dir"], llm, embedding_model, CONFIG["embedding"]["dim"],
+        os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, CONFIG["embedding"]["dim"],
         # rerank_model=rerank_model,
         graph_name=CONFIG["graph_name"],
         node_vector_store=get_node_vector_store(),
