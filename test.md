@@ -103,3 +103,5 @@
 步骤八: 使用 logmon 查看相关日志，并协助设备责任人，配合设备责任人分析告警和记录处理过程。
 
 步骤九: 与设备责任人沟通确认通报回复话术，然后在通报群回复。
+
+https://mindie.obs.cn-north-4.myhuaweicloud.com/artifact/vllm/310p/9.0.T3.B030-20260421115402/vllm-ascend_dev-26.0.0.poc.300I-Duo-py311-openEuler24.03-arm.tar.gz
