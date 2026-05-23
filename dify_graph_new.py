@@ -62,7 +62,7 @@ CONFIG = {
         "top_p": 0.9,
         "timeout": 180
     },
-    "reranker": {"url": "http://192.168.9.146:9124/v1/rerank"},
+    "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
     "embedding": {"url": "http://192.168.13.113:9095/v1/embeddings", "dim": 1024, "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
         "username": "gaussdb",
@@ -99,42 +99,42 @@ TRIPLE_PROMPTS = {
     {
         "头实体": "中国",
         "关系": "首都",
-        "尾实体": "北京",
+        "尾实体": "北京"
     },
     {
         "头实体": "小狗",
         "关系": "喜欢",
-        "尾实体": "骨头",
+        "尾实体": "骨头"
     },
     {
         "头实体": "毛泽东",
         "关系": "父亲",
-        "尾实体": "毛岸英",
+        "尾实体": "毛岸英"
     },
     {
         "头实体": "中国船舶工业物资云贵有限公司",
         "关系": "成立",
-        "尾实体": "1990月05月31日",
+        "尾实体": "1990月05月31日"
     },
     {
         "头实体": "公司",
         "关系": "地址",
-        "尾实体": "云南省昆明市",
+        "尾实体": "云南省昆明市"
     },
     {
         "头实体": "公司",
         "关系": "经营",
-        "尾实体": "电子器件",
+        "尾实体": "电子器件"
     },
     {
         "头实体": "1999年",
         "关系": "早于",
-        "尾实体": "2000年",
+        "尾实体": "2000年"
     },
     {
         "头实体": "2001年",
         "关系": "晚于",
-        "尾实体": "2000年",
+        "尾实体": "2000年"
     }
 ]
 ## 待分析文本
@@ -230,8 +230,8 @@ def get_embedding():
 # 获取排序模型对象
 def get_reranker():
     # 初始化embedding客户端对象
-    return TEIReranker(url=CONFIG["reranker"]["url"], client_param=ClientParam(use_http=True))
-
+    return TEIReranker(url=CONFIG["reranker"]["url"], client_param=ClientParam(use_http=True),
+                        token=CONFIG["token"], model_name=CONFIG["reranker"]["model_name"])
 
 def get_opengauss_vector(collection_name):
     url = URL.create(
@@ -375,45 +375,30 @@ async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval")
 
     top_k = int(arg.retrieval_setting.get("top_k", 3))
-    score_threshold = arg.retrieval_setting.get("score_threshold", 3)
+    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
-
-    sub_graph  = pipeline.retrieve_graph_new(question=arg.query,
+    raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
                                             retrieval_top_k=top_k,
                                             reranker_top_k=top_k,
                                             subgraph_depth=subgraph_depth,
                                             use_text=False,
                                             entity_extract_prompt=query_entity_exact_prompt)
+    reranker = get_reranker()
+    scores = reranked_nodes = reranker.rerank(arg.query, raw_text_nodes)
+    final_contexts = []
+    for idx, score in enumerate(scores):
+        if score >= score_threshold:
+            final_contexts.append(reranked_nodes[idx])
 
-    contexts = []
-    unique_texts = set()
-    nodes = sub_graph["nodes"]
-    for node in nodes:
-        text = node.get("attributes", {}).get("raw_text", "")
-        if text != "" and text not in unique_texts:
-            contexts.append(text)
-            unique_texts.add(text)
+    knowledge_context = "\n\n".join(final_contexts)
 
-    knowledge_context = "。".join(contexts)
-
-    llm = Text2TextLLM(
-        base_url=CONFIG["llm"]["base_url"],
-        model_name=CONFIG["llm"]["model_name"],
-        llm_config=LLMParameterConfig(
-            max_tokens=CONFIG["llm"]["max_tokens"],
-            temperature=CONFIG["llm"]["temperature"],
-            top_p=CONFIG["llm"]["top_p"]
-        ),
-        client_param=ClientParam(timeout=CONFIG["llm"]["timeout"], use_http=True),
-        token=CONFIG["token"]
-    )
     prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = llm.chat(prompt)
+        response = pipeline.llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
@@ -421,7 +406,7 @@ async def retrieve(arg: RetrievalParam):
     if response == "":
         logger.warning(f'No response from LLM after {max_retries} attempts.')
 
-    return JSONResponse(content=response)
+    return JSONResponse(content={"answer": response, "raw_text_nodes":raw_text_nodes})
 
 
 @app.post("/dify/retrieval")
@@ -440,15 +425,22 @@ async def retrieve(arg: RetrievalParam):
                                             use_text=False,
                                             entity_extract_prompt=query_entity_exact_prompt)
 
-    contexts = []
+
     unique_texts = set()
     nodes = sub_graph["nodes"]
     for node in nodes:
-        text = node.get("attributes", {}).get("type", "") == "raw_text"
-        if text not in unique_texts:
-            contexts.append(node.get("name", ""))
-            unique_texts.add(node.get("name", ""))
-    knowledge_context = "。".join(contexts)
+        texts = node.get("attributes", {}).get("raw_text", [])
+        for text in texts:
+            unique_texts.add(text)
+
+    reranker = get_reranker()
+    scores = reranked_nodes = reranker.rerank(arg.query, list(unique_texts))
+    final_contexts = []
+    for idx, score in enumerate(scores):
+        if score >= score_threshold:
+            final_contexts.append(reranked_nodes[idx])
+
+    knowledge_context = "\n\n".join(final_contexts)
 
     prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
     max_retries = 3
@@ -469,6 +461,7 @@ async def retrieve(arg: RetrievalParam):
 async def delete_graph():
     logger.info(f"doing delete graph")
     pipeline.delete_graph()
+    get_node_vector_store()
     return JSONResponse(content={"info": f"delete graph successfully"})
 
 if __name__ == '__main__':

@@ -17,11 +17,13 @@ MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
-
+import copy
+import json
 import os
 from typing import List, Optional, Callable
 from pathlib import Path
 
+import numpy as np
 from loguru import logger
 from langchain_core.embeddings import Embeddings
 from langchain_opengauss import openGaussAGEGraph
@@ -203,6 +205,22 @@ class GraphRAGPipeline:
             if self.conceptualize:
                 self._process_concepts_and_clusters(lang, top_k, threshold, max_workers, batch_size)
             logger.info("Graph built successfully")
+
+            logger.info("Building node embedding to database...")
+
+            node_names = [str(node) for node in self.graph.get_nodes(with_data=False) if str(node).strip()]
+            node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
+            node_vector_store_wrapper.clear()
+            for start_index in range(0, len(node_names), batch_size):
+                texts = node_names[start_index: start_index + batch_size]
+                # Batch embedding for efficiency
+                embeddings = self.embedding_model.embed_documents(texts, batch_size=batch_size)
+                actual_count = len(texts)
+                node_vector_store_wrapper.add(
+                    np.asarray(embeddings), np.arange(start_index, start_index + actual_count).tolist()
+                )
+            node_vector_store_wrapper.save()
+
         except ConnectionError as e:
             logger.error(f"Connection error: {e}")
             raise GraphRAGError("Graph building failed due to connection issue") from e
@@ -229,29 +247,58 @@ class GraphRAGPipeline:
         if self.graph.number_of_nodes() == 0:
             raise GraphRAGError("Empty graph, first build the graph")
 
-        contexts = self.as_retriever(**kwargs).invoke(question)
-        links =[]
-        nodes = []
-        seen_nodes = set()
+        use_text = kwargs.pop("use_text", True)
+        batch_size = kwargs.pop("batch_size", 4)
+        similarity_tail_threshold = kwargs.pop("similarity_tail_threshold", 0.0)
+        retrieval_top_k = kwargs.pop("retrieval_top_k", 40)
+        reranker_top_k = kwargs.pop("reranker_top_k", 20)
+        subgraph_depth = kwargs.pop("subgraph_depth", 2)
+        entity_extract_prompt = kwargs.pop("entity_extract_prompt", "")
 
-        for context in contexts:
-            elements = context.split("-->")
-            if len(elements) != 3:
-                logger.warning(f"current context no meet u-->r--v")
-                continue
-            u, r, v = elements[0], elements[1], elements[2]
-            u_attributes = self.graph.get_node_attributes(u)
-            v_attributes = self.graph.get_node_attributes(v)
-            link =   {"relation": r,"source": u,"target": v}
-            links.append(link)
-            if u not in seen_nodes:
-                seen_nodes.add(u)
-                nodes.append({"name":u, "attributes": u_attributes})
-            if v not in seen_nodes:
-                seen_nodes.add(v)
-                nodes.append({"name":v, "attributes": v_attributes})
+        node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
+        if self.conceptualize:
+            concept_vector_store_wrapper = VectorStoreWrapper(vector_store=self.concept_vector_store)
+        else:
+            concept_vector_store_wrapper = None
 
-        return {"nodes": nodes, "links": links}
+        rag_model = GraphRAGModel(
+            llm=self.llm, llm_config=self.llm.llm_config,
+            embed_func=self.embedding_model.embed_documents,
+            graph_store=self.graph,
+            vector_store=node_vector_store_wrapper,
+            vector_store_concept=concept_vector_store_wrapper,
+            reranker=self.rerank_model,
+            use_text=use_text,
+            batch_size=batch_size,
+            similarity_tail_threshold=similarity_tail_threshold,
+            retrieval_top_k=retrieval_top_k,
+            reranker_top_k=reranker_top_k,
+            subgraph_depth=subgraph_depth,
+            entity_extract_prompt=entity_extract_prompt
+        )
+
+        def get_node_raw_text_nodes(node: str) -> List[str]:
+            attributes = self.graph.get_node_attributes(node)
+            if "raw_text" in attributes.get("type", []):
+                return [node]
+
+            raw_text_nodes = []
+            neighbors = self.graph.neighbors(u)
+            for neighbor in neighbors:
+                neighbor_attributes = self.graph.get_node_attributes(neighbor)
+                if "raw_text" in neighbor_attributes.get("type", []):
+                    raw_text_nodes.append(neighbor)
+
+            return raw_text_nodes
+
+        all_raw_text_nodes = []
+        _, _, triples = rag_model.generate_new([question])
+        for triple in triples:
+            u, _, v = triple
+            all_raw_text_nodes.extend(get_node_raw_text_nodes(u))
+            all_raw_text_nodes.extend(get_node_raw_text_nodes(v))
+
+        return list(set(all_raw_text_nodes))
 
     def retrieve_graph_new(self, question: str, **kwargs):
         if self.graph.number_of_nodes() == 0:
@@ -298,24 +345,26 @@ class GraphRAGPipeline:
 
             u_attributes = self.graph.get_node_attributes(u)
             v_attributes = self.graph.get_node_attributes(v)
-            u_raw_text_node = u_attributes.get("raw_text_node", "")
-            v_raw_text_node = v_attributes.get("raw_text_node", "")
+            u_raw_text_nodes = u_attributes.get("raw_text_node", [])
+            v_raw_text_nodes = v_attributes.get("raw_text_node", [])
             link = {"source": u, "target": v, "relation": r, }
             links.append(link)
 
-            if nodes_index.get(u, -1) == -1 and u_raw_text_node != "":
-                nodes_index[u] = index
-                index = index + 1
-                nodes.append({"name": u, "attributes": u_attributes})
+            for u_raw_text_node in  u_raw_text_nodes:
+                if nodes_index.get(u, -1) == -1:
+                    nodes_index[u] = index
+                    index = index + 1
+                    nodes.append({"name": u, "attributes":u_attributes})
 
-                raw_text_nodes.add(u_raw_text_node)
-                link = {"source": u, "target": u_raw_text_node, "relation": "text_from"}
-                links.append(link)
+                    raw_text_nodes.add(u_raw_text_node)
+                    link = {"source": u, "target": u_raw_text_node, "relation": "text_from"}
+                    links.append(link)
 
-            if nodes_index.get(v, -1) == -1 and v_raw_text_node != "":
-                nodes_index[v] = index
-                index = index + 1
-                nodes.append({"name": v, "attributes": v_attributes})
+            for v_raw_text_node in v_raw_text_nodes:
+                if nodes_index.get(v, -1) == -1:
+                    nodes_index[v] = index
+                    index = index + 1
+                    nodes.append({"name": v, "attributes": v_attributes})
 
                 raw_text_nodes.add(v_raw_text_node)
                 link = {"source": v, "target": v_raw_text_node, "relation": "text_from"}
