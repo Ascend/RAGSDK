@@ -50,7 +50,7 @@ logger.add(
 )
 
 logger.success("start to run the server")
-
+os.environ['knowledge_name'] ='test_md'
 # --------------------------- 配置 ---------------------------
 CONFIG = {
     "token": "12345678",
@@ -63,7 +63,7 @@ CONFIG = {
         "timeout": 180
     },
     "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
-    "embedding": {"url": "http://192.168.13.113:9095/v1/embeddings", "dim": 1024, "model_name": "bge-large-zh-v1.5"},
+    "embedding": {"url": "http://192.168.9.146:9124//v1/embeddings", "dim": 1024, "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
         "username": "gaussdb",
         "password": "Huawei@123",
@@ -359,7 +359,8 @@ async def uploadfile(file: UploadFile):
     loader_mng = get_loader_mng()
     pipeline.upload_files([file_obj.as_posix()], loader_mng)
     pipeline.build_graph(lang=Lang.CH,
-                         triple_instructions=TRIPLE_PROMPTS
+                         triple_instructions=TRIPLE_PROMPTS,
+                         batch_size=8,
                          )
 
     return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
@@ -386,11 +387,11 @@ async def retrieve(arg: RetrievalParam):
                                             use_text=False,
                                             entity_extract_prompt=query_entity_exact_prompt)
     reranker = get_reranker()
-    scores = reranked_nodes = reranker.rerank(arg.query, raw_text_nodes)
+    scores = reranker.rerank(arg.query, raw_text_nodes)
     final_contexts = []
     for idx, score in enumerate(scores):
         if score >= score_threshold:
-            final_contexts.append(reranked_nodes[idx])
+            final_contexts.append(raw_text_nodes[idx])
 
     knowledge_context = "\n\n".join(final_contexts)
 
@@ -429,17 +430,16 @@ async def retrieve(arg: RetrievalParam):
     unique_texts = set()
     nodes = sub_graph["nodes"]
     for node in nodes:
-        texts = node.get("attributes", {}).get("raw_text", [])
-        for text in texts:
-            unique_texts.add(text)
-
+        types = node.get("attributes", {}).get("type", [])
+        if "raw_text" in types:
+            unique_texts.add(node.get("name", ""))
     reranker = get_reranker()
-    scores = reranked_nodes = reranker.rerank(arg.query, list(unique_texts))
+    contexts = list(unique_texts)
+    scores = reranker.rerank(arg.query, contexts)
     final_contexts = []
     for idx, score in enumerate(scores):
         if score >= score_threshold:
-            final_contexts.append(reranked_nodes[idx])
-
+            final_contexts.append(contexts[idx])
     knowledge_context = "\n\n".join(final_contexts)
 
     prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
