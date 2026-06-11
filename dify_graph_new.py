@@ -10,6 +10,7 @@ from loguru import logger
 from typing import Optional, List
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
+from pymilvus import MilvusClient
 
 from mx_rag.document.splitter import MarkdownTextSplitter
 from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
@@ -25,6 +26,8 @@ from mx_rag.llm import LLMParameterConfig, Text2TextLLM
 from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.utils import Lang
 from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader
+from mx_rag.storage.document_store import MilvusDocstore
+from mx_rag.storage.vectorstore import MilvusDB
 
 import sys
 
@@ -63,13 +66,16 @@ CONFIG = {
         "timeout": 180
     },
     "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
-    "embedding": {"url": "http://192.168.9.146:9124//v1/embeddings", "dim": 1024, "model_name": "bge-large-zh-v1.5"},
+    "embedding": {"url": "http://192.168.9.146:9123//v1/embeddings", "dim": 1024, "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
         "username": "gaussdb",
         "password": "Huawei@123",
         "host": "192.168.9.146",
         "port": "8888",
         "database": "postgres"
+    },
+    "milvus": {
+        "url": "./data/milvus.db"
     },
     "work_dir": "./data",
     "graph_name": "dify_graph",
@@ -226,6 +232,11 @@ def get_embedding():
     return TEIEmbedding(url=CONFIG["embedding"]["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=CONFIG["embedding"]["model_name"])
 
+# 获取向量模型对象
+def get_embedding_dim():
+    # 初始化embedding客户端对象
+    emb = get_embedding()
+    return len(emb.embed_query("The capital of China is Beijing."))
 
 # 获取排序模型对象
 def get_reranker():
@@ -239,8 +250,6 @@ def get_opengauss_vector(collection_name):
         **CONFIG["opengauss"]
     )
     engine = create_engine(url)
-    # search mode defaults to DENSE
-    # similarity strategy defaults to FLAT_IP
     vector_store = OpenGaussDB.create(
         engine=engine,
         dense_dim=CONFIG["embedding"]["dim"],
@@ -248,23 +257,33 @@ def get_opengauss_vector(collection_name):
     )
     return vector_store
 
+# 获取向量数据库对象
+def get_milvus_vector(collection_name):
+    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    dim = get_embedding_dim()
+    vector_store = MilvusDB.create(
+        client=milvus_client,
+        x_dim=dim,
+        collection_name=collection_name
+    )
+    return vector_store
 
 # 获取向量数据库对象
 def get_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    return get_opengauss_vector(f"{knowledge_name}_vector")
+    return get_milvus_vector(f"{knowledge_name}_vector")
 
 
 # 获取向量数据库对象
 def get_node_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    return get_opengauss_vector(f"{knowledge_name}_node_vector")
+    return get_milvus_vector(f"{knowledge_name}_node_vector")
 
 
 # 获取向量数据库对象
 def get_concept_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    return get_opengauss_vector(f"{knowledge_name}_concept_vector")
+    return get_milvus_vector(f"{knowledge_name}_concept_vector")
 
 
 # 获取文档加载器，和切分器
