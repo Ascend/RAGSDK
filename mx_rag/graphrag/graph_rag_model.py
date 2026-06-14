@@ -70,6 +70,8 @@ class GraphRAGModel(QABaseModel):
         embed_func: Callable[[List[str], int], List[Any]],
         graph_store: GraphStore,
         vector_store: VectorStoreWrapper,
+        triples_vector_store: VectorStoreWrapper,
+        chunks_vector_store: VectorStoreWrapper,
         metric: str = "generation",
         vector_store_concept: Optional[VectorStoreWrapper] = None,
         reranker: Optional[Reranker] = None,
@@ -89,6 +91,8 @@ class GraphRAGModel(QABaseModel):
         self.embed_func = embed_func
         self.graph = graph_store
         self.vector_store = vector_store
+        self.triples_vector_store = triples_vector_store
+        self.chunks_vector_store = chunks_vector_store
         self.vector_store_concept = vector_store_concept
         self.reranker = reranker
         self.subgraph = None
@@ -101,7 +105,7 @@ class GraphRAGModel(QABaseModel):
         self.min_number_text = min_number_texts
         self.entity_extract_prompt = entity_extract_prompt
         self.node_names: List[str] = []
-        self.text_nodes: List[str] = []
+        self.chunks = set()
         self.concepts: List[str] = []
         self._initialize_databases()
 
@@ -133,7 +137,7 @@ class GraphRAGModel(QABaseModel):
             _, idx = self.vector_store.search(query_embedding, top_k)
             idx = idx[0] if idx is not None and len(idx) > 0 else []
             
-            text_nodes_set = set(self.text_nodes)
+            text_nodes_set = set(self.chunk_node)
             retrieved = [self.node_names[i] for i in idx if self.node_names[i] in text_nodes_set]
             return retrieved
         except TypeError as e:
@@ -184,6 +188,16 @@ class GraphRAGModel(QABaseModel):
         except Exception as e:
             logger.error(f"Error: {e}")
             return []
+
+    def query_to_triples(self, query, top_k=5):
+        query_embedding = np.asarray(self._safe_embed_func([query]))
+        scores, idx = self.triples_vector_store.search(query_embedding, top_k)
+        retrieved_id = [i for i in idx[0] if i != -1]
+        head_nodes = [self.head_nodes[i] for i in retrieved_id]
+        relations = [self.relations[i] for i in retrieved_id]
+        tail_nodes = [self.tail_nodes[i] for i in retrieved_id]
+
+        return  [head_nodes, relations, tail_nodes], scores[0]
 
     def get_triples_for_nodes(self, nodes: List[str], n: int) -> List[str]:
         if isinstance(self.graph, OpenGaussGraph):
@@ -309,6 +323,136 @@ class GraphRAGModel(QABaseModel):
         # Step 4: Generate answers in parallel
         return entities_list, entity_to_nodes, triples
 
+    def count_edges_with_attribute(self, graph, node, attr):
+        if not graph.has_node(node):
+            logger.error(f"error: node:{node} is not included in the graph")
+            return 0
+        count = 0
+
+        # handel the out edges
+        for u, v, attributes in graph.get_node_edges(node):
+            if attr in attributes['relation']:
+                count += 1
+
+        # handel the out edges
+        if graph.is_digraph:
+            for u, v, attributes in graph.get_node_in_edges(node):
+                # avoid self_loop
+                if u == node:
+                    continue
+
+                if attr in attributes['relation']:
+                    count += 1
+
+        return count
+
+    def get_ppr_initial_weights(self, distance, triple_elements):
+        personalization_weights = {}
+        for i, (head_node, _, tail_node) in  enumerate(zip(*triple_elements)):
+            fact_score = distance[i]
+            for node in [head_node, tail_node]:
+                count = self.count_edges_with_attribute(self.graph, node, 'text_conclude')
+                if count == 0:
+                    continue
+
+                fact_score = fact_score / count
+                if node in personalization_weights:
+                    existing_scores = personalization_weights[node]
+                    if isinstance(existing_scores, list):
+                        existing_scores.append(fact_score)
+                    else:
+                        personalization_weights[node] = [existing_scores, fact_score]
+                else:
+                    personalization_weights[node] = fact_score
+
+        # calculate the average score for every node
+        for node in list(personalization_weights.keys()):
+            score = personalization_weights[node]
+            if isinstance(score, list):
+                if score:
+                    average_score =sum(score) / len(score)
+                    personalization_weights[node] = average_score
+                else:
+                    personalization_weights[node] = 0
+
+        return personalization_weights
+
+    def get_neighbor(self, current_node, visited, queue, current_distance):
+        for neighbor in self.graph.successors(current_node):
+            if neighbor not in visited:
+                node_type = not self.graph.graph[neighbor].get('type')
+                self.subgraph.add_node(neighbor,type=node_type)
+                self.subgraph.add_edge(current_node,neighbor, **self.graph.get_edge(current_node, neighbor))
+                visited.add(neighbor)
+                queue.append((neighbor, current_distance + 1))
+
+        for predecessor in self.graph.predecessors(current_node):
+            if predecessor not in visited:
+                node_type = not self.graph.graph[neighbor].get('type')
+                self.subgraph.add_node(predecessor, type=node_type)
+                self.subgraph.add_edge(predecessor, current_node, **self.graph.get_edge(predecessor, current_node))
+                visited.add(predecessor)
+                queue.append((predecessor, current_distance + 1))
+
+    def find_n_order_neighbor_subgraph(self, node_names, n=2):
+        for node in node_names:
+            node_type = self.graph.graph[node].get('type')
+            self.subgraph.add_node(node, type=node_type)
+            # 使用BFS遍历目标节点的n阶邻居
+            queue = [(node, 0)] # 初始节点
+            visited = set(node)
+            while queue:
+                current_node, current_distance = queue.pop(0)
+                #如果当前节点距离超过n, 跳出循环
+                if current_distance >= n:
+                    continue
+                #遍历当前节点的出边和入边
+                self.get_neighbor(current_node, visited, queue, current_distance)
+
+    def run_ppr(self, graph, weights):
+        ppr_scores =graph.ppr(weights)
+
+        text_scores_dict = {
+            node: ppr_scores[node]
+            # for node in self.chunks if node in ppr_scores
+            for node in ppr_scores if node in self.chunks
+        }
+        sorted_chunk = sorted(
+            text_scores_dict.items(),
+            key=lambda item:item[1],
+            reverse=True
+        )
+        return sorted_chunk
+
+    def get_chunks_by_ppr(self, top_k, triple_elements, distance, n):
+        head_nodes, _, tail_nodes = triple_elements
+        node_names = list(set(head_nodes + tail_nodes))
+
+        self._build_neighbor_subgraph(node_names, n)
+        node_weights = self.get_ppr_initial_weights(distance, triple_elements)
+        subgraph_file ="./subgraph.json"
+        logger.warning(f"save subgraph to file: {subgraph_file}")
+        self.subgraph.save(subgraph_file)
+        sorted_chunks = self.run_ppr(self.subgraph, node_weights)
+        logger.warning("print ranked chunks")
+        for item in sorted_chunks:
+            logger.warning(f"--node: {item[0]}, --score: {item[1]}")
+        top_k_chunks = [item[0] for item in sorted_chunks[:top_k]]
+        file_id = [self.graph.get_node_attributes(item, 'file_id') for item in top_k_chunks]
+        return top_k_chunks, file_id
+
+    def generate_retrieval(self, question: str, top_k = 10):
+        # PPR
+        top_k_triple_elements, distance = self.query_to_triples(question, top_k =top_k)
+        logger.warning("print seed node")
+        head_nodes, relations, tail_nodes=top_k_triple_elements
+
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, distance):
+            logger.info(f"---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {distance}")
+
+        retrieved_chunks, filed_ids = self.get_chunks_by_ppr(top_k, top_k_triple_elements, distance, self.subgraph_depth)
+        return retrieved_chunks, filed_ids, top_k_triple_elements
+
     def _extract_entities_batch(self, questions: List[str]) -> List[List[str]]:
         """Extract entities from all questions in parallel."""
         with concurrent.futures.ThreadPoolExecutor() as executor:
@@ -408,25 +552,64 @@ class GraphRAGModel(QABaseModel):
             self._build_concept_database()
         logger.info("Databases initialized.")
 
+    def _embed_to_vector_db(self, texts: List[str], vector_store_wrapper: VectorStoreWrapper):
+        vector_store_wrapper.clear()
+        for start_index in range(0, len(texts), self.batch_size):
+            batch_texts = texts[start_index: start_index + self.batch_size]
+            # Batch embedding for efficiency
+            embeddings = self._safe_embed_func(batch_texts, batch_size=self.batch_size)
+            actual_count = len(batch_texts)
+            vector_store_wrapper.add(
+                np.asarray(embeddings), np.arange(start_index, start_index + actual_count).tolist()
+            )
+        vector_store_wrapper.save()
+
     def _build_node_database(self) -> None:
         """
         Builds or updates the node embedding database efficiently.
         """
         # Get all unique, non-empty node names as strings
-        self.node_names = [str(node) for node in self.graph.get_nodes(with_data=False) if str(node).strip()]
         for node, data in self.graph.get_nodes():
-            if str(node).strip() and data["type"] == "raw_text":
-                self.text_nodes.append(str(node))
-        node_count = len(self.node_names)
+            if not str(node).strip():
+                continue
+            if  "raw_text" in data["type"]:
+                self.chunks.add(str(node))
+            self.node_names.append(str(node))
+
+        # ===============================================
+        # add triples to vector db
+        # ===============================================
         # Only rebuild if counts mismatch
-        if self.vector_store.ntotal() != node_count:
+        if self.vector_store.ntotal() != len(self.node_names):
             logger.info("Building node embedding database...")
-            # Batch embedding for efficiency
-            embeddings = self._safe_embed_func(self.node_names, batch_size=self.batch_size)
-            # Efficiently clear and add to vector store
-            self.vector_store.clear()
-            self.vector_store.add(np.asarray(embeddings), np.arange(node_count).tolist())
-            self.vector_store.save()
+            self._embed_to_vector_db(self.node_names, self.vector_store)
+        #===============================================
+        # add triples to vector db
+        # ===============================================
+        self.edges = self.graph.get_edges()
+        self.triple_names =[]
+        self.head_nodes = []
+        self.tail_nodes = []
+        self.relations = []
+
+        for u, v, data in self.edges:
+            if data['relation'] != 'text_conclude':
+                triples = str(u) + " " + str(data['relation']) + " " + str(v)
+                self.triple_names.append(triples)
+                self.head_nodes.append(u)
+                self.tail_nodes.append(v)
+                self.relations.append(data['relation'])
+
+        if self.triples_vector_store.ntotal() != len(self.triple_names):
+            logger.info("Building triple embedding database...")
+            self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
+        # ===============================================
+        # add chunks to vector db
+        # ===============================================
+        chunks_list = list(self.chunks)
+        if self.chunks_vector_store.ntotal() != len(chunks_list):
+            logger.info("Building chunk embedding database...")
+            self._embed_to_vector_db(chunks_list, self.chunks_vector_store)
 
     def _build_concept_database(self) -> None:
         """
@@ -480,6 +663,7 @@ class GraphRAGModel(QABaseModel):
         for neighbor in self.graph.successors(current_node):
             if neighbor not in visited:
                 self.subgraph.add_node(neighbor)
+                self.subgraph.update_node_attributes_batch([(neighbor, self.graph.get_node_attributes(neighbor))])
                 self.subgraph.add_edge(
                     current_node, 
                     neighbor, 
@@ -490,6 +674,7 @@ class GraphRAGModel(QABaseModel):
         for predecessor in self.graph.predecessors(current_node):
             if predecessor not in visited:
                 self.subgraph.add_node(predecessor)
+                self.subgraph.update_node_attributes_batch([(predecessor, self.graph.get_node_attributes(predecessor))])
                 self.subgraph.add_edge(
                     predecessor,
                     current_node, 

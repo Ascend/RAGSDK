@@ -124,6 +124,8 @@ class GraphRAGPipeline:
         self.conceptualizer_prompts: Optional[dict] = None
         self.concept_vector_store = None
         self.node_vector_store = None
+        self.triples_vector_store = None
+        self.chunks_vector_store = None
         self.devs: List[int] = kwargs.pop("devs", [0])
         _validate_devs_int(self.devs)
         self._init_vector_store(**kwargs)
@@ -206,20 +208,7 @@ class GraphRAGPipeline:
                 self._process_concepts_and_clusters(lang, top_k, threshold, max_workers, batch_size)
             logger.info("Graph built successfully")
 
-            logger.info("Building node embedding to database...")
-
-            node_names = [str(node) for node in self.graph.get_nodes(with_data=False) if str(node).strip()]
-            node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
-            node_vector_store_wrapper.clear()
-            for start_index in range(0, len(node_names), batch_size):
-                texts = node_names[start_index: start_index + batch_size]
-                # Batch embedding for efficiency
-                embeddings = self.embedding_model.embed_documents(texts, batch_size=batch_size)
-                actual_count = len(texts)
-                node_vector_store_wrapper.add(
-                    np.asarray(embeddings), np.arange(start_index, start_index + actual_count).tolist()
-                )
-            node_vector_store_wrapper.save()
+            self._init_vector_db(batch_size)
 
         except ConnectionError as e:
             logger.error(f"Connection error: {e}")
@@ -230,6 +219,47 @@ class GraphRAGPipeline:
         except Exception as e:
             raise GraphRAGError("Graph building failed") from e
 
+    def _init_vector_db(self, batch_size):
+        def embed_to_vector_db(texts, vector_store_wrapper):
+            vector_store_wrapper.clear()
+            for start_index in range(0, len(texts), batch_size):
+                batch_texts = texts[start_index: start_index + batch_size]
+                # Batch embedding for efficiency
+                embeddings = self.embedding_model.embed_documents(batch_texts, batch_size=batch_size)
+                actual_count = len(batch_texts)
+                vector_store_wrapper.add(
+                    np.asarray(embeddings), np.arange(start_index, start_index + actual_count).tolist()
+                )
+            vector_store_wrapper.save()
+
+        chunks = set()
+        node_names=[]
+        for node, data in self.graph.get_nodes():
+            if not str(node).strip():
+                continue
+            if "raw_text" in data["type"]:
+                chunks.add(str(node))
+            node_names.append(str(node))
+
+        logger.info("Building node embedding database...")
+        node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
+        embed_to_vector_db(node_names, node_vector_store_wrapper)
+
+        edges = self.graph.get_edges()
+        triple_names = []
+        for u, v, data in edges:
+            if data['relation'] != 'text_conclude':
+                triple_names.append(str(u) + " " + str(data['relation']) + " " + str(v))
+
+        logger.info("Building triple embedding database...")
+        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
+        embed_to_vector_db(triple_names, triples_vector_store_wrapper)
+
+        logger.info("Building chunk embedding database...")
+        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
+        embed_to_vector_db(list(chunks), chunks_vector_store_wrapper)
+
+
     def delete_graph(
             self,
             **kwargs,
@@ -239,6 +269,12 @@ class GraphRAGPipeline:
         self.node_vector_store.drop_collection()
         if self.concept_vector_store is not None:
             self.concept_vector_store.drop_collection()
+
+        if self.triples_vector_store is not None:
+            self.triples_vector_store.drop_collection()
+
+        if self.chunks_vector_store is not None:
+            self.chunks_vector_store.drop_collection()
 
     @validate_params(
         question=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
@@ -345,12 +381,27 @@ class GraphRAGPipeline:
 
             u_attributes = self.graph.get_node_attributes(u)
             v_attributes = self.graph.get_node_attributes(v)
-            u_raw_text_nodes = u_attributes.get("raw_text_node", [])
-            v_raw_text_nodes = v_attributes.get("raw_text_node", [])
+            u_raw_text_nodes = []
+            v_raw_text_nodes =[]
+            if "raw_text" in u_attributes.get("type", []):
+                u_raw_text_nodes = [u]
+            else:
+                for _u, _v, _attributes in self.graph.get_node_edges(u):
+                    if 'text_conclude' in _attributes['relation']:
+                        u_raw_text_nodes.append(_v)
+
+            if "raw_text" in v_attributes.get("type", []):
+                v_raw_text_nodes = [v]
+            else:
+                for _u, _v, _attributes in self.graph.get_node_edges(v):
+                    if 'text_conclude' in _attributes['relation']:
+                        v_raw_text_nodes.append(_v)
+
+
             link = {"source": u, "target": v, "relation": r, }
             links.append(link)
 
-            for u_raw_text_node in  u_raw_text_nodes:
+            for u_raw_text_node in u_raw_text_nodes:
                 if nodes_index.get(u, -1) == -1:
                     nodes_index[u] = index
                     index = index + 1
@@ -403,6 +454,59 @@ class GraphRAGPipeline:
                 tmp_links.append(link)
         return {"nodes": tmp_nodes, "links": tmp_links}
 
+    def retrieve_graph_with_ppr(self, question: str, **kwargs):
+        if self.graph.number_of_nodes() == 0:
+            raise GraphRAGError("Empty graph, first build the graph")
+
+        use_text = kwargs.pop("use_text", True)
+        batch_size = kwargs.pop("batch_size", 4)
+        similarity_tail_threshold = kwargs.pop("similarity_tail_threshold", 0.0)
+        retrieval_top_k = kwargs.pop("retrieval_top_k", 40)
+        reranker_top_k = kwargs.pop("reranker_top_k", 20)
+        subgraph_depth = kwargs.pop("subgraph_depth", 2)
+        entity_extract_prompt = kwargs.pop("entity_extract_prompt", "")
+
+        node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
+        if self.conceptualize:
+            concept_vector_store_wrapper = VectorStoreWrapper(vector_store=self.concept_vector_store)
+        else:
+            concept_vector_store_wrapper = None
+
+        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
+        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
+
+        rag_model = GraphRAGModel(
+            llm=self.llm, llm_config=self.llm.llm_config,
+            embed_func=self.embedding_model.embed_documents,
+            graph_store=self.graph,
+            vector_store=node_vector_store_wrapper,
+            triples_vector_store=triples_vector_store_wrapper,
+            chunks_vector_store=chunks_vector_store_wrapper,
+            vector_store_concept=concept_vector_store_wrapper,
+            reranker=self.rerank_model,
+            use_text=use_text,
+            batch_size=batch_size,
+            similarity_tail_threshold=similarity_tail_threshold,
+            retrieval_top_k=retrieval_top_k,
+            reranker_top_k=reranker_top_k,
+            subgraph_depth=subgraph_depth,
+            entity_extract_prompt=entity_extract_prompt
+        )
+
+        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval(question, retrieval_top_k)
+
+        links = []
+        nodes = []
+        for (head_node, relation, tail_node) in zip(*top_k_triple_elements):
+            link = {"source": head_node, "target": tail_node, "relation": relation}
+            links.append(link)
+            nodes.append({"name": head_node, "attributes": self.graph.get_node_attributes(head_node)})
+            nodes.append({"name": tail_node, "attributes": self.graph.get_node_attributes(tail_node)})
+
+        chunks_info = [ {'content':chunk, 'file_id':file_id} for chunk, file_id in zip(chunks, filed_ids)]
+
+        return {"nodes": nodes, "links": links, 'chunks': chunks_info }
+
     def as_retriever(self, **kwargs):
         self._setup_save_path(self.graph_name)
         self._setup_graph()
@@ -438,6 +542,8 @@ class GraphRAGPipeline:
     def _init_vector_store(self, **kwargs):
         self.node_vector_store = kwargs.pop("node_vector_store", None)
         self.concept_vector_store = kwargs.pop("concept_vector_store", None)
+        self.triples_vector_store = kwargs.pop("triples_vector_store", None)
+        self.chunks_vector_store = kwargs.pop("chunks_vector_store", None)
 
         if self.node_vector_store is None:
             self.node_vector_store = VectorStorageFactory.create_storage(

@@ -66,7 +66,7 @@ CONFIG = {
         "timeout": 180
     },
     "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
-    "embedding": {"url": "http://192.168.9.146:9123//v1/embeddings", "dim": 1024, "model_name": "bge-large-zh-v1.5"},
+    "embedding": {"url": "http://192.168.9.146:9123/v1/embeddings", "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
         "username": "gaussdb",
         "password": "Huawei@123",
@@ -245,6 +245,7 @@ def get_reranker():
                         token=CONFIG["token"], model_name=CONFIG["reranker"]["model_name"])
 
 def get_opengauss_vector(collection_name):
+    dim = get_embedding_dim()
     url = URL.create(
         "opengauss+psycopg2",
         **CONFIG["opengauss"]
@@ -252,7 +253,9 @@ def get_opengauss_vector(collection_name):
     engine = create_engine(url)
     vector_store = OpenGaussDB.create(
         engine=engine,
-        dense_dim=CONFIG["embedding"]["dim"],
+        dense_dim=dim,
+        # index_type="IVFFLAT",
+        # metric_type="L2",
         collection_name=collection_name
     )
     return vector_store
@@ -268,23 +271,36 @@ def get_milvus_vector(collection_name):
     )
     return vector_store
 
-# 获取向量数据库对象
-def get_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
-    return get_milvus_vector(f"{knowledge_name}_vector")
 
+# 获取向量数据库对象
+def get_triple_vector_store():
+    knowledge_name = os.environ.get("knowledge_name")
+    # return get_milvus_vector(f"{knowledge_name}_triple_vector")
+    return get_opengauss_vector(f"{knowledge_name}_triple_vector")
+
+# 获取向量数据库对象
+def get_chunk_vector_store():
+    knowledge_name = os.environ.get("knowledge_name")
+    # return get_milvus_vector(f"{knowledge_name}_chunk_vector")
+    return get_opengauss_vector(f"{knowledge_name}_chunk_vector")
 
 # 获取向量数据库对象
 def get_node_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    return get_milvus_vector(f"{knowledge_name}_node_vector")
-
+    # return get_milvus_vector(f"{knowledge_name}_node_vector")
+    return get_opengauss_vector(f"{knowledge_name}_node_vector")
 
 # 获取向量数据库对象
 def get_concept_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    return get_milvus_vector(f"{knowledge_name}_concept_vector")
+    # return get_milvus_vector(f"{knowledge_name}_concept_vector")
+    return get_opengauss_vector(f"{knowledge_name}_concept_vector")
 
+def get_all_vector_store():
+    get_triple_vector_store()
+    get_chunk_vector_store()
+    get_node_vector_store()
+    get_concept_vector_store()
 
 # 获取文档加载器，和切分器
 def get_loader_mng():
@@ -341,14 +357,15 @@ def init_global_pipeline():
         os.makedirs(CONFIG["work_dir"])
     # Pipeline
     pipeline = GraphRAGPipeline(
-        os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, CONFIG["embedding"]["dim"],
+        os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=CONFIG["graph_name"],
         node_vector_store=get_node_vector_store(),
+        triples_vector_store=get_triple_vector_store(),
+        chunks_vector_store = get_chunk_vector_store(),
         concept_vector_store=get_concept_vector_store(),
     )
     return pipeline
-
 
 pipeline = init_global_pipeline()
 
@@ -475,12 +492,45 @@ async def retrieve(arg: RetrievalParam):
 
     return JSONResponse(content={"answer": response,**sub_graph})
 
+@app.post("/dify/retrieval_ppr")
+async def retrieve(arg: RetrievalParam):
+    logger.info(f"doing retrieval with ppr")
+
+    top_k = int(arg.retrieval_setting.get("top_k", 3))
+    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
+    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
+
+    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
+                                            similarity_tail_threshold=score_threshold,
+                                            retrieval_top_k=top_k,
+                                            reranker_top_k=top_k,
+                                            subgraph_depth=subgraph_depth,
+                                            use_text=False,
+                                            entity_extract_prompt=query_entity_exact_prompt)
+
+    chunks = [info['content'] for info in sub_graph['chunks']]
+
+    knowledge_context = "\n\n".join(chunks)
+
+    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    max_retries = 3
+    response = ""
+    for attempt in range(1, max_retries + 1):
+        response = pipeline.llm.chat(prompt)
+        if response.strip():
+            break
+        logger.warning(f"Failed to get response, retry {attempt}")
+
+    if response == "":
+        logger.warning(f'No response from LLM after {max_retries} attempts.')
+
+    return JSONResponse(content={"answer": response, **sub_graph})
 
 @app.delete("/dify/delete_graph")
 async def delete_graph():
     logger.info(f"doing delete graph")
     pipeline.delete_graph()
-    get_node_vector_store()
+    get_all_vector_store()
     return JSONResponse(content={"info": f"delete graph successfully"})
 
 if __name__ == '__main__':

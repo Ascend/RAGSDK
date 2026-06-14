@@ -206,6 +206,11 @@ class NetworkxGraph(GraphStore):
         """
         self.graph.add_edges_from(edges)
 
+    def get_edge(self, u: str, v: str, k=None):
+        if k:
+            return self.graph[u][v][k]
+        return self.graph[u][v]
+
     def remove_edge(self, u: str, v: str) -> None:
         """
         Remove an edge.
@@ -322,6 +327,22 @@ class NetworkxGraph(GraphStore):
             for _, _, data in self.graph.edges(data=True)
         ]
 
+    def get_node_edges(
+            self, node:str, with_data: bool = True
+    ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
+        """
+        Return all edges, optionally with attributes.
+        """
+        return list(self.graph.edges(node, data=with_data)) if with_data else list(self.graph.edges(node))
+
+    def get_node_in_edges(
+            self, node:str, with_data: bool = True
+    ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
+        """
+        Return all edges, optionally with attributes.
+        """
+        return list(self.graph.in_edges(node, data=with_data)) if with_data else list(self.graph.in_edges(node))
+
     def in_degree(self, node: str) -> int:
         """
         Return the in-degree of a node.
@@ -426,8 +447,16 @@ class NetworkxGraph(GraphStore):
         for node in nodes:
             self.remove_node(node)
 
-        os.remove(self.path)
+        try:
+            os.remove(self.path)
+        except Exception as e:
+            logger.warning(f"Error deleting graph file {self.path}: {e}")
+            return
         logger.info(f"delete graph successfully")
+
+    def ppr(self, personalization_dict, alpha=0.5):
+        ppr_scores = nx.pagerank(self.graph, alpha, personalization_dict)
+        return  ppr_scores
 
     def _load_graph(self, path: str, decrypt_fn: Callable) -> None:
         """
