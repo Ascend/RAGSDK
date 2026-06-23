@@ -31,7 +31,7 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
 from pydantic import ConfigDict
 
-from mx_rag.storage.document_store.base_storage import StorageError
+from mx_rag.storage.document_store.base_storage import StorageError, MxDocument
 from mx_rag.storage.vectorstore import VectorStorageFactory
 from mx_rag.storage.vectorstore.vectorstore import VectorStore
 from mx_rag.utils import Lang
@@ -126,6 +126,7 @@ class GraphRAGPipeline:
         self.node_vector_store = None
         self.triples_vector_store = None
         self.chunks_vector_store = None
+        self.chunks_store = None
         self.devs: List[int] = kwargs.pop("devs", [0])
         _validate_devs_int(self.devs)
         self._init_vector_store(**kwargs)
@@ -247,10 +248,14 @@ class GraphRAGPipeline:
 
         edges = self.graph.get_edges()
         triple_names = []
+        triple_names_tmp = []
         for u, v, data in edges:
             if data['relation'] != 'text_conclude':
                 triple_names.append(str(u) + " " + str(data['relation']) + " " + str(v))
+                triple_names_tmp.append(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
 
+        logger.info("Building triple chunk to database...")
+        self.chunks_store.add([MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp], document_id=0)
         logger.info("Building triple embedding database...")
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
         embed_to_vector_db(triple_names, triples_vector_store_wrapper)
@@ -483,6 +488,7 @@ class GraphRAGPipeline:
             triples_vector_store=triples_vector_store_wrapper,
             chunks_vector_store=chunks_vector_store_wrapper,
             vector_store_concept=concept_vector_store_wrapper,
+            chunks_store=self.chunks_store,
             reranker=self.rerank_model,
             use_text=use_text,
             batch_size=batch_size,
@@ -544,6 +550,7 @@ class GraphRAGPipeline:
         self.concept_vector_store = kwargs.pop("concept_vector_store", None)
         self.triples_vector_store = kwargs.pop("triples_vector_store", None)
         self.chunks_vector_store = kwargs.pop("chunks_vector_store", None)
+        self.chunks_store = kwargs.pop("chunks_store", None)
 
         if self.node_vector_store is None:
             self.node_vector_store = VectorStorageFactory.create_storage(

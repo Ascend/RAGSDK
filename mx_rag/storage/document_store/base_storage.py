@@ -75,6 +75,9 @@ class Docstore(ABC):
     def update(self, chunk_ids: List[int], texts: List[str]):
         pass
 
+    def full_text_search(self, query: str, top_k: int = 3, filter_dict: dict = None) -> List[MxDocument]:
+        pass
+
     def _validate_filter_dict(self, filter_dict):
         if not filter_dict:
             return

@@ -35,6 +35,8 @@ from mx_rag.graphrag.qa_base_model import QABaseModel
 from mx_rag.graphrag.vector_stores.vector_store_wrapper import VectorStoreWrapper
 from mx_rag.llm import LLMParameterConfig, Text2TextLLM
 from mx_rag.reranker.reranker import Reranker
+from mx_rag.retrievers import FullTextRetriever
+from mx_rag.storage.document_store import Docstore, MxDocument
 from mx_rag.utils.common import validate_params
 
 
@@ -72,6 +74,7 @@ class GraphRAGModel(QABaseModel):
         vector_store: VectorStoreWrapper,
         triples_vector_store: VectorStoreWrapper,
         chunks_vector_store: VectorStoreWrapper,
+        chunks_store: Docstore,
         metric: str = "generation",
         vector_store_concept: Optional[VectorStoreWrapper] = None,
         reranker: Optional[Reranker] = None,
@@ -94,6 +97,8 @@ class GraphRAGModel(QABaseModel):
         self.triples_vector_store = triples_vector_store
         self.chunks_vector_store = chunks_vector_store
         self.vector_store_concept = vector_store_concept
+        self.chunks_store = chunks_store
+
         self.reranker = reranker
         self.subgraph = None
         self.retrieval_top_k = retrieval_top_k
@@ -197,7 +202,19 @@ class GraphRAGModel(QABaseModel):
         relations = [self.relations[i] for i in retrieved_id]
         tail_nodes = [self.tail_nodes[i] for i in retrieved_id]
 
-        return  [head_nodes, relations, tail_nodes], scores[0]
+        docs_scores = []
+        docs = self.chunks_store.full_text_search(query, top_k)
+        for doc in docs:
+            items = doc.page_content.split("->&")
+            if len(items) !=3:
+                logger.warning(f"doc {doc.page_content} not triple format")
+                continue
+            head_nodes.append(items[0])
+            relations.append(items[1])
+            tail_nodes.append(items[2])
+            docs_scores.append(doc.metadata['score'])
+
+        return  [head_nodes, relations, tail_nodes], (scores[0] + docs_scores)
 
     def get_triples_for_nodes(self, nodes: List[str], n: int) -> List[str]:
         if isinstance(self.graph, OpenGaussGraph):
@@ -448,10 +465,45 @@ class GraphRAGModel(QABaseModel):
         head_nodes, relations, tail_nodes=top_k_triple_elements
 
         for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, distance):
-            logger.info(f"---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {distance}")
+            logger.info(f"---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
 
         retrieved_chunks, filed_ids = self.get_chunks_by_ppr(top_k, top_k_triple_elements, distance, self.subgraph_depth)
         return retrieved_chunks, filed_ids, top_k_triple_elements
+
+    def generate_retrieval_no_ppr(self, question: str, top_k = 10):
+        top_k_triple_elements, distance = self.query_to_triples(question, top_k =top_k)
+        logger.warning("print seed node")
+        head_nodes, relations, tail_nodes=top_k_triple_elements
+
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, distance):
+            logger.info(f"---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        node_names = list(set(head_nodes + tail_nodes))
+
+        triples = self.get_triples_for_nodes(node_names, self.subgraph_depth)
+
+        retrieved_chunks=[]
+        for triple in triples:
+            u, r, v = triple
+
+            u_attributes = self.graph.get_node_attributes(u)
+            v_attributes = self.graph.get_node_attributes(v)
+            if "raw_text" in u_attributes.get("type", []):
+                retrieved_chunks.append(u)
+            else:
+                for _u, _v, _attributes in self.graph.get_node_edges(u):
+                    if 'text_conclude' in _attributes['relation']:
+                        retrieved_chunks.append(_v)
+
+            if "raw_text" in v_attributes.get("type", []):
+                retrieved_chunks.append(v)
+            else:
+                for _u, _v, _attributes in self.graph.get_node_edges(v):
+                    if 'text_conclude' in _attributes['relation']:
+                        retrieved_chunks.append(_v)
+        unique_retrieved_chunks = list(set(retrieved_chunks))
+        filed_ids = [0] * len(unique_retrieved_chunks)
+        return unique_retrieved_chunks, filed_ids, triples
 
     def _extract_entities_batch(self, questions: List[str]) -> List[List[str]]:
         """Extract entities from all questions in parallel."""
@@ -592,15 +644,31 @@ class GraphRAGModel(QABaseModel):
         self.tail_nodes = []
         self.relations = []
 
+        triple_names_tmp = []
         for u, v, data in self.edges:
             if data['relation'] != 'text_conclude':
                 triples = str(u) + " " + str(data['relation']) + " " + str(v)
+                triple_names_tmp.append(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
                 self.triple_names.append(triples)
                 self.head_nodes.append(u)
                 self.tail_nodes.append(v)
                 self.relations.append(data['relation'])
 
+        with open("triple_names.txt", "w") as f:
+            for triple_name in triple_names_tmp:
+                f.write(triple_name + "\n")
+
         if self.triples_vector_store.ntotal() != len(self.triple_names):
+            logger.info("Building triple chunk to database...")
+
+            document_ids = self.chunks_store.get_all_document_id()
+            for document_id in document_ids:
+                self.chunks_store.delete(document_id)
+
+            self.chunks_store.add(
+                [MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp],
+                document_id=0)
+
             logger.info("Building triple embedding database...")
             self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
         # ===============================================

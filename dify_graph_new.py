@@ -272,29 +272,34 @@ def get_milvus_vector(collection_name):
     return vector_store
 
 
+def get_chunk_store():
+    knowledge_name = os.environ.get("knowledge_name")
+    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
+
 # 获取向量数据库对象
 def get_triple_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_triple_vector")
-    return get_opengauss_vector(f"{knowledge_name}_triple_vector")
+    return get_milvus_vector(f"{knowledge_name}_triple_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_triple_vector")
 
 # 获取向量数据库对象
 def get_chunk_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_chunk_vector")
-    return get_opengauss_vector(f"{knowledge_name}_chunk_vector")
+    return get_milvus_vector(f"{knowledge_name}_chunk_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_chunk_vector")
 
 # 获取向量数据库对象
 def get_node_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_node_vector")
-    return get_opengauss_vector(f"{knowledge_name}_node_vector")
+    return get_milvus_vector(f"{knowledge_name}_node_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_node_vector")
 
 # 获取向量数据库对象
 def get_concept_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_concept_vector")
-    return get_opengauss_vector(f"{knowledge_name}_concept_vector")
+    return get_milvus_vector(f"{knowledge_name}_concept_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_concept_vector")
 
 def get_all_vector_store():
     get_triple_vector_store()
@@ -363,6 +368,7 @@ def init_global_pipeline():
         node_vector_store=get_node_vector_store(),
         triples_vector_store=get_triple_vector_store(),
         chunks_vector_store = get_chunk_vector_store(),
+        chunks_store=get_chunk_store(),
         concept_vector_store=get_concept_vector_store(),
     )
     return pipeline
@@ -397,6 +403,7 @@ async def uploadfile(file: UploadFile):
     pipeline.build_graph(lang=Lang.CH,
                          triple_instructions=TRIPLE_PROMPTS,
                          batch_size=8,
+                         max_workers=5,
                          )
 
     return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
