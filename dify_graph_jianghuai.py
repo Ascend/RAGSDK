@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse
 from pymilvus import MilvusClient
 
 from mx_rag.document.splitter import MarkdownTextSplitter
+from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
 from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
 from sqlalchemy import URL, create_engine
 
@@ -32,7 +33,7 @@ from mx_rag.storage.vectorstore import MilvusDB
 import sys
 
 sys.tracebacklimit = 1000
-upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", "/home/data")
+upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", "/home/data/files")
 
 logger.remove(0)
 
@@ -58,9 +59,9 @@ os.environ['knowledge_name'] ='test_md'
 CONFIG = {
     "token": "12345678",
     "llm": {
-        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
+        "base_url": "http://192.168.9.146:2025/v1/chat/completions",
         "model_name": "Llama3-8B-Chinese-Chat",
-        "max_tokens": 2048,
+        "max_tokens": 8192,
         "temperature": 0.01,
         "top_p": 0.9,
         "timeout": 180
@@ -277,35 +278,44 @@ def get_chunk_store():
     milvus_client = MilvusClient(CONFIG["milvus"]["url"])
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
 
-# 获取向量数据库对象
-def get_triple_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_triple_vector")
-    return get_opengauss_vector(f"{knowledge_name}_triple_vector")
-
-# 获取向量数据库对象
 def get_chunk_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_chunk_vector")
-    return get_opengauss_vector(f"{knowledge_name}_chunk_vector")
+    return get_milvus_vector(f"{knowledge_name}_chunk_vector")
+
+def get_graph_node_chunk_store():
+    knowledge_name = os.environ.get("knowledge_name")
+    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_node_chunk")
 
 # 获取向量数据库对象
-def get_node_vector_store():
+def get_graph_triple_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_node_vector")
-    return get_opengauss_vector(f"{knowledge_name}_node_vector")
+    return get_milvus_vector(f"{knowledge_name}_graph_triple_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_triple_vector")
 
 # 获取向量数据库对象
-def get_concept_vector_store():
+def get_graph_chunk_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
-    # return get_milvus_vector(f"{knowledge_name}_concept_vector")
-    return get_opengauss_vector(f"{knowledge_name}_concept_vector")
+    return get_milvus_vector(f"{knowledge_name}_graph_chunk_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_chunk_vector")
+
+# 获取向量数据库对象
+def get_graph_node_vector_store():
+    knowledge_name = os.environ.get("knowledge_name")
+    return get_milvus_vector(f"{knowledge_name}_graph_node_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_node_vector")
+
+# 获取向量数据库对象
+def get_graph_concept_vector_store():
+    knowledge_name = os.environ.get("knowledge_name")
+    return get_milvus_vector(f"{knowledge_name}_graph_concept_vector")
+    # return get_opengauss_vector(f"{knowledge_name}_concept_vector")
 
 def get_all_vector_store():
-    get_triple_vector_store()
+    get_graph_triple_vector_store()
     get_chunk_vector_store()
-    get_node_vector_store()
-    get_concept_vector_store()
+    get_graph_node_vector_store()
+    get_graph_concept_vector_store()
 
 # 获取文档加载器，和切分器
 def get_loader_mng():
@@ -341,6 +351,27 @@ def get_loader_mng():
     return loader_mng
 
 
+# 获取知识库对象
+def get_knowledge_db():
+    chunk_store = get_chunk_store()
+    vector_store = get_chunk_vector_store()
+    knowledge_store = KnowledgeStore(db_path=os.path.join(CONFIG['work_dir'],"knowledge_store_sql.db"))
+    knowledge_name = os.environ.get("knowledge_name")
+    knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
+
+    # 初始化知识库管理
+    knowledge_db = KnowledgeDB(
+        knowledge_store=knowledge_store,
+        chunk_store=chunk_store,
+        vector_store=vector_store,
+        knowledge_name=knowledge_name,
+        white_paths=["/home"],
+        user_id="knowledge_demo",
+    )
+
+    return knowledge_db
+
+
 # --------------------------- 全局单例 ---------------------------
 def init_global_pipeline():
     # LLM
@@ -365,15 +396,106 @@ def init_global_pipeline():
         os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=CONFIG["graph_name"],
-        node_vector_store=get_node_vector_store(),
-        triples_vector_store=get_triple_vector_store(),
-        chunks_vector_store = get_chunk_vector_store(),
-        chunks_store=get_chunk_store(),
-        concept_vector_store=get_concept_vector_store(),
+        node_vector_store=get_graph_node_vector_store(),
+        triples_vector_store=get_graph_triple_vector_store(),
+        chunks_vector_store = get_graph_chunk_vector_store(),
+        chunks_store=get_graph_node_chunk_store(),
+        concept_vector_store=get_graph_concept_vector_store(),
     )
     return pipeline
 
 pipeline = init_global_pipeline()
+
+
+@app.post("/upload_file_new")
+async def upload_file(file: UploadFile):
+    logger.info(f"start to upload file: {file.filename}")
+
+    # 文件白名单
+    ALLOWED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf"}
+    # 文件大小限制：50MB
+    MAX_FILE_SIZE = 50 * 1024 * 1024
+
+    # 文件扩展名校验
+    file_ext = Path(file.filename).suffix.lower()
+    if file_ext not in ALLOWED_EXTENSIONS:
+        logger.warning(f"File type {file_ext} not allowed")
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error_info": f"File type not allowed. Allowed types: {', '.join(ALLOWED_EXTENSIONS)}"},
+        )
+
+    if not os.path.exists(upload_file_dir):
+        os.makedirs(upload_file_dir)
+
+    try:
+        contents = file.file.read()
+
+        # 文件大小校验
+        if len(contents) > MAX_FILE_SIZE:
+            logger.warning(f"File size {len(contents)} exceeds limit {MAX_FILE_SIZE}")
+            return JSONResponse(
+                status_code=HTTPStatus.BAD_REQUEST,
+                content={"error_info": "File size exceeds limit (max 50MB)"},
+            )
+
+        file_path = os.path.join(upload_file_dir, file.filename)
+        with open(file_path, "wb") as f:
+            f.write(contents)
+    except Exception as e:
+        logger.error(f"write file {file.filename} failed: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error_info": "Something went wrong when upload file"},
+        )
+    finally:
+        file.file.close()
+
+    file_obj = Path(file_path)
+
+
+    # 根据文类型，获取loader类和splitter类信息
+    loader_mng = get_loader_mng()
+    loader_info = loader_mng.get_loader(file_obj.suffix)
+    splitter_info = loader_mng.get_splitter(file_obj.suffix)
+
+
+    # 获取embedding对象
+    emb = get_embedding()
+    # 获取知识库管理对象
+    knowledge_db = get_knowledge_db()
+
+    file_base_name = os.path.basename(file_path)
+
+    # 检查当前文件是否已经入过库
+    if knowledge_db.check_document_exist(file_base_name):
+        logger.warning(f"file {file_base_name} exists in knowledge db")
+        return
+
+    # 创建文件解析器和切分器
+    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
+    splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
+    # 解析文件并切分
+    docs = loader.load_and_split(splitter)
+
+    # 获取文档片段chunk内容和元数据信息
+    texts = [doc.page_content for doc in docs if doc.page_content]
+    meta_data = [{**doc.metadata, "type": "text"} for doc in docs if doc.page_content]
+
+    # 存储到文本、向量数据库中
+    knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+
+    pipeline.docs = docs
+    # 获取文档处理管理器
+    pipeline.build_graph(lang=Lang.EN,
+                         triple_instructions=TRIPLE_PROMPTS,
+                         batch_size=8,
+                         max_workers=5,
+                         )
+
+    logger.info(f"upload file {file.filename} to knowledge successfully")  # pylint: disable=W0101
+
+    return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
 
 
 @app.post("/uploadfile")
@@ -403,7 +525,7 @@ async def uploadfile(file: UploadFile):
     pipeline.build_graph(lang=Lang.CH,
                          triple_instructions=TRIPLE_PROMPTS,
                          batch_size=8,
-                         max_workers=1,
+                         max_workers=5,
                          )
 
     return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
