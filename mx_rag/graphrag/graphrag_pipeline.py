@@ -254,13 +254,13 @@ class GraphRAGPipeline:
                 triple_names.append(str(u) + " " + str(data['relation']) + " " + str(v))
                 triple_names_tmp.append(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
 
-        logger.info("Building triple chunk to database...")
+        logger.info(f"Building triple chunk to database...: {len(triple_names_tmp)}")
         self.chunks_store.add([MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp], document_id=0)
         logger.info("Building triple embedding database...")
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
         embed_to_vector_db(triple_names, triples_vector_store_wrapper)
 
-        logger.info("Building chunk embedding database...")
+        logger.info(f"Building chunk embedding database...: {len(chunks)}")
         chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
         embed_to_vector_db(list(chunks), chunks_vector_store_wrapper)
 

@@ -1,5 +1,7 @@
 import json
 import os
+import shutil
+
 from paddle.base import libpaddle
 import uvicorn
 from http import HTTPStatus
@@ -313,7 +315,9 @@ def get_graph_concept_vector_store():
     # return get_opengauss_vector(f"{knowledge_name}_concept_vector")
 
 def get_all_vector_store():
+    get_graph_node_chunk_store()
     get_graph_triple_vector_store()
+    get_graph_chunk_vector_store()
     get_chunk_vector_store()
     get_graph_node_vector_store()
     get_graph_concept_vector_store()
@@ -527,7 +531,7 @@ async def upload_file(file: UploadFile):
 
     pipeline.docs = docs
     # 获取文档处理管理器
-    pipeline.build_graph(lang=Lang.EN,
+    pipeline.build_graph(lang=Lang.CH,
                          triple_instructions=TRIPLE_PROMPTS,
                          batch_size=8,
                          max_workers=5,
@@ -536,6 +540,44 @@ async def upload_file(file: UploadFile):
     logger.info(f"upload file {file.filename} to knowledge successfully")  # pylint: disable=W0101
 
     return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
+
+
+@app.post("/uploadfile_old")
+async def uploadfile(file: UploadFile):
+    logger.info(f"start to upload file: {file.filename}")
+
+    if not os.path.exists(upload_file_dir):
+        os.makedirs(upload_file_dir)
+
+    try:
+        contents = file.file.read()
+        file_path = os.path.join(upload_file_dir, file.filename)
+        with open(file_path, 'wb') as f:
+            f.write(contents)
+    except Exception as e:
+        logger.error(f"write file {file.filename} failed: {e}")
+        return JSONResponse(status_code=HTTPStatus.MISDIRECTED_REQUEST,
+                            content={"error_info": "Something went wrong"})
+    finally:
+        file.file.close()
+
+    file_obj = Path(file_path)
+
+    # 获取文档处理管理器
+    loader_mng = get_loader_mng()
+    pipeline.upload_files([file_obj.as_posix()], loader_mng)
+    pipeline.build_graph(lang=Lang.CH,
+                         triple_instructions=TRIPLE_PROMPTS,
+                         batch_size=8,
+                         max_workers=5,
+                         )
+
+    return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
+
+
+class RetrievalParam(BaseModel):
+    query: str
+    retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
 class RetrievalParam(BaseModel):
@@ -648,7 +690,32 @@ async def delete_graph():
     logger.info(f"doing delete graph")
     pipeline.delete_graph()
     get_all_vector_store()
-    return JSONResponse(content={"info": f"delete graph successfully"})
+
+    knowledge_db = get_knowledge_db()
+    try:
+        knowledge_db.delete_all()
+
+        vector_store = get_chunk_vector_store()
+        chunk_store = get_chunk_store()
+
+        vector_store.drop_collection()
+        chunk_store.drop_collection()
+
+        # 删除从文件解析出来的图片
+        try:
+            if os.path.exists(upload_file_dir):
+                shutil.rmtree(upload_file_dir)
+        except Exception as e:
+            logger.info(f"delete directories failed: {e}")
+
+    except Exception as e:
+        logger.error(f"delete all files failed: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error_info": f"Failed to delete all files: {e}"},
+        )
+
+    return JSONResponse({"message": "ok"})
 
 if __name__ == '__main__':
     uvicorn.run(app, host="0.0.0.0", port=8035)
