@@ -665,9 +665,9 @@ class GraphRAGModel(QABaseModel):
             for document_id in document_ids:
                 self.chunks_store.delete(document_id)
 
-            self.chunks_store.add(
-                [MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp],
-                document_id=0)
+            for triple_name in triple_names_tmp:
+                self.chunks_store.add(
+                    [MxDocument(page_content=triple_name, document_name="triple_name") ],document_id=0)
 
             logger.info("Building triple embedding database...")
             self._embed_to_vector_db(self.triple_names, self.triples_vector_store)

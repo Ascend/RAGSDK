@@ -14,6 +14,7 @@ from pymilvus import MilvusClient
 
 from mx_rag.document.splitter import MarkdownTextSplitter
 from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
+from mx_rag.retrievers import FullTextRetriever, Retriever
 from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
 from sqlalchemy import URL, create_engine
 
@@ -407,7 +408,46 @@ def init_global_pipeline():
 pipeline = init_global_pipeline()
 
 
-@app.post("/upload_file_new")
+
+# 根据问题从数据库中检索相似片段
+def retrieve_similarity_docs(query, top_k, score_threshold):
+    # 获取embedding对象
+    emb = get_embedding()
+    # 获取文本和向量数据库对象
+    chunk_store = get_chunk_store()
+    vector_store = get_chunk_vector_store()
+    # 配置向量检索器，
+    dense_retriever = Retriever(
+        vector_store=vector_store,
+        document_store=chunk_store,
+        embed_func=emb.embed_documents,
+        k=top_k,
+        score_threshold=score_threshold,
+    )
+
+    # 调用检索器从向量数据库中查找出和query最相近的tok个文档chunk
+    dense_res = dense_retriever.invoke(query)
+
+    # 配置全文检索器，其实现原理为BM25检索
+    full_text_retriever = FullTextRetriever(document_store=chunk_store, k=top_k)
+
+    full_text_res = full_text_retriever.invoke(query)
+
+    # 合并检索结果
+    docs = dense_res + full_text_res
+
+    # 两路检索，可能检索到重复的片段，去重处理
+    contents = set()
+    new_docs = []
+    for doc in docs:
+        if doc.page_content not in contents:
+            new_docs.append(doc)
+            contents.add(doc.page_content)
+
+    logger.info("retrieve similarity chunks from knowledge successfully")
+    return new_docs
+
+@app.post("/upload_file")
 async def upload_file(file: UploadFile):
     logger.info(f"start to upload file: {file.filename}")
 
@@ -498,45 +538,12 @@ async def upload_file(file: UploadFile):
     return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
 
 
-@app.post("/uploadfile")
-async def uploadfile(file: UploadFile):
-    logger.info(f"start to upload file: {file.filename}")
-
-    if not os.path.exists(upload_file_dir):
-        os.makedirs(upload_file_dir)
-
-    try:
-        contents = file.file.read()
-        file_path = os.path.join(upload_file_dir, file.filename)
-        with open(file_path, 'wb') as f:
-            f.write(contents)
-    except Exception as e:
-        logger.error(f"write file {file.filename} failed: {e}")
-        return JSONResponse(status_code=HTTPStatus.MISDIRECTED_REQUEST,
-                            content={"error_info": "Something went wrong"})
-    finally:
-        file.file.close()
-
-    file_obj = Path(file_path)
-
-    # 获取文档处理管理器
-    loader_mng = get_loader_mng()
-    pipeline.upload_files([file_obj.as_posix()], loader_mng)
-    pipeline.build_graph(lang=Lang.CH,
-                         triple_instructions=TRIPLE_PROMPTS,
-                         batch_size=8,
-                         max_workers=5,
-                         )
-
-    return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
-
-
 class RetrievalParam(BaseModel):
     query: str
     retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
-@app.post("/dify/query")
+@app.post("/query")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval")
 
@@ -575,53 +582,7 @@ async def retrieve(arg: RetrievalParam):
     return JSONResponse(content={"answer": response, "raw_text_nodes":raw_text_nodes})
 
 
-@app.post("/dify/retrieval")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 3))
-    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
-
-    sub_graph = pipeline.retrieve_graph_new(question=arg.query,
-                                            similarity_tail_threshold=score_threshold,
-                                            retrieval_top_k=top_k,
-                                            reranker_top_k=top_k,
-                                            subgraph_depth=subgraph_depth,
-                                            use_text=False,
-                                            entity_extract_prompt=query_entity_exact_prompt)
-
-
-    unique_texts = set()
-    nodes = sub_graph["nodes"]
-    for node in nodes:
-        types = node.get("attributes", {}).get("type", [])
-        if "raw_text" in types:
-            unique_texts.add(node.get("name", ""))
-    reranker = get_reranker()
-    contexts = list(unique_texts)
-    scores = reranker.rerank(arg.query, contexts)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append(contexts[idx])
-    knowledge_context = "\n\n".join(final_contexts)
-
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
-    max_retries = 3
-    response = ""
-    for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
-        if response.strip():
-            break
-        logger.warning(f"Failed to get response, retry {attempt}")
-
-    if response == "":
-        logger.warning(f'No response from LLM after {max_retries} attempts.')
-
-    return JSONResponse(content={"answer": response,**sub_graph})
-
-@app.post("/dify/retrieval_ppr")
+@app.post("/graph_retrieval")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval with ppr")
 
@@ -654,6 +615,33 @@ async def retrieve(arg: RetrievalParam):
         logger.warning(f'No response from LLM after {max_retries} attempts.')
 
     return JSONResponse(content={"answer": response, **sub_graph})
+
+@app.post("/vector_retrieval")
+async def retrieve(arg: RetrievalParam):
+    logger.info("doing retrieval")
+
+    top_k = int(arg.retrieval_setting.get("top_k", 3))
+
+    try:
+        score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
+    except (ValueError, TypeError):
+        score_threshold = 0.5
+
+    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold)
+
+    records = []
+    for doc in q_docs:
+        records.append(
+            {
+                "content": doc.page_content,
+                "score": doc.metadata.get("score", 0),
+                "title": doc.metadata.get("source", ""),
+                "metadata": doc.metadata,
+            }
+        )
+
+    return JSONResponse(content={"records": records})
+
 
 @app.delete("/dify/delete_graph")
 async def delete_graph():

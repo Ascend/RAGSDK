@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details.
 """
 
 import json
+import re
 from typing import List, Optional, Any, Iterator
 
 from pydantic import Field, ConfigDict
@@ -103,7 +104,7 @@ class Text2TextLLM(LLM):
                 ans += "......"
         else:
             logger.error("get response failed, please check the server log for details")
-        return ans
+        return  re.sub(r"<think>.*?</think>", "", ans, flags=re.DOTALL).strip()
 
     @validate_params(
         query=dict(validator=lambda x: 0 < len(x) <= 4 * MB, message="param length range (0, 4*1024*1024]"),
