@@ -180,7 +180,7 @@ class GraphRAGPipeline:
         top_k = kwargs.pop("top_k", 5)
         batch_size = kwargs.pop("batch_size", 32)
         threshold = kwargs.pop("threshold", 0.5)
-        self.triple_instructions = kwargs.pop("triple_instructions", self.triple_instructions)
+        self.triple_instructions = kwargs.pop("triple_instructions", None)
         self.conceptualizer_prompts = kwargs.pop("conceptualizer_prompts", self.conceptualizer_prompts)
 
         if not self.docs:
@@ -499,11 +499,12 @@ class GraphRAGPipeline:
             entity_extract_prompt=entity_extract_prompt
         )
 
-        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval(question, retrieval_top_k)
+        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval_no_ppr(question, retrieval_top_k)
 
         links = []
         nodes = []
-        for (head_node, relation, tail_node) in zip(*top_k_triple_elements):
+        for triple in top_k_triple_elements:
+            head_node, relation, tail_node = triple
             link = {"source": head_node, "target": tail_node, "relation": relation}
             links.append(link)
             nodes.append({"name": head_node, "attributes": self.graph.get_node_attributes(head_node)})

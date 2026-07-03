@@ -91,24 +91,7 @@ class NetworkxGraph(GraphStore):
         if not self.has_node(node):
             logger.warning(f"Node '{node}' not found.")
             return {} if key is None else None
-
-        if key is None:
-            attrs = dict(self.graph.nodes[node])
-            # 尝试解析所有可能的 JSON 属性
-            for k, v in attrs.items():
-                try:
-                    attrs[k] = json.loads(v)
-                except (json.JSONDecodeError, ValueError):
-                    logger.warning(f"get attributes:{k} from node:{node} failed")
-                    pass
-            return attrs
-        else:
-            value = self.graph.nodes[node].get(key)
-            try:
-                return json.loads(value)
-            except (json.JSONDecodeError, ValueError):
-                pass
-            return value
+        return self.graph.nodes[node].get(key) if key else dict(self.graph.nodes[node])
 
     def set_node_attributes(self, attributes: Dict[str, Dict[str, Any]], name: str) -> None:
         """
@@ -117,42 +100,22 @@ class NetworkxGraph(GraphStore):
         nx.set_node_attributes(self.graph, attributes, name)
 
     def update_node_attribute(
-            self, node: str, key: str, value: Union[str, List[str]], append: bool = False
+            self, node: str, key: str, value: Any, append: bool = False
     ) -> None:
         """
         Update or append a node attribute.
-        value: 只支持字符串或字符串列表
         """
-        if not self.has_node(node):
-            logger.warning(f"Node '{node}' not found.")
-            return
-
-        values = set()
-        if append:
-            current_value = self.graph.nodes[node].get(key, "[]")
-            if current_value:
-                try:
-                    values = set(json.loads(current_value))
-                except (json.JSONDecodeError, ValueError):
-                    values = set()
-
-            if isinstance(value, list):
-                values.update(value)
-            elif isinstance(value, str):
-                values.add(value)
-
-            # 去重、排序后序列化为 JSON
-            unique_values = sorted(values)
-            self.graph.nodes[node][key] = json.dumps(unique_values, ensure_ascii=False)
+        if self.has_node(node):
+            if append and isinstance(self.graph.nodes[node].get(key), str):
+                current_value = self.graph.nodes[node].get(key, "")
+                values = set(filter(None, map(str.strip, current_value.split(",")))) if current_value else set()
+                values.update(map(str.strip, str(value).split(",")))
+                self.graph.nodes[node][key] = ",".join(sorted(values))
+            else:
+                values = set(map(str.strip, str(value).split(",")))
+                self.graph.nodes[node][key] = ",".join(values)
         else:
-            # 非追加模式
-            if isinstance(value, list):
-                values = sorted(set(value))
-            elif isinstance(value, str):
-                values = sorted({value})
-
-            self.graph.nodes[node][key] = json.dumps(values, ensure_ascii=False)
-
+            logger.warning(f"Node '{node}' not found.")
 
     def update_node_attributes_batch(
             self, node_updates: List[Tuple[str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
@@ -235,60 +198,25 @@ class NetworkxGraph(GraphStore):
         if not self.has_edge(u, v):
             logger.warning(f"Edge '{u}', '{v}' not found.")
             return {} if key is None else None
-
-        if key is None:
-            attrs = dict(self.graph.edges[u, v])
-            for k, v in attrs.items():
-                if isinstance(v, str):
-                    try:
-                        attrs[k] = json.loads(v)
-                    except (json.JSONDecodeError, ValueError):
-                        pass
-            return attrs
-        else:
-            value = self.graph.edges[u, v].get(key)
-            if isinstance(value, str):
-                try:
-                    return json.loads(value)
-                except (json.JSONDecodeError, ValueError):
-                    pass
-            return value
+        return self.graph.edges[u, v].get(key) if key else dict(self.graph.edges[u, v])
 
     def update_edge_attribute(
-            self, u: str, v: str, key: str, value: Union[str, List[str]], append: bool = False
+            self, u: str, v: str, key: str, value: Any, append: bool = False
     ) -> None:
         """
         Update or append an edge attribute.
-        value: 只支持字符串或字符串列表
         """
-        if not self.has_edge(u, v):
-            logger.warning(f"Edge '{u}', '{v}' not found.")
-            return
-
-        values = set()
-        if append:
-            current_value = self.graph.edges[u, v].get(key, "[]")
-
-            if current_value:
-                try:
-                    values = set(json.loads(current_value))
-                except (json.JSONDecodeError, ValueError):
-                    values = set()
-
-            if isinstance(value, list):
-                values.update(value)
-            elif isinstance(value, str):
-                values.add(value)
-
-            unique_values = sorted(values)
-            self.graph.edges[u, v][key] = json.dumps(unique_values, ensure_ascii=False)
+        if self.has_edge(u, v):
+            if append and isinstance(self.graph.edges[u, v].get(key), str):
+                current_value = self.graph.edges[u, v].get(key, "")
+                values = set(filter(None, map(str.strip, current_value.split(",")))) if current_value else set()
+                values.update(map(str.strip, str(value).split(",")))
+                self.graph.edges[u, v][key] = ",".join(sorted(values))
+            else:
+                values = set(map(str.strip, str(value).split(",")))
+                self.graph.edges[u, v][key] = ",".join(values)
         else:
-            if isinstance(value, list):
-                values = sorted(set(value))
-            elif isinstance(value, str):
-                values = sorted({value})
-
-            self.graph.edges[u, v][key] = json.dumps(values, ensure_ascii=False)
+            logger.warning(f"Edge '{u}', '{v}' not found.")
 
     def update_edge_attributes_batch(
             self, edge_updates: List[Tuple[str, str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
