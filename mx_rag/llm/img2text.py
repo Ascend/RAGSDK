@@ -128,11 +128,13 @@ class Img2TextLLM(LLM):
     def chat(self, image_url: dict,
              sys_messages: List[dict] = None,
              role: str = "user",
-             llm_config: LLMParameterConfig = LLMParameterConfig()):
+             llm_config: LLMParameterConfig = LLMParameterConfig(),
+             prompt: Optional[str] = None):
         ans = ""
         if sys_messages is None:
             sys_messages = []
-        request_body = self._get_request_body(self.prompt, image_url, sys_messages, role, llm_config)
+        effective_prompt = prompt if prompt is not None else self.prompt
+        request_body = self._get_request_body(effective_prompt, image_url, sys_messages, role, llm_config)
         request_body["stream"] = False
         response = self._client.post(url=self.base_url, body=json.dumps(request_body),
                                      headers={"Content-Type": "application/json"})

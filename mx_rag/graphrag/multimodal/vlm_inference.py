@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+-------------------------------------------------------------------------
+This file is part of the RAGSDK project.
+Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+
+RAGSDK is licensed under Mulan PSL v2.
+You can use this software according to the terms and conditions of the Mulan PSL v2.
+You may obtain a copy of Mulan PSL v2 at:
+
+         http://license.coscl.org.cn/MulanPSL2
+
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+See the Mulan PSL v2 for more details.
+-------------------------------------------------------------------------
+"""
+
+import asyncio
+from typing import List, Optional
+
+from loguru import logger
+from tqdm import tqdm
+
+from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
+from mx_rag.graphrag.multimodal.openai_embedding import OpenAIEmbedding
+from mx_rag.llm import Img2TextLLM
+from mx_rag.utils import ClientParam
+
+
+class VLMInferenceEngine:
+    """VLM 推理引擎：服务化（Img2TextLLM）与本地加载双模式，统一返回 ``List[str]``。"""
+
+    def __init__(self, config: MultimodalConfig):
+        self._config = config
+        self._K = min(config.num_workers_per_server, 64)
+        self._timeout = config.timeout
+        self._device = config.device
+        self._use_service = False
+        self._model = None
+        self._processor = None
+        # _SERVERS[round] = 该轮可用服务地址（按 _K 复制以做轮询负载均衡）
+        self._SERVERS: List[List[str]] = []
+        # _llm_pool[round] = 与 _SERVERS[round] 一一对应的 Img2TextLLM 客户端
+        self._llm_pool: List[List[Img2TextLLM]] = []
+        if config.vlm_servers:
+            self._use_service = True
+            self._init_service(config)
+        elif config.vlm_model_path:
+            self._load_model(config.vlm_model_path)
+
+    # ── 服务模式初始化 ──
+    def _init_service(self, config: MultimodalConfig):
+        for idx, round_servers in enumerate(config.vlm_servers):
+            replicated = list(round_servers) * self._K
+            self._SERVERS.append(replicated)
+            self._llm_pool.append([
+                Img2TextLLM(
+                    base_url=srv,
+                    model_name=config.vlm_model_name,
+                    client_param=ClientParam(use_http=True, timeout=self._timeout),
+                )
+                for srv in replicated
+            ])
+        logger.info("VLM SERVERS: {}", str(self._SERVERS))
+
+    # ── 本地模式加载（与 verifier._load_model 同构）──
+    def _load_model(self, model_path: str):
+        try:
+            from transformers import AutoModelForCausalLM, AutoProcessor
+            import torch
+            logger.info("Loading VLM model from {} on device {}", model_path, self._device)
+            self._model = AutoModelForCausalLM.from_pretrained(
+                model_path, trust_remote_code=True, torch_dtype=torch.float16
+            )
+            self._model.to(self._device)
+            self._processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+            logger.info("VLM model loaded successfully")
+        except ImportError as e:
+            raise RuntimeError(
+                "transformers and torch are required for VLMInferenceEngine. "
+                "Install them with: pip install transformers torch"
+            ) from e
+        except Exception as e:
+            raise RuntimeError(f"Failed to load VLM model from {model_path}: {e}") from e
+
+    # ── 统一入口：双模式分发，返回 List[str] ──
+    async def run(self, batch: list, idx: int = 0) -> List[str]:
+        if self._use_service:
+            return await self._infer_service(batch, idx)
+        return await self._infer_local(batch, idx)
+
+    # ── 服务分支：并发调用 Img2TextLLM.chat ──
+    async def _infer_service(self, batch: list, idx: int) -> List[str]:
+        if idx >= len(self._SERVERS) or not self._SERVERS[idx]:
+            logger.error("No available VLM servers for round {}", idx)
+            return [""] * len(batch)
+        llm_list = self._llm_pool[idx]
+        tasks = [
+            asyncio.to_thread(self._call_service, llm_list[i % len(llm_list)], sample[0], sample[1])
+            for i, sample in enumerate(batch)
+        ]
+        responses = await asyncio.gather(*tasks)
+        return [r if isinstance(r, str) else "" for r in responses]
+
+    @staticmethod
+    def _call_service(llm: Img2TextLLM, prompt: str, image_path: str) -> str:
+        try:
+            image_url = {"url": OpenAIEmbedding.encode_image_to_base64(image_path)}
+            return llm.chat(image_url=image_url, prompt=prompt)
+        except Exception as e:
+            logger.error("VLM service call failed for {}: {}", image_path, e)
+            return ""
+
+    # ── 本地分支：Qwen-VL 标准推理范式 ──
+    async def _infer_local(self, batch: list, idx: int) -> List[str]:
+        if self._model is None or self._processor is None:
+            logger.error("VLM local model not loaded")
+            return [""] * len(batch)
+        results: List[str] = []
+        for sample in tqdm(batch, desc=f"VLM local inference round {idx}"):
+            text = await asyncio.to_thread(self._infer_one_local, sample[0], sample[1])
+            results.append(text)
+        return results
+
+    def _infer_one_local(self, prompt: str, image_path: str) -> str:
+        try:
+            import torch
+            from PIL import Image
+            image = Image.open(image_path).convert("RGB")
+            messages = [{
+                "role": "user",
+                "content": [
+                    {"type": "image", "image": image},
+                    {"type": "text", "text": prompt},
+                ],
+            }]
+            text = self._processor.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=True
+            )
+            inputs = self._processor(
+                text=[text], images=[image], return_tensors="pt"
+            ).to(self._device)
+            with torch.no_grad():
+                output_ids = self._model.generate(**inputs, max_new_tokens=512)
+            generated = output_ids[:, inputs.input_ids.shape[1]:]
+            return self._processor.batch_decode(generated, skip_special_tokens=True)[0]
+        except Exception as e:
+            logger.error("VLM local inference failed for {}: {}", image_path, e)
+            return ""

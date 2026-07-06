@@ -28,6 +28,7 @@ from mx_rag.reranker.service import TEIReranker
 from mx_rag.utils import ClientParam
 from mx_rag.llm import LLMParameterConfig, Text2TextLLM
 from mx_rag.graphrag import GraphRAGPipeline
+from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader
 from mx_rag.storage.document_store import MilvusDocstore
@@ -83,6 +84,14 @@ CONFIG = {
     },
     "work_dir": "./data",
     "graph_name": "dify_graph",
+    "multimodal": {
+        "enabled": True,
+        "parser_server": "http://192.168.9.146:8088",
+        "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],
+        "vlm_model_name": "qwen-vl",
+        "output_folder": "./multimodal_output",
+        "merge_type": "replace",
+    },
 }
 
 TRIPLE_PROMPTS = {
@@ -451,12 +460,33 @@ def retrieve_similarity_docs(query, top_k, score_threshold):
     logger.info("retrieve similarity chunks from knowledge successfully")
     return new_docs
 
+
+def _get_multimodal_config():
+    """从 CONFIG 读取多模态配置，创建 MultimodalConfig 实例"""
+    mm_cfg = CONFIG["multimodal"]
+    return MultimodalConfig(
+        parser_server=mm_cfg["parser_server"],
+        vlm_servers=mm_cfg["vlm_servers"],
+        vlm_model_name=mm_cfg["vlm_model_name"],
+        output_folder=mm_cfg.get("output_folder"),
+        merge_type=mm_cfg.get("merge_type", "replace"),
+    )
+
+
+def _check_multimodal_needed(file_path):
+    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx）"""
+    if not CONFIG.get("multimodal", {}).get("enabled", False):
+        return False
+    multimodal_exts = {".pdf", ".pptx", ".docx", ".xlsx"}
+    file_ext = Path(file_path).suffix.lower()
+    return file_ext in multimodal_exts
+
 @app.post("/upload_file")
 async def upload_file(file: UploadFile):
     logger.info(f"start to upload file: {file.filename}")
 
     # 文件白名单
-    ALLOWED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf"}
+    ALLOWED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx"}
     # 文件大小限制：50MB
     MAX_FILE_SIZE = 50 * 1024 * 1024
 
@@ -497,6 +527,23 @@ async def upload_file(file: UploadFile):
 
     file_obj = Path(file_path)
 
+    # 多模态解析：若文件需要多模态解析，先执行多模态预处理生成富文本 Markdown
+    if _check_multimodal_needed(file_path):
+        try:
+            multimodal_config = _get_multimodal_config()
+            multimodal_prepare = MultimodalPrepare(multimodal_config)
+            multimodal_prepare.extract([file_path])
+            # 多模态解析后，使用输出的 Markdown 文件作为后续解析输入
+            output_folder = multimodal_config.output_folder
+            md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
+            if md_files:
+                file_path = md_files[0]
+                file_obj = Path(file_path)
+                logger.info(f"multimodal parsing completed, using markdown: {file_path}")
+            else:
+                logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+        except Exception as e:
+            logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
 
     # 根据文类型，获取loader类和splitter类信息
     loader_mng = get_loader_mng()
@@ -521,6 +568,15 @@ async def upload_file(file: UploadFile):
     splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
     # 解析文件并切分
     docs = loader.load_and_split(splitter)
+
+    # 验证埋点：打印切分文档片段信息
+    logger.info(f"文档切分完成，共 {len(docs)} 个片段")
+    for idx, doc in enumerate(docs[:5]):
+        content_preview = doc.page_content[:200].replace("\n", " ")
+        logger.info(f"片段 {idx + 1}: {content_preview}")
+        logger.info(f"片段 {idx + 1} 元数据: {doc.metadata}")
+    image_caption_count = sum(1 for doc in docs if "![](" in doc.page_content)
+    logger.info(f"包含图片描述的片段数量: {image_caption_count}")
 
     # 获取文档片段chunk内容和元数据信息
     texts = [doc.page_content for doc in docs if doc.page_content]

@@ -155,14 +155,33 @@ class ProtectedBlockExtractor:
         return True
 
     def _try_image(self, blocks):
-        """尝试匹配图片（Markdown 或 HTML）"""
+        """尝试匹配图片（Markdown 或 HTML）或多模态图片描述"""
         start = self.pos
 
         # 跳过前导空白
         while self.pos < self.length and self.text[self.pos] in " \t\n\r":
             self.pos += 1
 
-        # 格式1: Markdown 图片 ![alt](url)
+        content_start = self.pos
+
+        # 格式1: 多模态图片描述 ![](描述文字)（括号内为描述文本，非 URL）
+        # 需在通用 Markdown 图片匹配之前识别空 alt 且非 URL 内容的情形
+        if self._match_literal("![]("):
+            desc_start = self.pos + len("![](")
+            desc_end = desc_start
+            while desc_end < self.length and self.text[desc_end] not in ")\n":
+                desc_end += 1
+            if desc_end < self.length and self.text[desc_end] == ")":
+                desc_content = self.text[desc_start:desc_end].strip()
+                # 内容非空且非 URL（不以 http/https 开头）时识别为图片描述
+                if desc_content and not desc_content.lower().startswith(("http://", "https://")):
+                    self.pos = desc_end + 1
+                    blocks.append((start, self.pos, "image_caption"))
+                    return True
+            # 内容为 URL 或未闭合，回退以走通用图片匹配
+            self.pos = content_start
+
+        # 格式2: Markdown 图片 ![alt](url)
         if self._match_literal("!["):
             self.pos += len("![")
             while self.pos < self.length and self.text[self.pos] != "]":
