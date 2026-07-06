@@ -464,11 +464,15 @@ def retrieve_similarity_docs(query, top_k, score_threshold):
 def _get_multimodal_config():
     """从 CONFIG 读取多模态配置，创建 MultimodalConfig 实例"""
     mm_cfg = CONFIG["multimodal"]
+    output_folder = mm_cfg.get("output_folder")
+    # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
+    if output_folder and not os.path.isabs(output_folder):
+        output_folder = os.path.abspath(output_folder)
     return MultimodalConfig(
         parser_server=mm_cfg["parser_server"],
         vlm_servers=mm_cfg["vlm_servers"],
         vlm_model_name=mm_cfg["vlm_model_name"],
-        output_folder=mm_cfg.get("output_folder"),
+        output_folder=output_folder,
         merge_type=mm_cfg.get("merge_type", "replace"),
     )
 
@@ -581,6 +585,14 @@ async def upload_file(file: UploadFile):
     # 获取文档片段chunk内容和元数据信息
     texts = [doc.page_content for doc in docs if doc.page_content]
     meta_data = [{**doc.metadata, "type": "text"} for doc in docs if doc.page_content]
+
+    # 切分结果为空时提前返回，避免后续 add_file 校验失败抛出 500 异常
+    if not texts:
+        logger.warning(f"file {file.filename} produced no valid text chunks after splitting")
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error_info": "No valid text chunks produced from the file, please check file content"},
+        )
 
     # 存储到文本、向量数据库中
     knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
