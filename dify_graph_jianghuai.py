@@ -468,6 +468,10 @@ def _get_multimodal_config():
     # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
     if output_folder and not os.path.isabs(output_folder):
         output_folder = os.path.abspath(output_folder)
+    # MultimodalConfig 仅在 output_folder 为空时创建默认目录，自定义路径需预先创建
+    # 否则 SecDirCheck 会因目录不存在抛出 PathNotDirException
+    if output_folder:
+        os.makedirs(output_folder, exist_ok=True)
     return MultimodalConfig(
         parser_server=mm_cfg["parser_server"],
         vlm_servers=mm_cfg["vlm_servers"],
