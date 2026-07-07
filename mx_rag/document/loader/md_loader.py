@@ -77,6 +77,7 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
 
         content_parts = []
         for element in elements:
+            logger.debug(f"element category={element.category}, text_len={len(element.text or '')}")
             if element.category == ElementType.TABLE:
                 table_text = self._handle_table(element)
                 content_parts.append(table_text)
@@ -100,6 +101,7 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
                 content_parts.append(element.text)
 
         full_content = "\n\n".join(content_parts) if content_parts else ""
+        logger.debug(f"full_content length={len(full_content)}, preview={full_content[:200]}")
 
         if full_content:
             yield Document(
@@ -142,21 +144,35 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
                     img_base64, image_summary = self._interpret_image(image_data, self.vlm)
                     return img_base64, re.sub(
                         r"^#+\s*", "", image_summary, flags=re.MULTILINE
-                    ) if image_summary else element.text
+                    ) if image_summary else self._image_fallback_text(element)
             except FileNotFoundError as fnf_error:
                 logger.warning(f"Image file not found: {str(fnf_error)}")
-                return "", element.text
+                return "", self._image_fallback_text(element)
             except TypeError as type_error:
                 logger.warning(f"Unsupported image type: {str(type_error)}")
-                return "", element.text
+                return "", self._image_fallback_text(element)
             except PermissionError as perm_error:
                 logger.warning(f"Image path not allowed: {str(perm_error)}")
-                return "", element.text
+                return "", self._image_fallback_text(element)
             except Exception as e:
                 logger.warning(f"An unexpected error occurred: {str(e)}")
-                return "", element.text
+                return "", self._image_fallback_text(element)
         else:
-            return "", element.text
+            return "", self._image_fallback_text(element)
+
+    @staticmethod
+    def _image_fallback_text(element: Element) -> str:
+        """返回图片元素的兜底文本：优先 alt 文本，其次保留 ![](描述) 格式。
+
+        对于 ![](描述文字) 格式（alt 为空且 image_url 非 URL），
+        保留原格式以供 md_splitter 识别为 image_caption 保护块。
+        """
+        if element.text:
+            return element.text
+        img_path = element.metadata.image_url
+        if img_path and not img_path.lower().startswith(("http://", "https://")):
+            return f"![]({img_path})"
+        return ""
 
     def _is_document_valid(self):
         """Validate the Markdown document for security and format."""

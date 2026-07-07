@@ -166,10 +166,11 @@ class ProtectedBlockExtractor:
 
         # 格式1: 多模态图片描述 ![](描述文字)（括号内为描述文本，非 URL）
         # 需在通用 Markdown 图片匹配之前识别空 alt 且非 URL 内容的情形
+        # 注意：描述内容可能跨多行，扫描时允许 \n，直到找到闭合 ) 或文本结束
         if self._match_literal("![]("):
             desc_start = self.pos + len("![](")
             desc_end = desc_start
-            while desc_end < self.length and self.text[desc_end] not in ")\n":
+            while desc_end < self.length and self.text[desc_end] != ")":
                 desc_end += 1
             if desc_end < self.length and self.text[desc_end] == ")":
                 desc_content = self.text[desc_start:desc_end].strip()
