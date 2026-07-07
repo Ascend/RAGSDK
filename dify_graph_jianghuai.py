@@ -30,7 +30,7 @@ from mx_rag.llm import LLMParameterConfig, Text2TextLLM
 from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
-from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader
+from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader, ImageLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
 
@@ -343,6 +343,8 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=ExcelLoader, file_types=[".xlsx", ".xls"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
     loader_mng.register_loader(loader_class=PowerPointLoader, file_types=[".pptx"])
+    # 图片 Loader（VLM 解析失败时的降级路径，以 base64 形式存储原图）
+    loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
 
     # 注册文档切分器，可自定义实现langchain_text_splitters.base.TextSplitter基类对文档进行切分
     loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
@@ -482,19 +484,79 @@ def _get_multimodal_config():
 
 
 def _check_multimodal_needed(file_path):
-    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx）"""
+    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx 及图片格式）"""
     if not CONFIG.get("multimodal", {}).get("enabled", False):
         return False
-    multimodal_exts = {".pdf", ".pptx", ".docx", ".xlsx"}
+    multimodal_exts = {".pdf", ".pptx", ".docx", ".xlsx", ".jpg", ".jpeg", ".png"}
     file_ext = Path(file_path).suffix.lower()
     return file_ext in multimodal_exts
+
+
+# 图片文件扩展名集合，用于区分图片分支与文档分支
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+
+
+def _is_image_file(file_path):
+    """判断文件是否为独立图片文件（非文档中嵌入的图片）"""
+    file_ext = Path(file_path).suffix.lower()
+    return file_ext in IMAGE_EXTENSIONS
+
+
+def _process_image_to_md(file_path):
+    """对单张图片执行 VLM 推理生成描述，并写入 .md 文件供后续切分入库流程使用。
+
+    流程：
+      1. 调用 VLMInferenceEngine 对图片执行多轮推理（init_prompt → fine_prompt）
+      2. 将最终描述以 `![](描述文字)` 格式写入与图片同名的 .md 文件
+         （md_splitter 已支持该格式作为 image_caption 受保护块）
+    返回：生成的 .md 文件路径；失败时返回 None
+    """
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 延迟导入，避免服务启动时即加载多模态依赖
+        from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
+        from mx_rag.graphrag.prompts.multimodal_prompt import (
+            MULTIMODAL_INIT_PROMPT_CN,
+            MULTIMODAL_FINE_PROMPT_CN,
+        )
+
+        engine = VLMInferenceEngine(multimodal_config)
+        loop_count = len(multimodal_config.vlm_servers)
+
+        import asyncio
+        # 第1轮：init_prompt 生成初步描述
+        batch = [[MULTIMODAL_INIT_PROMPT_CN, file_path]]
+        descriptions = asyncio.run(engine.run(batch, idx=0))
+        text = descriptions[0] if descriptions else ""
+
+        # 第2~N轮：基于上一轮结果用 fine_prompt 精炼
+        for i in range(1, loop_count):
+            fine_batch = [[text + MULTIMODAL_FINE_PROMPT_CN, file_path]]
+            fine_results = asyncio.run(engine.run(fine_batch, idx=i))
+            if fine_results and fine_results[0]:
+                text = fine_results[0]
+
+        if not text:
+            logger.warning(f"VLM produced empty description for image: {file_path}")
+            return None
+
+        # 将描述写入与图片同名的 .md 文件，使用 ![](描述) 格式以复用 image_caption 切分保护
+        md_path = os.path.splitext(file_path)[0] + ".md"
+        with open(md_path, "w", encoding="utf-8") as f:
+            cleaned_text = text.replace("\n\n", "\n").strip()
+            f.write(f"![]({cleaned_text})\n")
+        logger.info(f"image description generated, markdown file: {md_path}")
+        return md_path
+    except Exception as e:
+        logger.error(f"image to markdown conversion failed: {e}")
+        return None
 
 @app.post("/upload_file")
 async def upload_file(file: UploadFile):
     logger.info(f"start to upload file: {file.filename}")
 
-    # 文件白名单
-    ALLOWED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx"}
+    # 文件白名单（含图片格式）
+    ALLOWED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".jpg", ".jpeg", ".png"}
     # 文件大小限制：50MB
     MAX_FILE_SIZE = 50 * 1024 * 1024
 
@@ -537,21 +599,32 @@ async def upload_file(file: UploadFile):
 
     # 多模态解析：若文件需要多模态解析，先执行多模态预处理生成富文本 Markdown
     if _check_multimodal_needed(file_path):
-        try:
-            multimodal_config = _get_multimodal_config()
-            multimodal_prepare = MultimodalPrepare(multimodal_config)
-            multimodal_prepare.extract([file_path])
-            # 多模态解析后，使用输出的 Markdown 文件作为后续解析输入
-            output_folder = multimodal_config.output_folder
-            md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
-            if md_files:
-                file_path = md_files[0]
+        if _is_image_file(file_path):
+            # ── 图片分支：直接 VLM 推理生成 Markdown ──
+            md_path = _process_image_to_md(file_path)
+            if md_path:
+                file_path = md_path
                 file_obj = Path(file_path)
-                logger.info(f"multimodal parsing completed, using markdown: {file_path}")
+                logger.info(f"image-to-markdown completed, using: {file_path}")
             else:
-                logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
-        except Exception as e:
-            logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
+                logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
+        else:
+            # ── 文档分支：Mineru 解析 + VLM caption（已有逻辑不变）──
+            try:
+                multimodal_config = _get_multimodal_config()
+                multimodal_prepare = MultimodalPrepare(multimodal_config)
+                multimodal_prepare.extract([file_path])
+                # 多模态解析后，使用输出的 Markdown 文件作为后续解析输入
+                output_folder = multimodal_config.output_folder
+                md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
+                if md_files:
+                    file_path = md_files[0]
+                    file_obj = Path(file_path)
+                    logger.info(f"multimodal parsing completed, using markdown: {file_path}")
+                else:
+                    logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+            except Exception as e:
+                logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
 
     # 根据文类型，获取loader类和splitter类信息
     loader_mng = get_loader_mng()
