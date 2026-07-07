@@ -86,9 +86,9 @@ CONFIG = {
     "graph_name": "dify_graph",
     "multimodal": {
         "enabled": True,
-        "parser_server": "http://192.168.9.146:8088",
+        "parser_server": "http://192.168.9.146:8382",
         "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],
-        "vlm_model_name": "qwen-vl",
+        "vlm_model_name": "qwen2.5-vl-7b-instruct",
         "output_folder": "./multimodal_output",
         "merge_type": "replace",
     },
