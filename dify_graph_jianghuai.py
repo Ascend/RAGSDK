@@ -502,7 +502,7 @@ def _is_image_file(file_path):
     return file_ext in IMAGE_EXTENSIONS
 
 
-def _process_image_to_md(file_path):
+async def _process_image_to_md(file_path):
     """对单张图片执行 VLM 推理生成描述，并写入 .md 文件供后续切分入库流程使用。
 
     流程：
@@ -523,16 +523,15 @@ def _process_image_to_md(file_path):
         engine = VLMInferenceEngine(multimodal_config)
         loop_count = len(multimodal_config.vlm_servers)
 
-        import asyncio
         # 第1轮：init_prompt 生成初步描述
         batch = [[MULTIMODAL_INIT_PROMPT_CN, file_path]]
-        descriptions = asyncio.run(engine.run(batch, idx=0))
+        descriptions = await engine.run(batch, idx=0)
         text = descriptions[0] if descriptions else ""
 
         # 第2~N轮：基于上一轮结果用 fine_prompt 精炼
         for i in range(1, loop_count):
             fine_batch = [[text + MULTIMODAL_FINE_PROMPT_CN, file_path]]
-            fine_results = asyncio.run(engine.run(fine_batch, idx=i))
+            fine_results = await engine.run(fine_batch, idx=i)
             if fine_results and fine_results[0]:
                 text = fine_results[0]
 
@@ -601,7 +600,7 @@ async def upload_file(file: UploadFile):
     if _check_multimodal_needed(file_path):
         if _is_image_file(file_path):
             # ── 图片分支：直接 VLM 推理生成 Markdown ──
-            md_path = _process_image_to_md(file_path)
+            md_path = await _process_image_to_md(file_path)
             if md_path:
                 file_path = md_path
                 file_obj = Path(file_path)
@@ -629,8 +628,11 @@ async def upload_file(file: UploadFile):
     # 根据文类型，获取loader类和splitter类信息
     loader_mng = get_loader_mng()
     loader_info = loader_mng.get_loader(file_obj.suffix)
-    splitter_info = loader_mng.get_splitter(file_obj.suffix)
-
+    # 图片文件无注册 splitter（降级路径），其余文件正常获取
+    try:
+        splitter_info = loader_mng.get_splitter(file_obj.suffix)
+    except KeyError:
+        splitter_info = None
 
     # 获取embedding对象
     emb = get_embedding()
@@ -646,9 +648,13 @@ async def upload_file(file: UploadFile):
 
     # 创建文件解析器和切分器
     loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-    splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
     # 解析文件并切分
-    docs = loader.load_and_split(splitter)
+    if splitter_info:
+        splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
+        docs = loader.load_and_split(splitter)
+    else:
+        # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
+        docs = loader.load()
 
     # 验证埋点：打印切分文档片段信息
     logger.info(f"文档切分完成，共 {len(docs)} 个片段")
