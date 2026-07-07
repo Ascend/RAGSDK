@@ -503,12 +503,12 @@ def _is_image_file(file_path):
 
 
 async def _process_image_to_md(file_path):
-    """对单张图片执行 VLM 推理生成描述，并写入 .md 文件供后续切分入库流程使用。
+    """对单张图片执行 VLM 多轮推理生成精确描述，并写入 .md 文件供后续切分入库流程使用。
 
     流程：
       1. 调用 VLMInferenceEngine 对图片执行多轮推理（init_prompt → fine_prompt）
-      2. 将最终描述以 `![](描述文字)` 格式写入与图片同名的 .md 文件
-         （md_splitter 已支持该格式作为 image_caption 受保护块）
+      2. 清洗描述文本（合并换行为空格），确保 ![](描述) 格式在单行内
+      3. 写入与图片同名的 .md 文件（md_splitter 已支持该格式作为 image_caption 受保护块）
     返回：生成的 .md 文件路径；失败时返回 None
     """
     try:
@@ -539,10 +539,20 @@ async def _process_image_to_md(file_path):
             logger.warning(f"VLM produced empty description for image: {file_path}")
             return None
 
+        # 清洗描述文本：将换行符替换为空格，确保 ![](描述) 在单行内
+        # md_splitter 的 _try_image 已支持跨行匹配，但单行格式更可靠
+        cleaned_text = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
+        # 合并连续空格
+        while "  " in cleaned_text:
+            cleaned_text = cleaned_text.replace("  ", " ")
+
+        if not cleaned_text:
+            logger.warning(f"cleaned description is empty for image: {file_path}")
+            return None
+
         # 将描述写入与图片同名的 .md 文件，使用 ![](描述) 格式以复用 image_caption 切分保护
         md_path = os.path.splitext(file_path)[0] + ".md"
         with open(md_path, "w", encoding="utf-8") as f:
-            cleaned_text = text.replace("\n\n", "\n").strip()
             f.write(f"![]({cleaned_text})\n")
         logger.info(f"image description generated, markdown file: {md_path}")
         return md_path
@@ -648,7 +658,6 @@ async def upload_file(file: UploadFile):
 
     # 创建文件解析器和切分器
     loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-    # 解析文件并切分
     if splitter_info:
         splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
         docs = loader.load_and_split(splitter)
