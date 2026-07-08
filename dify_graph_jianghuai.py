@@ -2,7 +2,7 @@ import json
 import os
 import shutil
 import asyncio
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field
 
 from paddle.base import libpaddle
 import uvicorn
@@ -99,20 +99,24 @@ CONFIG = {
     # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
     "video": {
         "enabled": True,
-        "service_url": "http://192.168.9.146:8001",
+        "service_url": "http://192.168.9.144:8001",
         "base_timeout": 300,
         "per_mb_timeout": 0.5,
         "max_timeout": 3600,
         "max_retries": 2,
         "retry_delay": 5.0,
-        "segment_interval": 60.0,
+        "segment_interval": 2.0,
         "sample_fps": 1.0,
         "concurrency": 3,
         # 路径映射：本地上传路径 → 视频服务可访问路径
-        # 如果两端路径一致，local_prefix 与 remote_prefix 设为相同值即可
+        # 部署现状：ragsdk 在 146，上传目录 /home/data/files；视频服务在 144，
+        # 同一共享存储在 144 侧挂载为 /home/yym（与 curl 实测一致）。
+        # 前提：146 的 /home/data/files 与 144 的 /home/yym 必须是同一共享存储，
+        # 否则文件不会出现在 144 侧，path_mapping 仅改写路径字符串无法搬运文件。
+        # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
         "path_mapping": {
             "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/data/files",
+            "remote_prefix": "/home/yym",
         },
     },
 }
@@ -602,6 +606,25 @@ VIDEO_UPLOAD_CONCURRENCY = int(os.environ.get("VIDEO_UPLOAD_CONCURRENCY", "3"))
 _video_upload_semaphore = asyncio.Semaphore(VIDEO_UPLOAD_CONCURRENCY)
 
 
+def _parse_duration(value: Any) -> float:
+    """解析视频服务返回的时间值。
+
+    服务实际返回 "16.64s" 这类字符串（文档假设为 float，但实测带 's' 后缀），
+    去掉后缀转 float；兼容 int/float；解析失败返回 0.0。
+    """
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        s = value.strip()
+        if s.endswith("s"):
+            s = s[:-1]
+        try:
+            return float(s)
+        except ValueError:
+            return 0.0
+    return 0.0
+
+
 @dataclass
 class SegmentResult:
     """视频片段处理结果（与外部视频服务返回字段对齐）"""
@@ -627,21 +650,28 @@ class VideoSummaryResult:
     def from_dict(cls, data: Dict[str, Any]) -> "VideoSummaryResult":
         """从外部服务返回的字典构造实例。
 
-        优化点：外部服务后续可能新增字段，这里按 SegmentResult 已知字段过滤，
-        避免因额外字段触发 TypeError 而把成功响应误判为 502 失败（与 §4.2 字段契约一致）。
+        优化点1：视频服务实际返回的时间字段为 "16.64s" 字符串（非文档假设的 float），
+        统一用 _parse_duration 解析为 float，避免下游 _format_timestamp 的 // 运算对 str 报错。
+        优化点2：按显式字段构造 SegmentResult，自然忽略服务可能新增的额外字段（如 status）。
         """
-        seg_field_names = {f.name for f in fields(SegmentResult)}
         segments = [
-            SegmentResult(**{k: v for k, v in seg.items() if k in seg_field_names})
+            SegmentResult(
+                segment_index=seg.get("segment_index", 0),
+                start_time=_parse_duration(seg.get("start_time", 0.0)),
+                end_time=_parse_duration(seg.get("end_time", 0.0)),
+                description=seg.get("description", ""),
+                sample_count=seg.get("sample_count", 0),
+                dedup_count=seg.get("dedup_count", 0),
+            )
             for seg in data.get("segments", [])
         ]
         return cls(
-            video_id=data["video_id"],
-            video_path=data["video_path"],
-            total_segments=data["total_segments"],
-            total_duration=data["total_duration"],
+            video_id=data.get("video_id", ""),
+            video_path=data.get("video_path", ""),
+            total_segments=data.get("total_segments", 0),
+            total_duration=_parse_duration(data.get("total_duration", 0.0)),
             segments=segments,
-            processing_time=data.get("processing_time", 0.0),
+            processing_time=_parse_duration(data.get("processing_time", 0.0)),
         )
 
 
@@ -779,6 +809,8 @@ async def _save_upload_file_stream(file: UploadFile, dest_path: str) -> int:
                         f"File size exceeds limit ({VIDEO_MAX_FILE_SIZE} bytes)"
                     )
                 f.write(chunk)
+        # 写入完成后显式置为 644，确保 NFS 对端（视频服务可能是不同用户）可读
+        os.chmod(dest_path, 0o644)
     except Exception:
         # 清理已写入的部分文件，避免残留
         if os.path.exists(dest_path):
@@ -853,6 +885,14 @@ async def _call_video_service(
             last_exception = e
             logger.error(f"video service unreachable: {e}")
             break  # 服务不可达不重试
+        except httpx.HTTPStatusError as e:
+            # 非 2xx（如 404 视频文件不存在）：记录状态码与响应体，便于定位路径/参数问题
+            last_exception = e
+            logger.error(
+                f"video service returned {e.response.status_code} "
+                f"for {e.request.url}: {e.response.text}"
+            )
+            break  # 非 2xx 不重试（§3.3 仅超时重试）
         except Exception as e:
             last_exception = e
             logger.error(f"video service call failed: {e}")
