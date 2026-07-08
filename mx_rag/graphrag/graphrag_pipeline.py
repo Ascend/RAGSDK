@@ -125,8 +125,7 @@ class GraphRAGPipeline:
         self.concept_vector_store = None
         self.node_vector_store = None
         self.triples_vector_store = None
-        self.chunks_vector_store = None
-        self.chunks_store = None
+        self.triples_chunks_store = None
         self.devs: List[int] = kwargs.pop("devs", [0])
         _validate_devs_int(self.devs)
         self._init_vector_store(**kwargs)
@@ -255,14 +254,10 @@ class GraphRAGPipeline:
                 triple_names_tmp.append(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
 
         logger.info(f"Building triple chunk to database...: {len(triple_names_tmp)}")
-        self.chunks_store.add([MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp], document_id=0)
+        self.triples_chunks_store.add([MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp], document_id=0)
         logger.info("Building triple embedding database...")
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
         embed_to_vector_db(triple_names, triples_vector_store_wrapper)
-
-        logger.info(f"Building chunk embedding database...: {len(chunks)}")
-        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
-        embed_to_vector_db(list(chunks), chunks_vector_store_wrapper)
 
 
     def delete_graph(
@@ -277,9 +272,6 @@ class GraphRAGPipeline:
 
         if self.triples_vector_store is not None:
             self.triples_vector_store.drop_collection()
-
-        if self.chunks_vector_store is not None:
-            self.chunks_vector_store.drop_collection()
 
     @validate_params(
         question=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
@@ -478,7 +470,6 @@ class GraphRAGPipeline:
             concept_vector_store_wrapper = None
 
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
-        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
 
         rag_model = GraphRAGModel(
             llm=self.llm, llm_config=self.llm.llm_config,
@@ -486,9 +477,8 @@ class GraphRAGPipeline:
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
             triples_vector_store=triples_vector_store_wrapper,
-            chunks_vector_store=chunks_vector_store_wrapper,
             vector_store_concept=concept_vector_store_wrapper,
-            chunks_store=self.chunks_store,
+            triples_chunks_store=self.triples_chunks_store,
             reranker=self.rerank_model,
             use_text=use_text,
             batch_size=batch_size,
@@ -499,12 +489,13 @@ class GraphRAGPipeline:
             entity_extract_prompt=entity_extract_prompt
         )
 
-        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval_no_ppr(question, retrieval_top_k)
+        # generate_retrieval_no_ppr generate_retrieval_normalize_ppr generate_retrieval_bm25_pass_ppr generate_retrieval
+        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval_normalize_ppr(question, retrieval_top_k)
 
+        head_nodes, relations, tail_nodes = top_k_triple_elements
         links = []
         nodes = []
-        for triple in top_k_triple_elements:
-            head_node, relation, tail_node = triple
+        for head_node, relation, tail_node in zip(head_nodes, relations, tail_nodes):
             link = {"source": head_node, "target": tail_node, "relation": relation}
             links.append(link)
             nodes.append({"name": head_node, "attributes": self.graph.get_node_attributes(head_node)})
@@ -550,8 +541,7 @@ class GraphRAGPipeline:
         self.node_vector_store = kwargs.pop("node_vector_store", None)
         self.concept_vector_store = kwargs.pop("concept_vector_store", None)
         self.triples_vector_store = kwargs.pop("triples_vector_store", None)
-        self.chunks_vector_store = kwargs.pop("chunks_vector_store", None)
-        self.chunks_store = kwargs.pop("chunks_store", None)
+        self.triples_chunks_store = kwargs.pop("triples_chunks_store", None)
 
         if self.node_vector_store is None:
             self.node_vector_store = VectorStorageFactory.create_storage(

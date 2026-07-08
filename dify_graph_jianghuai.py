@@ -294,10 +294,10 @@ def get_chunk_vector_store():
     knowledge_name = os.environ.get("knowledge_name")
     return get_milvus_vector(f"{knowledge_name}_chunk_vector")
 
-def get_graph_node_chunk_store():
+def get_graph_triples_chunks_store():
     knowledge_name = os.environ.get("knowledge_name")
     milvus_client = MilvusClient(CONFIG["milvus"]["url"])
-    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_node_chunk")
+    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_triples_chunk")
 
 # 获取向量数据库对象
 def get_graph_triple_vector_store():
@@ -414,8 +414,7 @@ def init_global_pipeline():
         graph_name=CONFIG["graph_name"],
         node_vector_store=get_graph_node_vector_store(),
         triples_vector_store=get_graph_triple_vector_store(),
-        chunks_vector_store = get_graph_chunk_vector_store(),
-        chunks_store=get_graph_node_chunk_store(),
+        triples_chunks_store=get_graph_triples_chunks_store(),
         concept_vector_store=get_graph_concept_vector_store(),
     )
     return pipeline

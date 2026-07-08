@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details.
 """
 
 import concurrent.futures
+import math
 import re
 import time
 from collections import Counter
@@ -73,8 +74,7 @@ class GraphRAGModel(QABaseModel):
         graph_store: GraphStore,
         vector_store: VectorStoreWrapper,
         triples_vector_store: VectorStoreWrapper,
-        chunks_vector_store: VectorStoreWrapper,
-        chunks_store: Docstore,
+        triples_chunks_store: Docstore,
         metric: str = "generation",
         vector_store_concept: Optional[VectorStoreWrapper] = None,
         reranker: Optional[Reranker] = None,
@@ -95,9 +95,8 @@ class GraphRAGModel(QABaseModel):
         self.graph = graph_store
         self.vector_store = vector_store
         self.triples_vector_store = triples_vector_store
-        self.chunks_vector_store = chunks_vector_store
         self.vector_store_concept = vector_store_concept
-        self.chunks_store = chunks_store
+        self.triples_chunks_store = triples_chunks_store
 
         self.reranker = reranker
         self.subgraph = None
@@ -194,7 +193,57 @@ class GraphRAGModel(QABaseModel):
             logger.error(f"Error: {e}")
             return []
 
-    def query_to_triples(self, query, top_k=5):
+    def get_bm25_params(self, query: str, *, lemmatized: Optional[str] = None) -> tuple:
+        """Get BM25 sigmoid parameters based on query length.
+
+        Longer queries tend to have higher raw BM25 scores, so we adjust
+        the sigmoid midpoint and steepness accordingly.
+
+        Returns:
+            (midpoint, steepness) for sigmoid normalization.
+        """
+        # if lemmatized is None:
+        #     from mem0.utils.lemmatization import lemmatize_for_bm25
+        #
+        #     lemmatized = lemmatize_for_bm25(query)
+        prompt = """你是专业关键词提取器。从以下文本提取核心关键词/关键短语：
+- 优先名词/名词短语、专业术语
+- 不要泛义词（如“系统、方法、技术”）、不要虚词
+- 直接输出逗号分隔列表，不要解释、不要多余文字
+
+文本：
+{text}"""
+
+        query_terms = self._plain_generate([prompt.format(text=query)])[0].strip()
+        num_terms = len(query_terms.split(","))
+        if num_terms <= 3:
+            return 5.0, 0.7
+        elif num_terms <= 6:
+            return 7.0, 0.6
+        elif num_terms <= 9:
+            return 9.0, 0.5
+        elif num_terms <= 15:
+            return 10.0, 0.5
+        else:
+            return 12.0, 0.5
+
+    def normalize_bm25(self, raw_score: float, midpoint: float, steepness: float) -> float:
+        """Normalize BM25 score to [0, 1] using logistic sigmoid.
+
+        Args:
+            raw_score: Raw BM25 score (unbounded, typically 0-20+).
+            midpoint: Score at which sigmoid outputs 0.5.
+            steepness: Controls how quickly sigmoid transitions.
+
+        Returns:
+            Normalized score in range [0, 1].
+        """
+        if raw_score <=0:
+            return raw_score
+
+        return 1.0 / (1.0 + math.exp(-steepness * (raw_score - midpoint)))
+
+    def query_to_triples_by_semantic(self, query, top_k=5):
         query_embedding = np.asarray(self._safe_embed_func([query]))
         scores, idx = self.triples_vector_store.search(query_embedding, top_k)
         retrieved_id = [i for i in idx[0] if i != -1]
@@ -202,8 +251,15 @@ class GraphRAGModel(QABaseModel):
         relations = [self.relations[i] for i in retrieved_id]
         tail_nodes = [self.tail_nodes[i] for i in retrieved_id]
 
+        return  [head_nodes, relations, tail_nodes], scores[0]
+
+    def query_to_triples_by_bm25(self, query, top_k=5):
+        head_nodes = []
+        relations = []
+        tail_nodes = []
+
         docs_scores = []
-        docs = self.chunks_store.full_text_search(query, top_k)
+        docs = self.triples_chunks_store.full_text_search(query, top_k)
         for doc in docs:
             items = doc.page_content.split("->&")
             if len(items) !=3:
@@ -214,7 +270,7 @@ class GraphRAGModel(QABaseModel):
             tail_nodes.append(items[2])
             docs_scores.append(doc.metadata['score'])
 
-        return  [head_nodes, relations, tail_nodes], (scores[0] + docs_scores)
+        return  [head_nodes, relations, tail_nodes], docs_scores
 
     def get_triples_for_nodes(self, nodes: List[str], n: int) -> List[str]:
         if isinstance(self.graph, OpenGaussGraph):
@@ -273,9 +329,9 @@ class GraphRAGModel(QABaseModel):
 
         if not text_nodes:
             return []
-        
+
         return text_nodes
-    
+
     def reset_subgraph(self) -> None:
         """
         Resets the current subgraph.
@@ -297,16 +353,16 @@ class GraphRAGModel(QABaseModel):
             List of generated responses.
         """
         logger.info("Generating using graph...")
-        
+
         # Step 1: Extract entities from all questions
         entities_list = self._extract_entities_batch(questions)
-        
+
         # Step 2: Retrieve nodes for all unique entities
         entity_to_nodes = self._retrieve_nodes_batch(entities_list)
-        
+
         # Step 3: Prepare prompts for all questions
         prompts, all_contexts = self._prepare_prompts_batch(questions, entities_list, entity_to_nodes, max_triples)
-        
+
         # Step 4: Generate answers in parallel
         return all_contexts if retrieve_only else self._generate_answers_batch(prompts)
 
@@ -447,7 +503,7 @@ class GraphRAGModel(QABaseModel):
 
         self._build_neighbor_subgraph(node_names, n)
         node_weights = self.get_ppr_initial_weights(distance, triple_elements)
-        subgraph_file ="./subgraph.json"
+        subgraph_file ="./ppr_subgraph.json"
         logger.warning(f"save subgraph to file: {subgraph_file}")
         self.subgraph.save(subgraph_file)
         sorted_chunks = self.run_ppr(self.subgraph, node_weights)
@@ -458,31 +514,103 @@ class GraphRAGModel(QABaseModel):
         file_id = [self.graph.get_node_attributes(item, 'file_id') for item in top_k_chunks]
         return top_k_chunks, file_id
 
+    # 标量检索+向量检索后直接PPR， 标量未做归一化
     def generate_retrieval(self, question: str, top_k = 10):
         # PPR
-        top_k_triple_elements, distance = self.query_to_triples(question, top_k =top_k)
-        logger.warning("print seed node")
-        head_nodes, relations, tail_nodes=top_k_triple_elements
+        semantic_triple_elements, semantic_distance = self.query_to_triples_by_semantic(question, top_k =top_k)
+        bm25_triple_elements, bm25_distance = self.query_to_triples_by_bm25(question, top_k=top_k)
 
-        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, distance):
-            logger.info(f"---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+        top_k_triple_elements = [
+            semantic_triple_elements[0] + bm25_triple_elements[0],
+            semantic_triple_elements[1] + bm25_triple_elements[1],
+            semantic_triple_elements[2] + bm25_triple_elements[2],
+        ]
+
+        distance = semantic_distance + bm25_distance
+
+        head_nodes, relations, tail_nodes = semantic_triple_elements
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, semantic_distance):
+            logger.info(f"semantic_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        head_nodes, relations, tail_nodes=bm25_triple_elements
+
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, bm25_distance):
+            logger.info(f"bm25_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
 
         retrieved_chunks, filed_ids = self.get_chunks_by_ppr(top_k, top_k_triple_elements, distance, self.subgraph_depth)
         return retrieved_chunks, filed_ids, top_k_triple_elements
 
-    def generate_retrieval_no_ppr(self, question: str, top_k = 10):
-        top_k_triple_elements, distance = self.query_to_triples(question, top_k =top_k)
-        logger.warning("print seed node")
-        head_nodes, relations, tail_nodes=top_k_triple_elements
+    # 标量检索后不走PPR，向量检索后直接PPR，再融合
+    def generate_retrieval_bm25_pass_ppr(self, question: str, top_k = 10):
+        semantic_triple_elements, semantic_distance = self.query_to_triples_by_semantic(question, top_k=top_k)
+        bm25_triple_elements, bm25_distance = self.query_to_triples_by_bm25(question, top_k=top_k)
 
-        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, distance):
-            logger.info(f"---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+        head_nodes, relations, tail_nodes = semantic_triple_elements
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, semantic_distance):
+            logger.info(
+                f"semantic_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
 
+        head_nodes, relations, tail_nodes = bm25_triple_elements
+
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, bm25_distance):
+            logger.info(
+                f"bm25_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        semantic_retrieved_chunks, semantic_filed_ids_ = self.get_chunks_by_ppr(top_k, semantic_triple_elements, semantic_distance,
+                                                             self.subgraph_depth)
+
+        # 获取bm25入图点对应的子图
+        head_nodes, _, tail_nodes = bm25_triple_elements
         node_names = list(set(head_nodes + tail_nodes))
+        bm25_retrieved_chunks, bm25_filed_ids = self.get_subgraph_chunks(node_names)
 
+        top_k_triple_elements = [
+            semantic_triple_elements[0] + bm25_triple_elements[0],
+            semantic_triple_elements[1] + bm25_triple_elements[1],
+            semantic_triple_elements[2] + bm25_triple_elements[2],
+        ]
+
+        return list(set(semantic_retrieved_chunks + bm25_retrieved_chunks)), semantic_filed_ids_ + bm25_filed_ids, top_k_triple_elements
+
+
+    # 标量检归一化后和向量检索走PPR
+    def generate_retrieval_normalize_ppr(self, question: str, top_k = 10):
+
+        semantic_triple_elements, semantic_distance = self.query_to_triples_by_semantic(question, top_k=top_k)
+        bm25_triple_elements, bm25_distance = self.query_to_triples_by_bm25(question, top_k=top_k)
+
+        head_nodes, relations, tail_nodes = semantic_triple_elements
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, semantic_distance):
+            logger.info(
+                f"semantic_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        head_nodes, relations, tail_nodes = bm25_triple_elements
+        midpoint, steepness = self.get_bm25_params(question)
+        bm25_distance_normalized = [self.normalize_bm25(score, midpoint, steepness) for score in bm25_distance]
+
+        logger.info(f"bm25_distance: {bm25_distance}")
+        logger.info(f"bm25_distance_normalized: {bm25_distance_normalized}")
+
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, bm25_distance_normalized):
+            logger.info(
+                f"bm25_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        top_k_triple_elements = [
+            semantic_triple_elements[0] + bm25_triple_elements[0],
+            semantic_triple_elements[1] + bm25_triple_elements[1],
+            semantic_triple_elements[2] + bm25_triple_elements[2],
+        ]
+        distance = semantic_distance + bm25_distance_normalized
+
+        retrieved_chunks, filed_ids_ = self.get_chunks_by_ppr(top_k, top_k_triple_elements, distance,
+                                                             self.subgraph_depth)
+
+        return retrieved_chunks, filed_ids_, top_k_triple_elements
+
+    def get_subgraph_chunks(self, node_names):
         triples = self.get_triples_for_nodes(node_names, self.subgraph_depth)
 
-        retrieved_chunks=[]
+        retrieved_chunks = []
         for triple in triples:
             u, r, v = triple
 
@@ -503,7 +631,35 @@ class GraphRAGModel(QABaseModel):
                         retrieved_chunks.append(_v)
         unique_retrieved_chunks = list(set(retrieved_chunks))
         filed_ids = [0] * len(unique_retrieved_chunks)
-        return unique_retrieved_chunks, filed_ids, triples
+        return unique_retrieved_chunks, filed_ids
+
+    # 标量检索+向量检索返回子图节点对应的chunk, 不进行PPR
+    def generate_retrieval_no_ppr(self, question: str, top_k = 10):
+        semantic_triple_elements, semantic_distance = self.query_to_triples_by_semantic(question, top_k=top_k)
+        bm25_triple_elements, bm25_distance = self.query_to_triples_by_bm25(question, top_k=top_k)
+
+        head_nodes, relations, tail_nodes = semantic_triple_elements
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, semantic_distance):
+            logger.info(
+                f"semantic_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        head_nodes, relations, tail_nodes = bm25_triple_elements
+
+        for head, relation, tail, score in zip(head_nodes, relations, tail_nodes, bm25_distance):
+            logger.info(
+                f"bm25_triple_element ---head: {head}, --relation: {relation}, --tail: {tail}, --distance: {score}")
+
+        top_k_triple_elements = [
+            semantic_triple_elements[0] + bm25_triple_elements[0],
+            semantic_triple_elements[1] + bm25_triple_elements[1],
+            semantic_triple_elements[2] + bm25_triple_elements[2],
+        ]
+
+        head_nodes, _, tail_nodes = top_k_triple_elements
+
+        node_names = list(set(head_nodes + tail_nodes))
+        retrieved_chunks, filed_ids = self.get_subgraph_chunks(node_names)
+        return retrieved_chunks, filed_ids, top_k_triple_elements
 
     def _extract_entities_batch(self, questions: List[str]) -> List[List[str]]:
         """Extract entities from all questions in parallel."""
@@ -661,23 +817,16 @@ class GraphRAGModel(QABaseModel):
         if self.triples_vector_store.ntotal() != len(self.triple_names):
             logger.info("Building triple chunk to database...")
 
-            document_ids = self.chunks_store.get_all_document_id()
+            document_ids = self.triples_chunks_store.get_all_document_id()
             for document_id in document_ids:
-                self.chunks_store.delete(document_id)
+                self.triples_chunks_store.delete(document_id)
 
-            for triple_name in triple_names_tmp:
-                self.chunks_store.add(
-                    [MxDocument(page_content=triple_name, document_name="triple_name") ],document_id=0)
+            self.triples_chunks_store.add(
+                [MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp],
+                document_id=0)
 
             logger.info("Building triple embedding database...")
             self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
-        # ===============================================
-        # add chunks to vector db
-        # ===============================================
-        chunks_list = list(self.chunks)
-        if self.chunks_vector_store.ntotal() != len(chunks_list):
-            logger.info("Building chunk embedding database...")
-            self._embed_to_vector_db(chunks_list, self.chunks_vector_store)
 
     def _build_concept_database(self) -> None:
         """
