@@ -1,15 +1,18 @@
 import json
 import os
 import shutil
+import asyncio
+from dataclasses import dataclass, field, fields
 
 from paddle.base import libpaddle
 import uvicorn
+import httpx
 from http import HTTPStatus
 from pathlib import Path
 from fastapi import FastAPI, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
-from typing import Optional, List
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 from pymilvus import MilvusClient
@@ -22,6 +25,7 @@ from sqlalchemy import URL, create_engine
 
 from mx_rag.embedding.service import TEIEmbedding
 from langchain_community.document_loaders import TextLoader
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
 from mx_rag.reranker.service import TEIReranker
@@ -91,6 +95,25 @@ CONFIG = {
         "vlm_model_name": "qwen2.5-vl-7b-instruct",
         "output_folder": "./multimodal_output",
         "merge_type": "replace",
+    },
+    # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
+    "video": {
+        "enabled": True,
+        "service_url": "http://192.168.9.146:8001",
+        "base_timeout": 300,
+        "per_mb_timeout": 0.5,
+        "max_timeout": 3600,
+        "max_retries": 2,
+        "retry_delay": 5.0,
+        "segment_interval": 60.0,
+        "sample_fps": 1.0,
+        "concurrency": 3,
+        # 路径映射：本地上传路径 → 视频服务可访问路径
+        # 如果两端路径一致，local_prefix 与 remote_prefix 设为相同值即可
+        "path_mapping": {
+            "local_prefix": "/home/data/files",
+            "remote_prefix": "/home/data/files",
+        },
     },
 }
 
@@ -484,16 +507,23 @@ def _get_multimodal_config():
 
 
 def _check_multimodal_needed(file_path):
-    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx 及图片格式）"""
+    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx、图片及视频格式）"""
     if not CONFIG.get("multimodal", {}).get("enabled", False):
         return False
-    multimodal_exts = {".pdf", ".pptx", ".docx", ".xlsx", ".jpg", ".jpeg", ".png"}
+    multimodal_exts = {
+        ".pdf", ".pptx", ".docx", ".xlsx",
+        ".jpg", ".jpeg", ".png",
+        ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
+    }
     file_ext = Path(file_path).suffix.lower()
     return file_ext in multimodal_exts
 
 
 # 图片文件扩展名集合，用于区分图片分支与文档分支
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+
+# 视频文件扩展名集合，用于区分视频分支与文档/图片分支
+VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm"}
 
 
 def _is_image_file(file_path):
@@ -560,14 +590,333 @@ async def _process_image_to_md(file_path):
         logger.error(f"image to markdown conversion failed: {e}")
         return None
 
+
+# ── 视频处理：常量、数据结构、工具函数（与 _process_image_to_md 同级）──
+
+# 大文件流式写入块大小
+VIDEO_CHUNK_SIZE = 1024 * 1024  # 1MB per chunk
+# 视频文件大小上限：2GB
+VIDEO_MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
+# 视频上传并发控制（可通过环境变量 VIDEO_UPLOAD_CONCURRENCY 调整）
+VIDEO_UPLOAD_CONCURRENCY = int(os.environ.get("VIDEO_UPLOAD_CONCURRENCY", "3"))
+_video_upload_semaphore = asyncio.Semaphore(VIDEO_UPLOAD_CONCURRENCY)
+
+
+@dataclass
+class SegmentResult:
+    """视频片段处理结果（与外部视频服务返回字段对齐）"""
+    segment_index: int
+    start_time: float
+    end_time: float
+    description: str
+    sample_count: int
+    dedup_count: int
+
+
+@dataclass
+class VideoSummaryResult:
+    """视频处理服务返回的完整结果"""
+    video_id: str
+    video_path: str
+    total_segments: int
+    total_duration: float
+    segments: List[SegmentResult] = field(default_factory=list)
+    processing_time: float = 0.0
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> "VideoSummaryResult":
+        """从外部服务返回的字典构造实例。
+
+        优化点：外部服务后续可能新增字段，这里按 SegmentResult 已知字段过滤，
+        避免因额外字段触发 TypeError 而把成功响应误判为 502 失败（与 §4.2 字段契约一致）。
+        """
+        seg_field_names = {f.name for f in fields(SegmentResult)}
+        segments = [
+            SegmentResult(**{k: v for k, v in seg.items() if k in seg_field_names})
+            for seg in data.get("segments", [])
+        ]
+        return cls(
+            video_id=data["video_id"],
+            video_path=data["video_path"],
+            total_segments=data["total_segments"],
+            total_duration=data["total_duration"],
+            segments=segments,
+            processing_time=data.get("processing_time", 0.0),
+        )
+
+
+@dataclass
+class VideoServiceConfig:
+    """视频处理服务配置"""
+    service_url: str
+    base_timeout: int = 300
+    per_mb_timeout: float = 0.5
+    max_timeout: int = 3600
+    max_retries: int = 2
+    retry_delay: float = 5.0
+    segment_interval: float = 60.0
+    sample_fps: float = 1.0
+    path_mapping: Dict[str, str] = field(default_factory=dict)
+
+
+class VideoServiceTimeoutError(Exception):
+    """视频处理服务超时（所有重试耗尽）时抛出，供上层映射为 504 状态码。
+
+    优化点：文档示例将超时与其他失败统一返回 None→502，与 §2.2/§7.1 接口规范
+    （超时→504）矛盾。这里以异常类型区分超时，使状态码与接口规范对齐。
+    """
+
+
+def _is_video_file(file_path: str) -> bool:
+    """判断文件是否为支持的视频格式"""
+    file_ext = Path(file_path).suffix.lower()
+    return file_ext in VIDEO_EXTENSIONS
+
+
+def _get_video_service_config() -> VideoServiceConfig:
+    """从 CONFIG 读取视频处理服务配置，构造 VideoServiceConfig 实例"""
+    vc = CONFIG["video"]
+    return VideoServiceConfig(
+        service_url=vc["service_url"],
+        base_timeout=vc.get("base_timeout", 300),
+        per_mb_timeout=vc.get("per_mb_timeout", 0.5),
+        max_timeout=vc.get("max_timeout", 3600),
+        max_retries=vc.get("max_retries", 2),
+        retry_delay=vc.get("retry_delay", 5.0),
+        segment_interval=vc.get("segment_interval", 60.0),
+        sample_fps=vc.get("sample_fps", 1.0),
+        path_mapping=vc.get("path_mapping", {}),
+    )
+
+
+def _map_video_path(local_path: str, config: VideoServiceConfig) -> str:
+    """将本地文件路径映射为视频处理服务可访问的路径。
+
+    如果未配置 path_mapping 或前后缀相同，直接返回原路径。
+    """
+    if not config.path_mapping:
+        return local_path
+    local_prefix = config.path_mapping.get("local_prefix", "")
+    remote_prefix = config.path_mapping.get("remote_prefix", "")
+    if not local_prefix or local_prefix == remote_prefix:
+        return local_path
+    if local_path.startswith(local_prefix):
+        return remote_prefix + local_path[len(local_prefix):]
+    return local_path
+
+
+def _format_timestamp(seconds: float) -> str:
+    """将秒数格式化为 HH:MM:SS 格式"""
+    hours = int(seconds // 3600)
+    minutes = int((seconds % 3600) // 60)
+    secs = int(seconds % 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+
+
+def _video_result_to_documents(result: VideoSummaryResult) -> List[Document]:
+    """将 VideoSummaryResult 转换为 Document 列表。
+
+    每个 SegmentResult 构造为一个 Document：
+      - page_content: 片段语义描述（description）
+      - metadata: 视频元信息 + 片段元信息
+
+    无需经过 Loader/Splitter，服务端已完成语义切分。
+    """
+    docs = []
+    for seg in result.segments:
+        # page_content 使用描述文本
+        page_content = seg.description.strip()
+        if not page_content:
+            logger.warning(
+                f"empty description for segment {seg.segment_index}, skipping"
+            )
+            continue
+
+        # metadata 包含视频全局信息 + 片段详细信息
+        metadata = {
+            "source": result.video_path,
+            "type": "video",
+            "video_id": result.video_id,
+            "video_path": result.video_path,
+            "total_segments": result.total_segments,
+            "total_duration": result.total_duration,
+            "processing_time": result.processing_time,
+            "segment_index": seg.segment_index,
+            "start_time": seg.start_time,
+            "end_time": seg.end_time,
+            "start_time_str": _format_timestamp(seg.start_time),
+            "end_time_str": _format_timestamp(seg.end_time),
+            "sample_count": seg.sample_count,
+            "dedup_count": seg.dedup_count,
+        }
+
+        docs.append(Document(page_content=page_content, metadata=metadata))
+
+    logger.info(
+        f"video result converted to {len(docs)} documents, "
+        f"video_id: {result.video_id}, segments: {result.total_segments}"
+    )
+    return docs
+
+
+async def _save_upload_file_stream(file: UploadFile, dest_path: str) -> int:
+    """流式写入上传文件到磁盘，返回文件总字节数。
+
+    分块读取避免一次性加载大文件到内存，每块 1MB。
+    优化点：任何异常（超限 / IO 错误 / 上传中断）均清理已写入的部分文件，
+    避免大文件残留；文档示例仅在超限时清理（§2.3.3 超限清理/临时文件按需清理）。
+    """
+    total_size = 0
+    try:
+        with open(dest_path, "wb") as f:
+            while True:
+                chunk = await file.read(VIDEO_CHUNK_SIZE)
+                if not chunk:
+                    break
+                total_size += len(chunk)
+                if total_size > VIDEO_MAX_FILE_SIZE:
+                    raise ValueError(
+                        f"File size exceeds limit ({VIDEO_MAX_FILE_SIZE} bytes)"
+                    )
+                f.write(chunk)
+    except Exception:
+        # 清理已写入的部分文件，避免残留
+        if os.path.exists(dest_path):
+            try:
+                os.remove(dest_path)
+            except OSError as cleanup_err:
+                logger.warning(
+                    f"failed to remove partial video file {dest_path}: {cleanup_err}"
+                )
+        raise
+    return total_size
+
+
+def _calc_video_timeout(file_size_bytes: int, config: VideoServiceConfig) -> float:
+    """根据文件大小动态计算超时时间"""
+    file_size_mb = file_size_bytes / (1024 * 1024)
+    timeout = config.base_timeout + file_size_mb * config.per_mb_timeout
+    return min(timeout, config.max_timeout)
+
+
+async def _call_video_service(
+    file_path: str,
+    file_size: int,
+    config: VideoServiceConfig,
+) -> Optional[VideoSummaryResult]:
+    """调用外部视频处理服务，带重试机制。
+
+    请求流程：
+      1. 将本地文件路径映射为视频服务可访问路径
+      2. 以 JSON body 向 http://{service_url}/video_summarize 发起 POST 请求
+      3. 服务端内部完成关键帧提取→文字提取→VLM理解→分段总结
+      4. 返回 VideoSummaryResult 字典
+
+    异常处理：
+      - httpx.TimeoutException → 重试，重试耗尽后抛出 VideoServiceTimeoutError（→504）
+      - httpx.ConnectError → 返回 None（服务不可达，→502），不重试
+      - 响应状态码非 2xx / JSON 解析失败 → 返回 None（→502），不重试
+    优化点：文档示例将超时也返回 None（→502），与 §2.2/§7.1 接口规范矛盾，
+    这里以 VideoServiceTimeoutError 区分超时，使状态码对齐接口规范。
+    """
+    timeout = _calc_video_timeout(file_size, config)
+    # 路径映射：确保视频服务能通过 video_path 访问到文件
+    remote_video_path = _map_video_path(file_path, config)
+
+    request_body = {
+        "video_path": remote_video_path,
+        "segment_interval": config.segment_interval,
+        "sample_fps": config.sample_fps,
+    }
+
+    last_exception: Optional[Exception] = None
+    for attempt in range(config.max_retries + 1):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
+                response = await client.post(
+                    f"{config.service_url}/video_summarize",
+                    json=request_body,
+                    headers={"Content-Type": "application/json"},
+                )
+                response.raise_for_status()
+                result_data = response.json()
+                return VideoSummaryResult.from_dict(result_data)
+        except httpx.TimeoutException as e:
+            last_exception = e
+            logger.warning(
+                f"video service timeout (attempt {attempt + 1}/"
+                f"{config.max_retries + 1}): {e}"
+            )
+            if attempt < config.max_retries:
+                await asyncio.sleep(config.retry_delay)
+        except httpx.ConnectError as e:
+            last_exception = e
+            logger.error(f"video service unreachable: {e}")
+            break  # 服务不可达不重试
+        except Exception as e:
+            last_exception = e
+            logger.error(f"video service call failed: {e}")
+            break
+
+    # 所有重试耗尽：仅超时映射为 504，其余失败返回 None → 502
+    if isinstance(last_exception, httpx.TimeoutException):
+        logger.error(f"video service timeout after all retries: {last_exception}")
+        raise VideoServiceTimeoutError(str(last_exception))
+    logger.error(f"video service call failed after all retries: {last_exception}")
+    return None
+
+
+async def _process_video_to_documents(file_path: str, file_size: int) -> Optional[List[Document]]:
+    """视频解析主流程：调用外部服务 → 解析结果 → 构造 Document 列表。
+
+    返回值：
+      - 成功：List[Document]（可能为空列表，表示服务返回了 0 个片段）
+      - 失败：None（服务调用异常，调用方返回 502）
+    异常：
+      - VideoServiceTimeoutError：服务超时，向上透传由调用方返回 504
+    优化点：透传 VideoServiceTimeoutError，避免被通用 except 吞掉为 None → 502。
+    """
+    try:
+        config = _get_video_service_config()
+        result = await _call_video_service(file_path, file_size, config)
+
+        if result is None:
+            return None
+
+        if result.total_segments == 0:
+            logger.warning(f"video service returned 0 segments for: {file_path}")
+            return []
+
+        # 将 VideoSummaryResult 转换为 Document 列表
+        docs = _video_result_to_documents(result)
+
+        logger.info(
+            f"video processing completed, documents: {len(docs)}, "
+            f"video_id: {result.video_id}, "
+            f"segments: {result.total_segments}, "
+            f"duration: {result.total_duration:.1f}s"
+        )
+        return docs
+
+    except VideoServiceTimeoutError:
+        raise
+    except Exception as e:
+        logger.error(f"video to documents conversion failed: {e}")
+        return None
+
+
 @app.post("/upload_file")
 async def upload_file(file: UploadFile):
     logger.info(f"start to upload file: {file.filename}")
 
-    # 文件白名单（含图片格式）
-    ALLOWED_EXTENSIONS = {".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".jpg", ".jpeg", ".png"}
-    # 文件大小限制：50MB
-    MAX_FILE_SIZE = 50 * 1024 * 1024
+    # 文件白名单（含图片及视频格式）
+    ALLOWED_EXTENSIONS = {
+        ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx",
+        ".jpg", ".jpeg", ".png",
+        ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
+    }
+    # 非视频文件大小限制：50MB（视频文件使用 VIDEO_MAX_FILE_SIZE，见下方分支）
+    MAX_FILE_SIZE_DEFAULT = 50 * 1024 * 1024
 
     # 文件扩展名校验
     file_ext = Path(file.filename).suffix.lower()
@@ -581,20 +930,31 @@ async def upload_file(file: UploadFile):
     if not os.path.exists(upload_file_dir):
         os.makedirs(upload_file_dir)
 
+    file_path = os.path.join(upload_file_dir, file.filename)
     try:
-        contents = file.file.read()
-
-        # 文件大小校验
-        if len(contents) > MAX_FILE_SIZE:
-            logger.warning(f"File size {len(contents)} exceeds limit {MAX_FILE_SIZE}")
-            return JSONResponse(
-                status_code=HTTPStatus.BAD_REQUEST,
-                content={"error_info": "File size exceeds limit (max 50MB)"},
-            )
-
-        file_path = os.path.join(upload_file_dir, file.filename)
-        with open(file_path, "wb") as f:
-            f.write(contents)
+        if file_ext in VIDEO_EXTENSIONS:
+            # 视频文件：流式分块写入，上限 2GB，避免大文件一次性读入内存
+            try:
+                file_size = await _save_upload_file_stream(file, file_path)
+            except ValueError as e:
+                logger.warning(f"video file {file.filename} rejected: {e}")
+                return JSONResponse(
+                    status_code=HTTPStatus.BAD_REQUEST,
+                    content={"error_info": str(e)},
+                )
+        else:
+            # 非视频文件：保持原有逻辑（先读入内存→校验大小→写盘）
+            # 保留"先校验后写盘"以避免超限文件写盘残留（遵循 §1.3 最小侵入原则）
+            contents = file.file.read()
+            file_size = len(contents)
+            if file_size > MAX_FILE_SIZE_DEFAULT:
+                logger.warning(f"File size {file_size} exceeds limit {MAX_FILE_SIZE_DEFAULT}")
+                return JSONResponse(
+                    status_code=HTTPStatus.BAD_REQUEST,
+                    content={"error_info": "File size exceeds limit (max 50MB)"},
+                )
+            with open(file_path, "wb") as f:
+                f.write(contents)
     except Exception as e:
         logger.error(f"write file {file.filename} failed: {e}")
         return JSONResponse(
@@ -608,7 +968,39 @@ async def upload_file(file: UploadFile):
 
     # 多模态解析：若文件需要多模态解析，先执行多模态预处理生成富文本 Markdown
     if _check_multimodal_needed(file_path):
-        if _is_image_file(file_path):
+        if _is_video_file(file_path):
+            # ── 视频分支：调用外部视频处理服务，直接构造 Document 列表 ──
+            # 并发控制：信号量已占满时直接拒绝，避免外部服务过载
+            if _video_upload_semaphore.locked():
+                logger.warning("video upload concurrency limit reached, rejecting request")
+                return JSONResponse(
+                    status_code=HTTPStatus.TOO_MANY_REQUESTS,
+                    content={
+                        "error_info": f"Video upload concurrency limit reached "
+                                      f"(max {VIDEO_UPLOAD_CONCURRENCY}), please retry later"
+                    },
+                )
+            try:
+                async with _video_upload_semaphore:
+                    docs = await _process_video_to_documents(file_path, file_size)
+            except VideoServiceTimeoutError:
+                return JSONResponse(
+                    status_code=HTTPStatus.GATEWAY_TIMEOUT,
+                    content={"error_info": "Video processing service timeout, please retry later"},
+                )
+            if docs is None:
+                return JSONResponse(
+                    status_code=HTTPStatus.BAD_GATEWAY,
+                    content={"error_info": "Video processing service failed, please retry later"},
+                )
+            if not docs:
+                return JSONResponse(
+                    status_code=HTTPStatus.BAD_REQUEST,
+                    content={"error_info": "Video processing produced no valid content"},
+                )
+            # 视频分支直接使用 Document 列表，跳过 Loader/Splitter
+            logger.info(f"video-to-documents completed, {len(docs)} segments from: {file_path}")
+        elif _is_image_file(file_path):
             # ── 图片分支：直接 VLM 推理生成 Markdown ──
             md_path = await _process_image_to_md(file_path)
             if md_path:
@@ -635,14 +1027,16 @@ async def upload_file(file: UploadFile):
             except Exception as e:
                 logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
 
-    # 根据文类型，获取loader类和splitter类信息
-    loader_mng = get_loader_mng()
-    loader_info = loader_mng.get_loader(file_obj.suffix)
-    # 图片文件无注册 splitter（降级路径），其余文件正常获取
-    try:
-        splitter_info = loader_mng.get_splitter(file_obj.suffix)
-    except KeyError:
-        splitter_info = None
+    # 视频分支已在多模态路由中直接构造 docs，跳过 Loader/Splitter
+    if not _is_video_file(file_path):
+        # 根据文类型，获取loader类和splitter类信息
+        loader_mng = get_loader_mng()
+        loader_info = loader_mng.get_loader(file_obj.suffix)
+        # 图片文件无注册 splitter（降级路径），其余文件正常获取
+        try:
+            splitter_info = loader_mng.get_splitter(file_obj.suffix)
+        except KeyError:
+            splitter_info = None
 
     # 获取embedding对象
     emb = get_embedding()
@@ -656,14 +1050,15 @@ async def upload_file(file: UploadFile):
         logger.warning(f"file {file_base_name} exists in knowledge db")
         return
 
-    # 创建文件解析器和切分器
-    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-    if splitter_info:
-        splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
-        docs = loader.load_and_split(splitter)
-    else:
-        # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
-        docs = loader.load()
+    # 创建文件解析器和切分器（视频分支跳过，docs 已在上方就绪）
+    if not _is_video_file(file_path):
+        loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
+        if splitter_info:
+            splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
+            docs = loader.load_and_split(splitter)
+        else:
+            # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
+            docs = loader.load()
 
     # 验证埋点：打印切分文档片段信息
     logger.info(f"文档切分完成，共 {len(docs)} 个片段")
@@ -676,7 +1071,12 @@ async def upload_file(file: UploadFile):
 
     # 获取文档片段chunk内容和元数据信息
     texts = [doc.page_content for doc in docs if doc.page_content]
-    meta_data = [{**doc.metadata, "type": "text"} for doc in docs if doc.page_content]
+    # 视频片段保留 type="video"；其余（文档/图片）维持原有 type="text"
+    # （文档 §5.1 示例直接覆写为 "text" 会与 §4.3/§4.4/§5.2 视频类型=video 矛盾）
+    meta_data = [
+        {**doc.metadata, "type": "video" if doc.metadata.get("type") == "video" else "text"}
+        for doc in docs if doc.page_content
+    ]
 
     # 切分结果为空时提前返回，避免后续 add_file 校验失败抛出 500 异常
     if not texts:
