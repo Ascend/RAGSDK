@@ -302,12 +302,18 @@ class GraphRAGPipeline:
         else:
             concept_vector_store_wrapper = None
 
+        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
+        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
+
         rag_model = GraphRAGModel(
             llm=self.llm, llm_config=self.llm.llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
+            triples_vector_store=triples_vector_store_wrapper,
+            chunks_vector_store=chunks_vector_store_wrapper,
             vector_store_concept=concept_vector_store_wrapper,
+            chunks_store=self.chunks_store,
             reranker=self.rerank_model,
             use_text=use_text,
             batch_size=batch_size,
@@ -359,12 +365,18 @@ class GraphRAGPipeline:
         else:
             concept_vector_store_wrapper = None
 
+        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
+        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
+
         rag_model = GraphRAGModel(
             llm=self.llm, llm_config=self.llm.llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
+            triples_vector_store=triples_vector_store_wrapper,
+            chunks_vector_store=chunks_vector_store_wrapper,
             vector_store_concept=concept_vector_store_wrapper,
+            chunks_store=self.chunks_store,
             reranker=self.rerank_model,
             use_text=use_text,
             batch_size=batch_size,
@@ -530,12 +542,18 @@ class GraphRAGPipeline:
         else:
             concept_vector_store_wrapper = None
 
+        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
+        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
+
         rag_model = GraphRAGModel(
             llm=self.llm, llm_config=self.llm.llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
+            triples_vector_store=triples_vector_store_wrapper,
+            chunks_vector_store=chunks_vector_store_wrapper,
             vector_store_concept=concept_vector_store_wrapper,
+            chunks_store=self.chunks_store,
             reranker=self.rerank_model,
             use_text=use_text,
             batch_size=batch_size,
