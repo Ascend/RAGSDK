@@ -9,7 +9,7 @@ import uvicorn
 import httpx
 from http import HTTPStatus
 from pathlib import Path
-from fastapi import FastAPI, UploadFile
+from fastapi import FastAPI, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from typing import Optional, List, Dict, Any
@@ -62,7 +62,6 @@ logger.add(
 )
 
 logger.success("start to run the server")
-os.environ['knowledge_name'] ='test_md'
 # --------------------------- 配置 ---------------------------
 CONFIG = {
     "token": "12345678",
@@ -121,118 +120,6 @@ CONFIG = {
     },
 }
 
-TRIPLE_PROMPTS = {
-    "entity_relation": """
-## 目标
-请从以下文本中提取所有重要实体及其关系，并严格遵守以下规则：
-
-## 要求
-1. 实体必须为名词，不能使用代词，尽量简洁，通常为中文词语，包含两个及以上中文字符；  
-2. 关系必须为一个动词，准确描述“头实体”与“尾实体”之间的具体联系，且不得重复头、尾实体的字面信息；
-3. 实体和关系不能为空字符串，不能为仅包含标点符号的字符串；
-4. 输出必须严格遵循下列 JSON 格式，禁止添加、删除或修改任何字段：
-
-[
-    {
-        "头实体": "{名词}",
-        "关系": "{动词}",
-        "尾实体": "{名词}"
-    }
-]
-
-## 示例
-[
-    {
-        "头实体": "中国",
-        "关系": "首都",
-        "尾实体": "北京"
-    },
-    {
-        "头实体": "小狗",
-        "关系": "喜欢",
-        "尾实体": "骨头"
-    },
-    {
-        "头实体": "毛泽东",
-        "关系": "父亲",
-        "尾实体": "毛岸英"
-    },
-    {
-        "头实体": "中国船舶工业物资云贵有限公司",
-        "关系": "成立",
-        "尾实体": "1990月05月31日"
-    },
-    {
-        "头实体": "公司",
-        "关系": "地址",
-        "尾实体": "云南省昆明市"
-    },
-    {
-        "头实体": "公司",
-        "关系": "经营",
-        "尾实体": "电子器件"
-    },
-    {
-        "头实体": "1999年",
-        "关系": "早于",
-        "尾实体": "2000年"
-    },
-    {
-        "头实体": "2001年",
-        "关系": "晚于",
-        "尾实体": "2000年"
-    }
-]
-## 待分析文本
-
-""",
-
-    "event_entity": """
-## 目标
-请对以下段落逐句进行事件抽取，并识别每个事件所涉及的全部实体。
-
-## 要求
-1. 一句视为一个独立事件，保留原句，不做任何省略；
-2. 列出每个事件直接参与的所有实体，不重复、不遗漏；
-3. 输出严格遵循下列JSON 格式，不允许添加或删减字段。
-
-## JSON 格式
-[
-    {
-        "事件": "{原句}",
-        "实体": ["实体1", "实体2", "..."]
-    }
-]
-
-## 待分析文本
-
-""",
-
-    "event_relation": """
-## 目标
-请对以下段落逐句抽取事件，并识别它们之间的时间或因果关系。  
-
-## 要求  
-1. 一句视为一个独立事件，保留原句，不做任何省略。  
-2. 仅使用指定关系类型：在之前、在之后、同时、因为、结果。  
-3. 每个三元组中的“头事件”与“尾事件”均须为段落中完整原句，且语义对应具体、可独立理解。
-4. “头事件”和“尾事件”不能为空字符串，且不能重叠；
-4. 关系不能为空字符串；
-5. 输出严格遵循下列 JSON 格式，不允许添加、删减或省略任何字段。  
-
-## JSON 格式  
-[
-    {
-        "头事件": "{事件1完整原句}",
-        "关系": "{在之前|在之后|同时|因为|结果}",
-        "尾事件": "{事件2完整原句}"
-    }
-]
-
-## 待分析文本
-
-""",
-}
 
 query_entity_exact_prompt = """
 ## 目标
@@ -294,8 +181,6 @@ def get_opengauss_vector(collection_name):
     vector_store = OpenGaussDB.create(
         engine=engine,
         dense_dim=dim,
-        # index_type="IVFFLAT",
-        # metric_type="L2",
         collection_name=collection_name
     )
     return vector_store
@@ -312,53 +197,42 @@ def get_milvus_vector(collection_name):
     return vector_store
 
 
-def get_chunk_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_chunk_store(knowledge_name: str):
     milvus_client = MilvusClient(CONFIG["milvus"]["url"])
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
 
-def get_chunk_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_chunk_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_chunk_vector")
 
-def get_graph_triples_chunks_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_graph_triples_chunks_store(knowledge_name: str):
     milvus_client = MilvusClient(CONFIG["milvus"]["url"])
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_triples_chunk")
 
 # 获取向量数据库对象
-def get_graph_triple_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_graph_triple_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_graph_triple_vector")
-    # return get_opengauss_vector(f"{knowledge_name}_triple_vector")
 
 # 获取向量数据库对象
-def get_graph_chunk_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_graph_chunk_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_graph_chunk_vector")
-    # return get_opengauss_vector(f"{knowledge_name}_chunk_vector")
 
 # 获取向量数据库对象
-def get_graph_node_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_graph_node_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_graph_node_vector")
-    # return get_opengauss_vector(f"{knowledge_name}_node_vector")
 
 # 获取向量数据库对象
-def get_graph_concept_vector_store():
-    knowledge_name = os.environ.get("knowledge_name")
+def get_graph_concept_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_graph_concept_vector")
-    # return get_opengauss_vector(f"{knowledge_name}_concept_vector")
 
-def get_all_vector_store():
-    get_chunk_store()
-    get_chunk_vector_store()
+def get_all_vector_store(knowledge_name: str):
+    get_chunk_store(knowledge_name)
+    get_chunk_vector_store(knowledge_name)
 
-    get_graph_triples_chunks_store()
-    get_graph_triple_vector_store()
-    get_graph_chunk_vector_store()
-    get_graph_node_vector_store()
-    get_graph_concept_vector_store()
+    get_graph_triples_chunks_store(knowledge_name)
+    get_graph_triple_vector_store(knowledge_name)
+    get_graph_chunk_vector_store(knowledge_name)
+    get_graph_node_vector_store(knowledge_name)
+    get_graph_concept_vector_store(knowledge_name)
 
 # 获取文档加载器，和切分器
 def get_loader_mng():
@@ -397,11 +271,10 @@ def get_loader_mng():
 
 
 # 获取知识库对象
-def get_knowledge_db():
-    chunk_store = get_chunk_store()
-    vector_store = get_chunk_vector_store()
+def get_knowledge_db(knowledge_name: str):
+    chunk_store = get_chunk_store(knowledge_name)
+    vector_store = get_chunk_vector_store(knowledge_name)
     knowledge_store = KnowledgeStore(db_path=os.path.join(CONFIG['work_dir'],"knowledge_store_sql.db"))
-    knowledge_name = os.environ.get("knowledge_name")
     knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
 
     # 初始化知识库管理
@@ -417,8 +290,12 @@ def get_knowledge_db():
     return knowledge_db
 
 
-# --------------------------- 全局单例 ---------------------------
-def init_global_pipeline():
+# --------------------------- Pipeline 工厂（按知识库缓存） ---------------------------
+# 缓存：knowledge_name -> GraphRAGPipeline 实例
+_pipeline_cache: Dict[str, "GraphRAGPipeline"] = {}
+
+
+def init_global_pipeline(knowledge_name: str):
     # LLM
     llm = Text2TextLLM(
         base_url=CONFIG["llm"]["base_url"],
@@ -441,24 +318,28 @@ def init_global_pipeline():
         os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=CONFIG["graph_name"],
-        node_vector_store=get_graph_node_vector_store(),
-        triples_vector_store=get_graph_triple_vector_store(),
-        triples_chunks_store=get_graph_triples_chunks_store(),
-        concept_vector_store=get_graph_concept_vector_store(),
+        node_vector_store=get_graph_node_vector_store(knowledge_name),
+        triples_vector_store=get_graph_triple_vector_store(knowledge_name),
+        triples_chunks_store=get_graph_triples_chunks_store(knowledge_name),
+        concept_vector_store=get_graph_concept_vector_store(knowledge_name),
     )
     return pipeline
 
-pipeline = init_global_pipeline()
 
+def get_pipeline(knowledge_name: str):
+    """按 knowledge_name 获取（必要时创建并缓存）GraphRAGPipeline 实例。"""
+    if knowledge_name not in _pipeline_cache:
+        _pipeline_cache[knowledge_name] = init_global_pipeline(knowledge_name)
+    return _pipeline_cache[knowledge_name]
 
 
 # 根据问题从数据库中检索相似片段
-def retrieve_similarity_docs(query, top_k, score_threshold):
+def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str):
     # 获取embedding对象
     emb = get_embedding()
     # 获取文本和向量数据库对象
-    chunk_store = get_chunk_store()
-    vector_store = get_chunk_vector_store()
+    chunk_store = get_chunk_store(knowledge_name)
+    vector_store = get_chunk_vector_store(knowledge_name)
     # 配置向量检索器，
     dense_retriever = Retriever(
         vector_store=vector_store,
@@ -946,162 +827,136 @@ async def _process_video_to_documents(file_path: str, file_size: int) -> Optiona
         return None
 
 
-@app.post("/upload_file")
-async def upload_file(file: UploadFile):
-    logger.info(f"start to upload file: {file.filename}")
+class UploadError(Exception):
+    """上传过程中可预期的错误，携带 HTTP 状态码与错误信息。"""
+    def __init__(self, status_code: int, error_info: str):
+        self.status_code = status_code
+        self.error_info = error_info
+        super().__init__(error_info)
 
-    # 文件白名单（含图片及视频格式）
-    ALLOWED_EXTENSIONS = {
-        ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx",
-        ".jpg", ".jpeg", ".png",
-        ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
-    }
-    # 非视频文件大小限制：50MB（视频文件使用 VIDEO_MAX_FILE_SIZE，见下方分支）
-    MAX_FILE_SIZE_DEFAULT = 50 * 1024 * 1024
 
-    # 文件扩展名校验
-    file_ext = Path(file.filename).suffix.lower()
-    if file_ext not in ALLOWED_EXTENSIONS:
-        logger.warning(f"File type {file_ext} not allowed")
-        return JSONResponse(
-            status_code=HTTPStatus.BAD_REQUEST,
-            content={"error_info": f"File type not allowed. Allowed types: {', '.join(ALLOWED_EXTENSIONS)}"},
+# 上传文件白名单与大小限制
+_UPLOAD_ALLOWED_EXTENSIONS = {
+    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx",
+    ".jpg", ".jpeg", ".png",
+    ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
+}
+_UPLOAD_MAX_FILE_SIZE = 50 * 1024 * 1024  # 非视频文件 50MB
+
+
+def _validate_upload_extension(filename: str) -> str:
+    """校验文件扩展名，返回小写扩展名。"""
+    file_ext = Path(filename).suffix.lower()
+    if file_ext not in _UPLOAD_ALLOWED_EXTENSIONS:
+        raise UploadError(
+            HTTPStatus.BAD_REQUEST,
+            f"File type not allowed. Allowed types: {', '.join(_UPLOAD_ALLOWED_EXTENSIONS)}",
         )
+    return file_ext
 
-    if not os.path.exists(upload_file_dir):
+
+async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
+    """将上传文件保存到磁盘，返回 (file_path, file_size)。
+    视频走流式写入，非视频走内存校验后写盘。
+    支持文件夹上传：file.filename 可能含相对路径（如 subdir/file.txt），自动创建子目录。
+    """
+    # 规范化路径，防止路径穿越（.. 逃逸 upload_file_dir）
+    file_path = os.path.normpath(os.path.join(upload_file_dir, file.filename))
+    if not file_path.startswith(os.path.abspath(upload_file_dir)):
+        raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+    file_dir = os.path.dirname(file_path)
+    if file_dir and not os.path.exists(file_dir):
+        os.makedirs(file_dir, exist_ok=True)
+    elif not os.path.exists(upload_file_dir):
         os.makedirs(upload_file_dir)
-
-    file_path = os.path.join(upload_file_dir, file.filename)
-    try:
-        if file_ext in VIDEO_EXTENSIONS:
-            # 视频文件：流式分块写入，上限 2GB，避免大文件一次性读入内存
-            try:
-                file_size = await _save_upload_file_stream(file, file_path)
-            except ValueError as e:
-                logger.warning(f"video file {file.filename} rejected: {e}")
-                return JSONResponse(
-                    status_code=HTTPStatus.BAD_REQUEST,
-                    content={"error_info": str(e)},
-                )
-        else:
-            # 非视频文件：保持原有逻辑（先读入内存→校验大小→写盘）
-            # 保留"先校验后写盘"以避免超限文件写盘残留（遵循 §1.3 最小侵入原则）
-            contents = file.file.read()
-            file_size = len(contents)
-            if file_size > MAX_FILE_SIZE_DEFAULT:
-                logger.warning(f"File size {file_size} exceeds limit {MAX_FILE_SIZE_DEFAULT}")
-                return JSONResponse(
-                    status_code=HTTPStatus.BAD_REQUEST,
-                    content={"error_info": "File size exceeds limit (max 50MB)"},
-                )
-            with open(file_path, "wb") as f:
-                f.write(contents)
-    except Exception as e:
-        logger.error(f"write file {file.filename} failed: {e}")
-        return JSONResponse(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content={"error_info": "Something went wrong when upload file"},
-        )
-    finally:
-        file.file.close()
-
-    file_obj = Path(file_path)
-
-    # 多模态解析：若文件需要多模态解析，先执行多模态预处理生成富文本 Markdown
-    if _check_multimodal_needed(file_path):
-        if _is_video_file(file_path):
-            # ── 视频分支：调用外部视频处理服务，直接构造 Document 列表 ──
-            # 并发控制：信号量已占满时直接拒绝，避免外部服务过载
-            if _video_upload_semaphore.locked():
-                logger.warning("video upload concurrency limit reached, rejecting request")
-                return JSONResponse(
-                    status_code=HTTPStatus.TOO_MANY_REQUESTS,
-                    content={
-                        "error_info": f"Video upload concurrency limit reached "
-                                      f"(max {VIDEO_UPLOAD_CONCURRENCY}), please retry later"
-                    },
-                )
-            try:
-                async with _video_upload_semaphore:
-                    docs = await _process_video_to_documents(file_path, file_size)
-            except VideoServiceTimeoutError:
-                return JSONResponse(
-                    status_code=HTTPStatus.GATEWAY_TIMEOUT,
-                    content={"error_info": "Video processing service timeout, please retry later"},
-                )
-            if docs is None:
-                return JSONResponse(
-                    status_code=HTTPStatus.BAD_GATEWAY,
-                    content={"error_info": "Video processing service failed, please retry later"},
-                )
-            if not docs:
-                return JSONResponse(
-                    status_code=HTTPStatus.BAD_REQUEST,
-                    content={"error_info": "Video processing produced no valid content"},
-                )
-            # 视频分支直接使用 Document 列表，跳过 Loader/Splitter
-            logger.info(f"video-to-documents completed, {len(docs)} segments from: {file_path}")
-        elif _is_image_file(file_path):
-            # ── 图片分支：直接 VLM 推理生成 Markdown ──
-            md_path = await _process_image_to_md(file_path)
-            if md_path:
-                file_path = md_path
-                file_obj = Path(file_path)
-                logger.info(f"image-to-markdown completed, using: {file_path}")
-            else:
-                logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
-        else:
-            # ── 文档分支：Mineru 解析 + VLM caption（已有逻辑不变）──
-            try:
-                multimodal_config = _get_multimodal_config()
-                multimodal_prepare = MultimodalPrepare(multimodal_config)
-                multimodal_prepare.extract([file_path])
-                # 多模态解析后，使用输出的 Markdown 文件作为后续解析输入
-                output_folder = multimodal_config.output_folder
-                md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
-                if md_files:
-                    file_path = md_files[0]
-                    file_obj = Path(file_path)
-                    logger.info(f"multimodal parsing completed, using markdown: {file_path}")
-                else:
-                    logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
-            except Exception as e:
-                logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
-
-    # 视频分支已在多模态路由中直接构造 docs，跳过 Loader/Splitter
-    if not _is_video_file(file_path):
-        # 根据文类型，获取loader类和splitter类信息
-        loader_mng = get_loader_mng()
-        loader_info = loader_mng.get_loader(file_obj.suffix)
-        # 图片文件无注册 splitter（降级路径），其余文件正常获取
+    if file_ext in VIDEO_EXTENSIONS:
+        # 视频文件：流式分块写入，上限 2GB
         try:
-            splitter_info = loader_mng.get_splitter(file_obj.suffix)
-        except KeyError:
-            splitter_info = None
+            file_size = await _save_upload_file_stream(file, file_path)
+        except ValueError as e:
+            raise UploadError(HTTPStatus.BAD_REQUEST, str(e))
+    else:
+        # 非视频文件：先读入内存→校验大小→写盘，避免超限文件写盘残留
+        contents = file.file.read()
+        file_size = len(contents)
+        if file_size > _UPLOAD_MAX_FILE_SIZE:
+            raise UploadError(HTTPStatus.BAD_REQUEST, "File size exceeds limit (max 50MB)")
+        with open(file_path, "wb") as f:
+            f.write(contents)
+    return file_path, file_size
 
-    # 获取embedding对象
-    emb = get_embedding()
-    # 获取知识库管理对象
-    knowledge_db = get_knowledge_db()
 
-    file_base_name = os.path.basename(file_path)
+async def _process_multimodal_upload(file_path: str, file_size: int):
+    """多模态预处理：视频直接返回 Document 列表；图片/文档返回更新后的 file_path。
 
-    # 检查当前文件是否已经入过库
-    if knowledge_db.check_document_exist(file_base_name):
-        logger.warning(f"file {file_base_name} exists in knowledge db")
-        return
+    返回 (file_path, docs)，docs 非 None 表示已直接生成（视频分支），跳过后续 Loader。
+    """
+    if not _check_multimodal_needed(file_path):
+        return file_path, None
 
-    # 创建文件解析器和切分器（视频分支跳过，docs 已在上方就绪）
-    if not _is_video_file(file_path):
-        loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-        if splitter_info:
-            splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
-            docs = loader.load_and_split(splitter)
-        else:
-            # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
-            docs = loader.load()
+    if _is_video_file(file_path):
+        # 并发控制：信号量已占满时直接拒绝
+        if _video_upload_semaphore.locked():
+            raise UploadError(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                f"Video upload concurrency limit reached (max {VIDEO_UPLOAD_CONCURRENCY}), please retry later",
+            )
+        try:
+            async with _video_upload_semaphore:
+                docs = await _process_video_to_documents(file_path, file_size)
+        except VideoServiceTimeoutError:
+            raise UploadError(HTTPStatus.GATEWAY_TIMEOUT, "Video processing service timeout, please retry later")
+        if docs is None:
+            raise UploadError(HTTPStatus.BAD_GATEWAY, "Video processing service failed, please retry later")
+        if not docs:
+            raise UploadError(HTTPStatus.BAD_REQUEST, "Video processing produced no valid content")
+        logger.info(f"video-to-documents completed, {len(docs)} segments from: {file_path}")
+        return file_path, docs
 
-    # 验证埋点：打印切分文档片段信息
+    if _is_image_file(file_path):
+        # 图片分支：VLM 推理生成 Markdown
+        md_path = await _process_image_to_md(file_path)
+        if md_path:
+            logger.info(f"image-to-markdown completed, using: {md_path}")
+            return md_path, None
+        logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
+        return file_path, None
+
+    # 文档分支：Mineru 解析 + VLM caption
+    try:
+        multimodal_config = _get_multimodal_config()
+        multimodal_prepare = MultimodalPrepare(multimodal_config)
+        multimodal_prepare.extract([file_path])
+        output_folder = multimodal_config.output_folder
+        md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
+        if md_files:
+            logger.info(f"multimodal parsing completed, using markdown: {md_files[0]}")
+            return md_files[0], None
+        logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+    except Exception as e:
+        logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
+    return file_path, None
+
+
+def _load_and_split_documents(file_obj: Path):
+    """根据文件类型加载并切分文档，返回 Document 列表。"""
+    loader_mng = get_loader_mng()
+    loader_info = loader_mng.get_loader(file_obj.suffix)
+    # 图片文件无注册 splitter（降级路径），其余文件正常获取
+    try:
+        splitter_info = loader_mng.get_splitter(file_obj.suffix)
+    except KeyError:
+        splitter_info = None
+    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
+    if splitter_info:
+        splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
+        return loader.load_and_split(splitter)
+    # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
+    return loader.load()
+
+
+def _log_split_chunks(docs: list):
+    """打印切分文档片段信息（验证埋点）。"""
     logger.info(f"文档切分完成，共 {len(docs)} 个片段")
     for idx, doc in enumerate(docs[:5]):
         content_preview = doc.page_content[:200].replace("\n", " ")
@@ -1110,90 +965,122 @@ async def upload_file(file: UploadFile):
     image_caption_count = sum(1 for doc in docs if "![](" in doc.page_content)
     logger.info(f"包含图片描述的片段数量: {image_caption_count}")
 
-    # 获取文档片段chunk内容和元数据信息
+
+def _prepare_texts_and_metadata(docs: list):
+    """提取切分文本与元数据，返回 (texts, meta_data)。"""
     texts = [doc.page_content for doc in docs if doc.page_content]
-    # 视频片段保留 type="video"；其余（文档/图片）维持原有 type="text"
-    # （文档 §5.1 示例直接覆写为 "text" 会与 §4.3/§4.4/§5.2 视频类型=video 矛盾）
+    # 视频片段保留 type="video"；其余（文档/图片）维持 type="text"
     meta_data = [
         {**doc.metadata, "type": "video" if doc.metadata.get("type") == "video" else "text"}
         for doc in docs if doc.page_content
     ]
+    return texts, meta_data
 
-    # 切分结果为空时提前返回，避免后续 add_file 校验失败抛出 500 异常
-    if not texts:
-        logger.warning(f"file {file.filename} produced no valid text chunks after splitting")
+
+async def _upload_single_file(file: UploadFile, knowledge_name: str):
+    """处理单个文件的上传入库，返回 (filename, result_info, error_info)。
+    error_info 为 None 表示成功；result_info 为成功时的描述。
+    """
+    logger.info(f"start to upload file: {file.filename}, knowledge_name: {knowledge_name}")
+    try:
+        # 1. 校验扩展名
+        file_ext = _validate_upload_extension(file.filename)
+
+        # 2. 保存文件到磁盘
+        try:
+            file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+        except UploadError:
+            raise
+        except Exception as e:
+            logger.error(f"write file {file.filename} failed: {e}")
+            raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
+        finally:
+            file.file.close()
+
+        # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
+        file_path, docs = await _process_multimodal_upload(file_path, file_size)
+        file_obj = Path(file_path)
+
+        # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
+        if docs is None:
+            docs = _load_and_split_documents(file_obj)
+
+        # 5. 验证埋点：打印切分片段信息
+        _log_split_chunks(docs)
+
+        # 6. 准备文本与元数据
+        texts, meta_data = _prepare_texts_and_metadata(docs)
+        if not texts:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                "No valid text chunks produced from the file, please check file content",
+            )
+
+        # 7. 检查文件是否已入库
+        knowledge_db = get_knowledge_db(knowledge_name)
+        if knowledge_db.check_document_exist(os.path.basename(file_path)):
+            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
+            return file.filename, f"file already exists in knowledge db", None
+
+        # 8. 存储并构建图谱
+        emb = get_embedding()
+        knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+        pipeline = get_pipeline(knowledge_name)
+        pipeline.docs = docs
+        pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
+
+        logger.info(f"upload file {file.filename} to knowledge successfully")
+        return file.filename, f"upload file:{file.filename} successfully", None
+    except UploadError as e:
+        return file.filename, None, e.error_info
+    except Exception as e:
+        logger.exception(f"unexpected error when upload file {file.filename}: {e}")
+        return file.filename, None, f"unexpected error: {e}"
+
+
+@app.post("/upload_file")
+async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = "test"):
+    """批量上传文件入库并构建图谱。
+
+    每个文件独立处理，互不中断；单个文件失败不影响其余文件。
+    返回每个文件的处理结果。
+    """
+    logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}")
+
+    if not files:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
-            content={"error_info": "No valid text chunks produced from the file, please check file content"},
+            content={"error_info": "No files provided"},
         )
 
-    # 存储到文本、向量数据库中
-    knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+    results = []
+    for file in files:
+        filename, result_info, error_info = await _upload_single_file(file, knowledge_name)
+        results.append({"file": filename, "info": result_info, "error_info": error_info})
 
-    pipeline.docs = docs
-    # 获取文档处理管理器
-    pipeline.build_graph(lang=Lang.CH,
-                         triple_instructions=TRIPLE_PROMPTS,
-                         batch_size=8,
-                         max_workers=5,
-                         )
-
-    logger.info(f"upload file {file.filename} to knowledge successfully")  # pylint: disable=W0101
-
-    return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
-
-
-@app.post("/uploadfile_old")
-async def uploadfile(file: UploadFile):
-    logger.info(f"start to upload file: {file.filename}")
-
-    if not os.path.exists(upload_file_dir):
-        os.makedirs(upload_file_dir)
-
-    try:
-        contents = file.file.read()
-        file_path = os.path.join(upload_file_dir, file.filename)
-        with open(file_path, 'wb') as f:
-            f.write(contents)
-    except Exception as e:
-        logger.error(f"write file {file.filename} failed: {e}")
-        return JSONResponse(status_code=HTTPStatus.MISDIRECTED_REQUEST,
-                            content={"error_info": "Something went wrong"})
-    finally:
-        file.file.close()
-
-    file_obj = Path(file_path)
-
-    # 获取文档处理管理器
-    loader_mng = get_loader_mng()
-    pipeline.upload_files([file_obj.as_posix()], loader_mng)
-    pipeline.build_graph(lang=Lang.CH,
-                         triple_instructions=TRIPLE_PROMPTS,
-                         batch_size=8,
-                         max_workers=5,
-                         )
-
-    return JSONResponse(content={"info": f"upload file:{file.filename} successfully"})
+    success_count = sum(1 for r in results if r["error_info"] is None)
+    logger.info(f"batch upload finished: {success_count}/{len(files)} succeeded")
+    return JSONResponse(content={
+        "info": f"batch upload finished: {success_count}/{len(files)} succeeded",
+        "details": results,
+    })
 
 
 class RetrievalParam(BaseModel):
     query: str
-    retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
-
-
-class RetrievalParam(BaseModel):
-    query: str
+    knowledge_name: str = "test"
     retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
 @app.post("/graph_query")
 async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval")
+    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
 
     top_k = int(arg.retrieval_setting.get("top_k", 3))
     score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
+    pipeline = get_pipeline(arg.knowledge_name)
     raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
                                             retrieval_top_k=top_k,
@@ -1228,7 +1115,7 @@ async def retrieve(arg: RetrievalParam):
 
 @app.post("/normal_query")
 async def retrieve(arg: RetrievalParam):
-    logger.info("doing retrieval")
+    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
 
     top_k = int(arg.retrieval_setting.get("top_k", 3))
 
@@ -1237,7 +1124,7 @@ async def retrieve(arg: RetrievalParam):
     except (ValueError, TypeError):
         score_threshold = 0.5
 
-    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold)
+    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
     chunks = [doc.page_content for doc in q_docs]
     chunks = list(set(chunks))
 
@@ -1251,6 +1138,7 @@ async def retrieve(arg: RetrievalParam):
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
+    pipeline = get_pipeline(arg.knowledge_name)
     prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
@@ -1268,7 +1156,7 @@ async def retrieve(arg: RetrievalParam):
 
 @app.post("/fusion_query")
 async def retrieve(arg: RetrievalParam):
-    logger.info("doing retrieval")
+    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
 
     top_k = int(arg.retrieval_setting.get("top_k", 3))
 
@@ -1277,8 +1165,9 @@ async def retrieve(arg: RetrievalParam):
     except (ValueError, TypeError):
         score_threshold = 0.5
 
-    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold)
+    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
 
+    pipeline = get_pipeline(arg.knowledge_name)
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
                                                  retrieval_top_k=top_k,
@@ -1315,19 +1204,55 @@ async def retrieve(arg: RetrievalParam):
 
     return JSONResponse(content={"answer": response, "chunks": final_contexts})
 
+class QueryFileContentParam(BaseModel):
+    file_name: str
+    knowledge_name: str = "test"
 
-@app.delete("/dify/delete_graph")
-async def delete_graph():
-    logger.info(f"doing delete graph")
+@app.post("/query_file_content")
+async def query_file_content(param: QueryFileContentParam):
+    logger.info(f"start to query file:{param.file_name}")
+
+    doc_id = 0
+    knowledge_db = get_knowledge_db(param.knowledge_name)
+    documents = knowledge_db.get_all_documents()
+    for doc in documents:
+        if doc.document_name == param.file_name:
+            doc_id = doc.document_id
+            break
+    if not doc_id:
+        logger.error(f"there is no {param.file_name} in db")
+        return JSONResponse(content="query file content failed")
+
+    chunk_store = get_chunk_store(param.knowledge_name)
+    chunks = chunk_store.search_by_document_id(doc_id)
+    return JSONResponse(content=[{"page_content": chunk.page_content, "metadata": chunk.metadata} for chunk in chunks])
+
+class ListFileParam(BaseModel):
+    knowledge_name: str = "test"
+
+@app.post("/list_files")
+async def list_files(param: ListFileParam):
+    logger.info("start to list all file")
+    knowledge_db = get_knowledge_db(param.knowledge_name)
+    docs = knowledge_db.get_all_documents()
+    files = [doc.document_name for doc in docs]
+    return JSONResponse(content=files)
+
+
+
+@app.delete("/delete_graph")
+async def delete_graph(knowledge_name: str="test"):
+    logger.info(f"doing delete graph, knowledge_name: {knowledge_name}")
+    pipeline = get_pipeline(knowledge_name)
     pipeline.delete_graph()
-    get_all_vector_store()
+    get_all_vector_store(knowledge_name)
 
-    knowledge_db = get_knowledge_db()
+    knowledge_db = get_knowledge_db(knowledge_name)
     try:
         knowledge_db.delete_all()
 
-        vector_store = get_chunk_vector_store()
-        chunk_store = get_chunk_store()
+        vector_store = get_chunk_vector_store(knowledge_name)
+        chunk_store = get_chunk_store(knowledge_name)
 
         vector_store.drop_collection()
         chunk_store.drop_collection()
@@ -1349,4 +1274,4 @@ async def delete_graph():
     return JSONResponse({"message": "ok"})
 
 if __name__ == '__main__':
-    uvicorn.run(app, host="0.0.0.0", port=8035)
+    uvicorn.run(app, host="0.0.0.0", port=8039)
