@@ -351,10 +351,12 @@ def get_graph_concept_vector_store():
     # return get_opengauss_vector(f"{knowledge_name}_concept_vector")
 
 def get_all_vector_store():
-    get_graph_node_chunk_store()
+    get_chunk_store()
+    get_chunk_vector_store()
+
+    get_graph_triples_chunks_store()
     get_graph_triple_vector_store()
     get_graph_chunk_vector_store()
-    get_chunk_vector_store()
     get_graph_node_vector_store()
     get_graph_concept_vector_store()
 
@@ -1184,7 +1186,7 @@ class RetrievalParam(BaseModel):
     retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
-@app.post("/query")
+@app.post("/graph_query")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval")
 
@@ -1204,9 +1206,10 @@ async def retrieve(arg: RetrievalParam):
     final_contexts = []
     for idx, score in enumerate(scores):
         if score >= score_threshold:
-            final_contexts.append(raw_text_nodes[idx])
+            final_contexts.append((raw_text_nodes[idx], score))
 
-    knowledge_context = "\n\n".join(final_contexts)
+    logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
+    knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
     prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
     max_retries = 3
@@ -1220,28 +1223,33 @@ async def retrieve(arg: RetrievalParam):
     if response == "":
         logger.warning(f'No response from LLM after {max_retries} attempts.')
 
-    return JSONResponse(content={"answer": response, "raw_text_nodes":raw_text_nodes})
+    return JSONResponse(content={"answer": response, "chunks":final_contexts})
 
 
-@app.post("/graph_retrieval")
+@app.post("/normal_query")
 async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval with ppr")
+    logger.info("doing retrieval")
 
     top_k = int(arg.retrieval_setting.get("top_k", 3))
-    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
-    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
-                                            similarity_tail_threshold=score_threshold,
-                                            retrieval_top_k=top_k,
-                                            reranker_top_k=top_k,
-                                            subgraph_depth=subgraph_depth,
-                                            use_text=False,
-                                            entity_extract_prompt=query_entity_exact_prompt)
+    try:
+        score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
+    except (ValueError, TypeError):
+        score_threshold = 0.5
 
-    chunks = [info['content'] for info in sub_graph['chunks']]
+    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold)
+    chunks = [doc.page_content for doc in q_docs]
+    chunks = list(set(chunks))
 
-    knowledge_context = "\n\n".join(chunks)
+    reranker = get_reranker()
+    scores = reranker.rerank(arg.query, chunks)
+    final_contexts = []
+    for idx, score in enumerate(scores):
+        if score >= score_threshold:
+            final_contexts.append((chunks[idx], score))
+
+    logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
+    knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
     prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
     max_retries = 3
@@ -1255,9 +1263,10 @@ async def retrieve(arg: RetrievalParam):
     if response == "":
         logger.warning(f'No response from LLM after {max_retries} attempts.')
 
-    return JSONResponse(content={"answer": response, **sub_graph})
+    return JSONResponse(content={"answer": response, "chunks":final_contexts})
 
-@app.post("/vector_retrieval")
+
+@app.post("/fusion_query")
 async def retrieve(arg: RetrievalParam):
     logger.info("doing retrieval")
 
@@ -1270,18 +1279,41 @@ async def retrieve(arg: RetrievalParam):
 
     q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold)
 
-    records = []
-    for doc in q_docs:
-        records.append(
-            {
-                "content": doc.page_content,
-                "score": doc.metadata.get("score", 0),
-                "title": doc.metadata.get("source", ""),
-                "metadata": doc.metadata,
-            }
-        )
+    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
+                                                 similarity_tail_threshold=score_threshold,
+                                                 retrieval_top_k=top_k,
+                                                 reranker_top_k=top_k,
+                                                 subgraph_depth=2,
+                                                 use_text=False,
+                                                 entity_extract_prompt=query_entity_exact_prompt)
 
-    return JSONResponse(content={"records": records})
+    graph_chunks = [info['content'] for info in sub_graph['chunks']]
+
+    chunks = graph_chunks + [doc.page_content for doc in q_docs]
+    chunks = list(set(chunks))
+
+    reranker = get_reranker()
+    scores = reranker.rerank(arg.query, chunks)
+    final_contexts = []
+    for idx, score in enumerate(scores):
+        if score >= score_threshold:
+            final_contexts.append((chunks[idx], score))
+    logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
+    knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
+
+    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    max_retries = 3
+    response = ""
+    for attempt in range(1, max_retries + 1):
+        response = pipeline.llm.chat(prompt)
+        if response.strip():
+            break
+        logger.warning(f"Failed to get response, retry {attempt}")
+
+    if response == "":
+        logger.warning(f'No response from LLM after {max_retries} attempts.')
+
+    return JSONResponse(content={"answer": response, "chunks": final_contexts})
 
 
 @app.delete("/dify/delete_graph")
