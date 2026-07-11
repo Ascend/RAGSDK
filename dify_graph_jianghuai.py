@@ -1,7 +1,11 @@
 import json
 import os
+import re
 import shutil
 import asyncio
+import zipfile
+import tarfile
+from collections import defaultdict
 from dataclasses import dataclass, field
 
 from paddle.base import libpaddle
@@ -32,8 +36,10 @@ from mx_rag.reranker.service import TEIReranker
 from mx_rag.utils import ClientParam
 from mx_rag.llm import LLMParameterConfig, Text2TextLLM
 from mx_rag.graphrag import GraphRAGPipeline
+from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
+from mx_rag.utils.common import read_graph_file
 from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader, ImageLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
@@ -41,7 +47,7 @@ from mx_rag.storage.vectorstore import MilvusDB
 import sys
 
 sys.tracebacklimit = 1000
-upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", "/home/data/files")
+upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", os.path.join(".", "data", "files"))
 
 logger.remove(0)
 
@@ -288,6 +294,20 @@ def get_knowledge_db(knowledge_name: str):
     )
 
     return knowledge_db
+
+
+# --------------------------- 知识库元数据管理（多知识库支持） ---------------------------
+_knowledge_store_cache: Optional[KnowledgeStore] = None
+
+
+def get_knowledge_store() -> KnowledgeStore:
+    """返回单例 KnowledgeStore（SQLite 元数据管理器），用于多知识库的创建/列表/删除。"""
+    global _knowledge_store_cache
+    if _knowledge_store_cache is None:
+        db_path = os.path.join(CONFIG["work_dir"], "knowledge_store_sql.db")
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+        _knowledge_store_cache = KnowledgeStore(db_path)
+    return _knowledge_store_cache
 
 
 # --------------------------- Pipeline 工厂（按知识库缓存） ---------------------------
@@ -840,8 +860,15 @@ _UPLOAD_ALLOWED_EXTENSIONS = {
     ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx",
     ".jpg", ".jpeg", ".png",
     ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
+    ".zip", ".tar", ".gz", ".tgz",
 }
 _UPLOAD_MAX_FILE_SIZE = 50 * 1024 * 1024  # 非视频文件 50MB
+
+# 压缩包扩展名集合，用于区分压缩包分支与普通文件分支
+ARCHIVE_EXTENSIONS = {".zip", ".tar", ".gz", ".tgz"}
+# 压缩包安全限制：文件数上限、解压后总大小上限、嵌套深度
+MAX_ARCHIVE_FILE_COUNT = 500
+MAX_ARCHIVE_TOTAL_SIZE = 2 * 1024 * 1024 * 1024  # 2GB
 
 
 def _validate_upload_extension(filename: str) -> str:
@@ -853,6 +880,224 @@ def _validate_upload_extension(filename: str) -> str:
             f"File type not allowed. Allowed types: {', '.join(_UPLOAD_ALLOWED_EXTENSIONS)}",
         )
     return file_ext
+
+
+def _is_archive_file(filename: str) -> bool:
+    """判断文件是否为压缩包格式（zip/tar/gz/tgz）。
+
+    .gz 可能是 .tar.gz（tar 压缩包）或普通 gzip 单文件，
+    统一视为压缩包，由 _extract_archive 内部判断解压方式。
+    """
+    file_ext = Path(filename).suffix.lower()
+    return file_ext in ARCHIVE_EXTENSIONS
+
+
+def _safe_extract_zip(archive_path: str, dest_dir: str):
+    """安全解压 ZIP：校验文件数、总大小、防路径穿越。"""
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        members = zf.infolist()
+        if len(members) > MAX_ARCHIVE_FILE_COUNT:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                f"压缩包文件数超限（>{MAX_ARCHIVE_FILE_COUNT}）",
+            )
+        total_size = sum(m.file_size for m in members)
+        if total_size > MAX_ARCHIVE_TOTAL_SIZE:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                "压缩包解压后总大小超限（>2GB）",
+            )
+        for member in members:
+            # 防路径穿越：跳过绝对路径和 .. 逃逸
+            member_path = os.path.normpath(member.filename)
+            if member_path.startswith("..") or os.path.isabs(member_path):
+                logger.warning(f"跳过可疑路径的压缩包成员: {member.filename}")
+                continue
+            # 禁止嵌套压缩包（防 zip bomb 递归）
+            if _is_archive_file(member.filename):
+                logger.warning(f"跳过嵌套压缩包成员: {member.filename}")
+                continue
+            zf.extract(member, dest_dir)
+
+
+def _safe_extract_tar(archive_path: str, dest_dir: str):
+    """安全解压 TAR/TAR.GZ：校验文件数、总大小、防路径穿越。"""
+    with tarfile.open(archive_path, "r:*") as tf:
+        members = tf.getmembers()
+        if len(members) > MAX_ARCHIVE_FILE_COUNT:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                f"压缩包文件数超限（>{MAX_ARCHIVE_FILE_COUNT}）",
+            )
+        total_size = sum(m.size for m in members if m.isfile())
+        if total_size > MAX_ARCHIVE_TOTAL_SIZE:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                "压缩包解压后总大小超限（>2GB）",
+            )
+        for member in members:
+            # 防路径穿越
+            member_path = os.path.normpath(member.name)
+            if member_path.startswith("..") or os.path.isabs(member_path):
+                logger.warning(f"跳过可疑路径的压缩包成员: {member.name}")
+                continue
+            # 禁止嵌套压缩包
+            if _is_archive_file(member.name):
+                logger.warning(f"跳过嵌套压缩包成员: {member.name}")
+                continue
+            try:
+                tf.extract(member, dest_dir)
+            except Exception as e:
+                logger.warning(f"解压成员 {member.name} 失败: {e}")
+
+
+async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
+    """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。"""
+    archive_ext = Path(file.filename).suffix.lower()
+    # 构造临时解压目录
+    archive_stem = Path(file.filename).stem
+    temp_dir = os.path.join(upload_file_dir, "_temp_archive", archive_stem)
+    os.makedirs(temp_dir, exist_ok=True)
+    archive_path = os.path.join(temp_dir, file.filename)
+
+    # 保存压缩包到临时目录
+    content = await file.read()
+    with open(archive_path, "wb") as f:
+        f.write(content)
+    file.file.close()
+
+    results = []
+    try:
+        # 安全校验 + 解压
+        if archive_ext == ".zip":
+            _safe_extract_zip(archive_path, temp_dir)
+        elif archive_ext in (".tar", ".tgz"):
+            _safe_extract_tar(archive_path, temp_dir)
+        elif archive_ext == ".gz":
+            # .gz 可能是 .tar.gz 或普通 gzip 单文件
+            try:
+                _safe_extract_tar(archive_path, temp_dir)
+            except tarfile.ReadError:
+                # 非 tar.gz，尝试普通 gzip 解压
+                logger.info(f"not a tar.gz, trying plain gzip decompress: {file.filename}")
+                import gzip
+                inner_name = Path(file.filename).stem  # 去掉 .gz 后缀
+                inner_path = os.path.join(temp_dir, inner_name)
+                with gzip.open(archive_path, "rb") as gz_f:
+                    with open(inner_path, "wb") as out_f:
+                        out_f.write(gz_f.read())
+
+        # 遍历解压后的文件（排除压缩包本身）
+        extracted_files = []
+        for root, dirs, files in os.walk(temp_dir):
+            for fname in sorted(files):
+                fpath = os.path.join(root, fname)
+                if os.path.abspath(fpath) == os.path.abspath(archive_path):
+                    continue
+                extracted_files.append(fpath)
+
+        if not extracted_files:
+            results.append({
+                "file": file.filename,
+                "info": None,
+                "error_info": "压缩包内无可支持的文件",
+            })
+            return results
+
+        # 对每个解压文件执行解析
+        sub_succeeded = 0
+        for fpath in extracted_files:
+            fname = os.path.basename(fpath)
+            try:
+                _validate_upload_extension(fname)
+            except UploadError as e:
+                results.append({
+                    "file": fname,
+                    "info": None,
+                    "error_info": f"压缩包内文件跳过: {e.error_info}",
+                })
+                continue
+            r_filename, r_info, r_err = await _upload_file_from_path(fpath, knowledge_name, fname)
+            results.append({"file": r_filename, "info": r_info, "error_info": r_err})
+            if r_info and not r_err:
+                sub_succeeded += 1
+
+        results.insert(0, {
+            "file": file.filename,
+            "info": f"archive extracted: {sub_succeeded}/{len(extracted_files)} succeeded",
+            "error_info": None,
+            "archive_details": True,
+        })
+    except UploadError as e:
+        results.append({"file": file.filename, "info": None, "error_info": e.error_info})
+    except Exception as e:
+        logger.exception(f"解压压缩包 {file.filename} 失败: {e}")
+        results.append({"file": file.filename, "info": None, "error_info": f"解压失败: {e}"})
+    finally:
+        # 清理临时解压目录
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    return results
+
+
+async def _upload_file_from_path(src_path: str, knowledge_name: str, original_name: str = None):
+    """处理已在磁盘上的文件（如从压缩包解压出的文件），返回 (filename, result_info, error_info)。"""
+    filename = original_name or os.path.basename(src_path)
+    logger.info(f"processing extracted file: {filename}, knowledge_name: {knowledge_name}")
+    try:
+        # 1. 校验扩展名
+        file_ext = _validate_upload_extension(filename)
+
+        # 2. 拷贝到上传目录
+        dest_path = os.path.normpath(os.path.join(upload_file_dir, filename))
+        if not dest_path.startswith(os.path.abspath(upload_file_dir)):
+            raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+        dest_dir = os.path.dirname(dest_path)
+        if dest_dir and not os.path.exists(dest_dir):
+            os.makedirs(dest_dir, exist_ok=True)
+        if os.path.abspath(src_path) != os.path.abspath(dest_path):
+            shutil.copy2(src_path, dest_path)
+        file_size = os.path.getsize(dest_path)
+
+        # 3. 多模态预处理
+        file_path, docs = await _process_multimodal_upload(dest_path, file_size)
+        file_obj = Path(file_path)
+
+        # 4. 加载并切分（视频分支跳过）
+        if docs is None:
+            docs = _load_and_split_documents(file_obj)
+
+        # 5. 验证埋点
+        _log_split_chunks(docs)
+
+        # 6. 准备文本与元数据
+        texts, meta_data = _prepare_texts_and_metadata(docs)
+        if not texts:
+            raise UploadError(
+                HTTPStatus.BAD_REQUEST,
+                "No valid text chunks produced from the file, please check file content",
+            )
+
+        # 7. 检查文件是否已入库
+        knowledge_db = get_knowledge_db(knowledge_name)
+        if knowledge_db.check_document_exist(os.path.basename(file_path)):
+            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
+            return filename, "file already exists in knowledge db", None
+
+        # 8. 存储并构建图谱
+        emb = get_embedding()
+        knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+        pipeline = get_pipeline(knowledge_name)
+        pipeline.docs = docs
+        pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
+
+        logger.info(f"upload file {filename} to knowledge successfully")
+        return filename, f"upload file:{filename} successfully", None
+    except UploadError as e:
+        return filename, None, e.error_info
+    except Exception as e:
+        logger.exception(f"unexpected error when processing file {filename}: {e}")
+        return filename, None, f"unexpected error: {e}"
 
 
 async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
@@ -1043,6 +1288,7 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
     """批量上传文件入库并构建图谱。
 
     每个文件独立处理，互不中断；单个文件失败不影响其余文件。
+    支持压缩包上传（zip/tar/gz）：自动解压后对包内合规文件执行对应类型解析。
     返回每个文件的处理结果。
     """
     logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}")
@@ -1054,14 +1300,34 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
         )
 
     results = []
-    for file in files:
-        filename, result_info, error_info = await _upload_single_file(file, knowledge_name)
-        results.append({"file": filename, "info": result_info, "error_info": error_info})
+    total = len(files)
+    for idx, file in enumerate(files):
+        progress = f"[{idx + 1}/{total}]"
+        try:
+            # 压缩包分支：解压后递归解析
+            if _is_archive_file(file.filename):
+                logger.info(f"{progress} 解压压缩包: {file.filename}")
+                sub_results = await _extract_archive(file, knowledge_name)
+                results.extend(sub_results)
+            else:
+                filename, result_info, error_info = await _upload_single_file(file, knowledge_name)
+                results.append({"file": filename, "info": result_info, "error_info": error_info})
+        except UploadError as e:
+            results.append({
+                "file": file.filename, "info": None,
+                "error_info": f"{progress} 上传校验失败: {e.error_info}",
+            })
+        except Exception as e:
+            logger.exception(f"{progress} 文件 {file.filename} 处理异常")
+            results.append({
+                "file": file.filename, "info": None,
+                "error_info": f"{progress} 解析失败: {e}",
+            })
 
-    success_count = sum(1 for r in results if r["error_info"] is None)
-    logger.info(f"batch upload finished: {success_count}/{len(files)} succeeded")
+    success_count = sum(1 for r in results if r.get("error_info") is None)
+    logger.info(f"batch upload finished: {success_count}/{total} succeeded")
     return JSONResponse(content={
-        "info": f"batch upload finished: {success_count}/{len(files)} succeeded",
+        "info": f"batch upload finished: {success_count}/{total} succeeded",
         "details": results,
     })
 
@@ -1272,6 +1538,339 @@ async def delete_graph(knowledge_name: str="test"):
         )
 
     return JSONResponse({"message": "ok"})
+
+
+# ===================== 多知识图谱数据库管理接口（需求2） =====================
+
+class CreateKBParam(BaseModel):
+    knowledge_name: str
+
+
+@app.post("/create_knowledge_base")
+async def create_knowledge_base(param: CreateKBParam):
+    """创建知识图谱数据库，初始化独立存储与 pipeline。"""
+    logger.info(f"create knowledge base: {param.knowledge_name}")
+    ks = get_knowledge_store()
+    user_id = "knowledge_demo"
+    if not param.knowledge_name.isidentifier():
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error": "知识库名称需为合法标识符（字母/数字/下划线）"},
+        )
+    if ks.check_knowledge_exist(param.knowledge_name, user_id):
+        return JSONResponse(
+            status_code=HTTPStatus.CONFLICT,
+            content={"error": f"知识库 '{param.knowledge_name}' 已存在"},
+        )
+    knowledge_id = ks.add_knowledge(param.knowledge_name, user_id, role="admin")
+    # 初始化该知识库的 Milvus collection 与 pipeline
+    get_all_vector_store(param.knowledge_name)
+    get_pipeline(param.knowledge_name)
+    logger.info(f"knowledge base created: {param.knowledge_name} (id={knowledge_id})")
+    return JSONResponse(content={
+        "knowledge_id": knowledge_id,
+        "knowledge_name": param.knowledge_name,
+        "message": "知识库创建成功",
+    })
+
+
+@app.post("/list_knowledge_bases")
+async def list_knowledge_bases():
+    """列出当前用户的所有知识图谱数据库。"""
+    ks = get_knowledge_store()
+    user_id = "knowledge_demo"
+    kb_list = ks.get_all_knowledge_info(user_id)
+    result = []
+    for kb in kb_list:
+        try:
+            docs = ks.get_all_documents(kb.knowledge_name, user_id)
+            doc_count = len(docs)
+        except Exception:
+            doc_count = 0
+        result.append({
+            "knowledge_id": kb.knowledge_id,
+            "knowledge_name": kb.knowledge_name,
+            "create_time": str(kb.create_time) if kb.create_time else "",
+            "document_count": doc_count,
+        })
+    logger.info(f"listed {len(result)} knowledge bases for user {user_id}")
+    return JSONResponse(content={"knowledge_bases": result})
+
+
+@app.delete("/delete_knowledge_base")
+async def delete_knowledge_base(knowledge_name: str):
+    """删除知识图谱数据库：清理图谱、向量、元数据。"""
+    logger.info(f"delete knowledge base: {knowledge_name}")
+    ks = get_knowledge_store()
+    user_id = "knowledge_demo"
+    if not ks.check_knowledge_exist(knowledge_name, user_id):
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"知识库 '{knowledge_name}' 不存在"},
+        )
+    try:
+        # 删除图谱与向量集合
+        pipeline = get_pipeline(knowledge_name)
+        pipeline.delete_graph()
+        get_all_vector_store(knowledge_name)
+        # 删除知识库内所有文档与成员关系
+        kdb = get_knowledge_db(knowledge_name)
+        kdb.delete_all()
+        # 删除 chunk 向量与文档块 collection
+        vector_store = get_chunk_vector_store(knowledge_name)
+        chunk_store = get_chunk_store(knowledge_name)
+        vector_store.drop_collection()
+        chunk_store.drop_collection()
+        # 从 pipeline 缓存移除
+        _pipeline_cache.pop(knowledge_name, None)
+        logger.info(f"knowledge base deleted: {knowledge_name}")
+    except Exception as e:
+        logger.error(f"delete knowledge base failed: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error": f"删除失败: {e}"},
+        )
+    return JSONResponse(content={"message": "ok", "deleted": knowledge_name})
+
+
+# ===================== 单文件子知识图谱接口（需求3） =====================
+
+def _safe_filename(file_id: str) -> str:
+    """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。"""
+    base = os.path.basename(file_id)
+    name, ext = os.path.splitext(base)
+    safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
+    return safe
+
+
+class FileSubgraphParam(BaseModel):
+    file_name: str
+    knowledge_name: str = "test"
+
+
+@app.post("/get_file_subgraph")
+async def get_file_subgraph(param: FileSubgraphParam):
+    """获取指定文件的子知识图谱可视化数据（nodes/links）。"""
+    logger.info(f"get subgraph for file: {param.file_name}, knowledge: {param.knowledge_name}")
+    pipeline = get_pipeline(param.knowledge_name)
+    safe_name = _safe_filename(param.file_name)
+    subgraph_path = os.path.join(pipeline.work_dir, "subgraphs", f"{safe_name}_subgraph.json")
+
+    if not os.path.exists(subgraph_path):
+        # 回退：尝试用原始文件名匹配
+        subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs")
+        if os.path.isdir(subgraph_dir):
+            for fname in os.listdir(subgraph_dir):
+                if fname.endswith("_subgraph.json"):
+                    orig = fname.replace("_subgraph.json", "")
+                    if orig == safe_name or param.file_name in orig:
+                        subgraph_path = os.path.join(subgraph_dir, fname)
+                        break
+
+    if not os.path.exists(subgraph_path):
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"文件 '{param.file_name}' 的子图谱不存在"},
+        )
+
+    try:
+        data = read_graph_file(subgraph_path)
+    except Exception as e:
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error": f"子图谱读取失败: {e}"},
+        )
+
+    nodes = [
+        {"name": n.get("id", ""), "attributes": {k: v for k, v in n.items() if k != "id"}}
+        for n in data.get("nodes", [])
+    ]
+    links = [
+        {"source": l.get("source", ""), "target": l.get("target", ""), "relation": l.get("relation", "")}
+        for l in data.get("links", [])
+    ]
+    return JSONResponse(content={
+        "nodes": nodes,
+        "links": links,
+        "meta": {
+            "file_name": param.file_name,
+            "node_count": len(nodes),
+            "edge_count": len(links),
+        },
+    })
+
+
+@app.post("/list_subgraphs")
+async def list_subgraphs(param: ListFileParam):
+    """列出知识库下所有已生成的子知识图谱。"""
+    logger.info(f"list subgraphs for knowledge: {param.knowledge_name}")
+    pipeline = get_pipeline(param.knowledge_name)
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs")
+    if not os.path.exists(subgraph_dir):
+        return JSONResponse(content={"subgraphs": []})
+
+    subgraphs = []
+    for fname in sorted(os.listdir(subgraph_dir)):
+        if not fname.endswith("_subgraph.json"):
+            continue
+        orig_name = fname.replace("_subgraph.json", "")
+        fpath = os.path.join(subgraph_dir, fname)
+        try:
+            data = read_graph_file(fpath)
+            node_count = len(data.get("nodes", []))
+            edge_count = len(data.get("links", []))
+        except Exception:
+            node_count = 0
+            edge_count = 0
+        subgraphs.append({
+            "file_name": orig_name,
+            "node_count": node_count,
+            "edge_count": edge_count,
+        })
+    logger.info(f"found {len(subgraphs)} subgraphs for {param.knowledge_name}")
+    return JSONResponse(content={"subgraphs": subgraphs})
+
+
+# ===================== 多子知识图谱合并接口（需求4） =====================
+
+class MergeSubgraphsParam(BaseModel):
+    source_knowledge_name: str
+    file_names: List[str]
+    target_knowledge_name: str
+    alignment_strategy: str = "exact"
+
+
+def _merge_nodelink_into_graph(target_graph: NetworkxGraph, subgraph_data: dict,
+                                source_file: str, strategy: str = "exact") -> int:
+    """将子图谱的 node-link JSON 数据合并到目标图谱，返回去重实体数。"""
+    dedup_count = 0
+    node_mapping = {}
+
+    # 合并节点
+    for node in subgraph_data.get("nodes", []):
+        node_name = node.get("id", "")
+        if not node_name or not str(node_name).strip():
+            continue
+        attrs = {k: v for k, v in node.items() if k != "id"}
+
+        if target_graph.has_node(node_name):
+            # 精确匹配命中：节点已存在，融合属性
+            dedup_count += 1
+            node_mapping[node_name] = node_name
+        else:
+            # 新节点：添加并设置属性
+            target_graph.add_node(node_name, **attrs)
+            node_mapping[node_name] = node_name
+
+        # 追加溯源属性（file_id + merged_from）
+        target_graph.update_node_attribute(node_name, "file_id", source_file, append=True)
+        target_graph.update_node_attribute(node_name, "merged_from", source_file, append=True)
+
+    # 合并边（关系去重）
+    for link in subgraph_data.get("links", []):
+        src = node_mapping.get(link.get("source", ""), link.get("source", ""))
+        tgt = node_mapping.get(link.get("target", ""), link.get("target", ""))
+        rel = link.get("relation", "")
+        if not src or not tgt or src == tgt:
+            continue
+
+        if not target_graph.has_edge(src, tgt):
+            target_graph.add_edge(src, tgt, relation=rel)
+
+        # 边级 file_id 溯源
+        try:
+            target_graph.update_edge_attribute(src, tgt, "file_id", source_file, append=True)
+        except Exception as e:
+            logger.debug(f"edge file_id update skipped for {src}->{tgt}: {e}")
+
+    return dedup_count
+
+
+@app.post("/merge_subgraphs")
+async def merge_subgraphs(param: MergeSubgraphsParam):
+    """合并多个子知识图谱，执行实体对齐、关系去重与融合，存入目标知识库。"""
+    logger.info(f"merge subgraphs: {param.file_names} from {param.source_knowledge_name} "
+                f"to {param.target_knowledge_name}")
+    if len(param.file_names) < 2:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error": "至少选择2个子图谱进行合并"},
+        )
+
+    source_pipeline = get_pipeline(param.source_knowledge_name)
+    subgraph_dir = os.path.join(source_pipeline.work_dir, "subgraphs")
+
+    # 1. 加载选中的子图谱
+    loaded = []
+    for fname in param.file_names:
+        safe_name = _safe_filename(fname)
+        sub_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
+        if not os.path.exists(sub_path):
+            # 回退：在目录中搜索匹配项
+            found = False
+            if os.path.isdir(subgraph_dir):
+                for sf in os.listdir(subgraph_dir):
+                    if sf.endswith("_subgraph.json"):
+                        orig = sf.replace("_subgraph.json", "")
+                        if orig == safe_name or fname in orig or safe_name in orig:
+                            sub_path = os.path.join(subgraph_dir, sf)
+                            found = True
+                            break
+            if not found:
+                return JSONResponse(
+                    status_code=HTTPStatus.NOT_FOUND,
+                    content={"error": f"子图谱不存在: {fname}"},
+                )
+        try:
+            data = read_graph_file(sub_path)
+            loaded.append((fname, data))
+        except Exception as e:
+            return JSONResponse(
+                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                content={"error": f"子图谱读取失败: {fname} - {e}"},
+            )
+
+    # 2. 执行合并：逐个子图谱合并到新的目标图
+    merged_graph = NetworkxGraph(is_digraph=True)
+    total_dedup = 0
+    for fname, graph_data in loaded:
+        dedup = _merge_nodelink_into_graph(merged_graph, graph_data, fname, param.alignment_strategy)
+        total_dedup += dedup
+        logger.info(f"merged subgraph {fname}: dedup={dedup}, "
+                    f"total nodes={merged_graph.number_of_nodes()}, "
+                    f"edges={merged_graph.number_of_edges()}")
+
+    # 3. 保存合并图谱到目标知识库
+    target_pipeline = get_pipeline(param.target_knowledge_name)
+    try:
+        merged_graph.save(target_pipeline.graph_save_path)
+        # 重新加载图谱
+        target_pipeline._setup_graph()
+        # 清理旧的 triples chunks（document_id=0 的全部记录）
+        try:
+            target_pipeline.triples_chunks_store.delete(0)
+        except Exception as e:
+            logger.debug(f"clear triples chunks store skipped: {e}")
+        # 重建向量索引
+        target_pipeline._init_vector_db(batch_size=8)
+    except Exception as e:
+        logger.error(f"save merged graph failed: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error": f"合并图谱保存失败: {e}"},
+        )
+
+    stats = {
+        "merged_node_count": merged_graph.number_of_nodes(),
+        "merged_edge_count": merged_graph.number_of_edges(),
+        "source_subgraphs": len(loaded),
+        "dedup_entities": total_dedup,
+        "source_files": param.file_names,
+        "target_knowledge_name": param.target_knowledge_name,
+    }
+    logger.info(f"merge completed: {stats}")
+    return JSONResponse(content={"message": "merge completed", "stats": stats})
+
 
 if __name__ == '__main__':
     uvicorn.run(app, host="0.0.0.0", port=8039)

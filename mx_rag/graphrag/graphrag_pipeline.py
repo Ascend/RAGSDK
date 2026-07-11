@@ -20,6 +20,8 @@ See the Mulan PSL v2 for more details.
 import copy
 import json
 import os
+import re
+from collections import defaultdict
 from typing import List, Optional, Callable
 from pathlib import Path
 
@@ -197,6 +199,12 @@ class GraphRAGPipeline:
             write_to_json(self.relations_save_path, relations, self.encrypt_fn)
             logger.info(f"Relations saved: {self.relations_save_path}")
 
+            # 构建每文件子知识图谱（失败不中断主图构建）
+            try:
+                self.build_subgraphs(relations, lang)
+            except Exception as e:
+                logger.warning(f"子图谱构建异常（不影响主图）: {e}")
+
             merger = GraphMerger(self.graph)
             merger.merge(relations, lang)
             merger.save_graph(self.graph_save_path, self.encrypt_fn)
@@ -218,6 +226,43 @@ class GraphRAGPipeline:
             raise GraphRAGError("Graph building failed due to timeout") from e
         except Exception as e:
             raise GraphRAGError("Graph building failed") from e
+
+    def build_subgraphs(self, relations: List[dict], lang: Lang = Lang.CH) -> dict:
+        """按 file_id 分组构建每文件子知识图谱并独立持久化。
+
+        每个 file_id 对应一个独立的子图谱，实现「单个文件 ↔ 一个子知识图谱」的一一映射。
+        子图谱保存到 {work_dir}/subgraphs/{safe_filename}_subgraph.json。
+        返回 {file_id: subgraph_path} 映射。
+        """
+        file_groups = defaultdict(list)
+        for rel in relations:
+            fid = str(rel.get("file_id", ""))
+            if fid:
+                file_groups[fid].append(rel)
+
+        subgraph_dir = os.path.join(self.work_dir, "subgraphs")
+        os.makedirs(subgraph_dir, exist_ok=True)
+
+        result = {}
+        for file_id, file_rels in file_groups.items():
+            sub_graph = NetworkxGraph(is_digraph=True)
+            merger = GraphMerger(sub_graph)
+            merger.merge(file_rels, lang)
+            safe_name = self._safe_filename(file_id)
+            sub_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
+            merger.save_graph(sub_path, self.encrypt_fn)
+            result[file_id] = sub_path
+            logger.info(f"子图谱构建: {file_id} -> {sub_path} "
+                        f"(nodes={sub_graph.number_of_nodes()}, edges={sub_graph.number_of_edges()})")
+        return result
+
+    @staticmethod
+    def _safe_filename(file_id: str) -> str:
+        """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。"""
+        base = os.path.basename(file_id)
+        name, ext = os.path.splitext(base)
+        safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
+        return safe
 
     def _init_vector_db(self, batch_size):
         def embed_to_vector_db(texts, vector_store_wrapper):

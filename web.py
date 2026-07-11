@@ -1,10 +1,11 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import requests
 from typing import Optional
 
 st.set_page_config(page_title="江淮 GraphRAG 知识库", page_icon="📚", layout="wide")
 
-API_BASE_DEFAULT = "http://localhost:8035"
+API_BASE_DEFAULT = "http://localhost:8039"
 UPLOAD_TIMEOUT = 3600
 QUERY_TIMEOUT = 300
 
@@ -32,67 +33,133 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     return None
 
 
-# --------------------------- 侧边栏：服务配置 ---------------------------
+def _load_knowledge_list():
+    """从后端拉取知识库列表，存入 session_state。"""
+    resp = request("POST", "/list_knowledge_bases", timeout=30)
+    if resp is None:
+        st.session_state["kb_list"] = []
+        return
+    if resp.status_code < 300:
+        try:
+            data = resp.json()
+            st.session_state["kb_list"] = data.get("knowledge_bases", [])
+        except ValueError:
+            st.session_state["kb_list"] = []
+    else:
+        st.session_state["kb_list"] = []
+
+
+def get_knowledge_name() -> str:
+    """获取当前选中的知识库名称。"""
+    return (st.session_state.get("knowledge_name") or "").strip()
+
+
+# --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
     st.title("⚙️ 服务配置")
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
     )
-    st.session_state["knowledge_name"] = st.text_input(
-        "知识库名称", value=st.session_state.get("knowledge_name", "test"), placeholder="例如：test"
-    )
+
+    st.divider()
+    st.header("📚 知识图谱数据库")
+
+    # 加载知识库列表
+    if "kb_list" not in st.session_state:
+        st.session_state["kb_list"] = []
+    if st.button("🔄 刷新知识库列表", use_container_width=True) or not st.session_state["kb_list"]:
+        _load_knowledge_list()
+
+    kb_list = st.session_state.get("kb_list", [])
+    kb_names = [kb["knowledge_name"] for kb in kb_list]
+
+    if kb_names:
+        current_idx = 0
+        current_kn = st.session_state.get("knowledge_name", "")
+        if current_kn in kb_names:
+            current_idx = kb_names.index(current_kn)
+        selected = st.selectbox("选择数据库", kb_names, index=current_idx,
+                                key="kb_selector")
+        st.session_state["knowledge_name"] = selected
+        # 显示当前知识库信息
+        for kb in kb_list:
+            if kb["knowledge_name"] == selected:
+                st.caption(f"📄 文档数: {kb.get('document_count', 0)}  |  "
+                           f"ID: {kb.get('knowledge_id', '')}")
+                break
+    else:
+        st.session_state["knowledge_name"] = st.text_input(
+            "知识库名称", value=st.session_state.get("knowledge_name", "test"),
+            placeholder="例如：test"
+        )
+        st.caption("暂无知识库，可手动输入名称或创建新库")
+
+    # 新建数据库
+    with st.expander("➕ 新建数据库"):
+        with st.form("create_kb_form"):
+            new_name = st.text_input("数据库名称（字母/数字/下划线）", "")
+            submitted = st.form_submit_button("确认创建")
+            if submitted and new_name:
+                resp = request("POST", "/create_knowledge_base",
+                               json={"knowledge_name": new_name}, timeout=30)
+                if resp is not None:
+                    if resp.status_code < 300:
+                        st.success(f"数据库 '{new_name}' 创建成功")
+                        st.session_state["kb_list"] = []
+                        st.rerun()
+                    else:
+                        try:
+                            err = resp.json().get("error", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.error(f"创建失败：{err}")
+            elif submitted and not new_name:
+                st.error("请输入数据库名称")
 
     st.divider()
     st.caption("接口说明")
     st.markdown(
         """
-        - `POST /upload_file?knowledge_name=xxx` 上传文件入库
-        - `POST /graph_query`（body 含 knowledge_name）图谱检索问答
-        - `POST /normal_query`（body 含 knowledge_name）向量+BM25 检索问答
-        - `POST /fusion_query`（body 含 knowledge_name）图谱+向量融合问答
-        - `POST /list_files`（body 含 knowledge_name）列出知识库内所有文件
-        - `POST /query_file_content`（body 含 file_name + knowledge_name）查询文件切分片段
-        - `DELETE /delete_graph?knowledge_name=xxx` 清空指定知识库
+        - `POST /upload_file` 上传文件/压缩包入库
+        - `POST /graph_query` 图谱检索问答
+        - `POST /normal_query` 向量+BM25 检索问答
+        - `POST /fusion_query` 图谱+向量融合问答
+        - `POST /list_files` 列出知识库文件
+        - `POST /query_file_content` 查询文件切分片段
+        - `POST /get_file_subgraph` 查看文件子图谱
+        - `POST /list_subgraphs` 列出所有子图谱
+        - `POST /merge_subgraphs` 合并子图谱
+        - `POST /create_knowledge_base` 创建知识库
+        - `POST /list_knowledge_bases` 列出知识库
+        - `DELETE /delete_graph` 清空知识库
         """
     )
-
-    st.divider()
-    st.caption("运行命令")
-    st.code("streamlit run streamlit_app.py", language="bash")
-
-
-def get_knowledge_name() -> str:
-    """获取侧边栏配置的知识库名称，为空时给出提示。"""
-    return (st.session_state.get("knowledge_name") or "").strip()
 
 
 # --------------------------- 主区域 ---------------------------
 st.title("📚 江淮 GraphRAG 知识库前端")
-st.caption("基于 dify_graph_jianghuai.py FastAPI 接口构建")
+st.caption("基于 dify_graph_jianghuai.py FastAPI 接口构建 · 支持多模态解析、子图谱可视化与图谱合并")
 
 tab_upload, tab_query, tab_files, tab_manage = st.tabs(
-    ["📤 文件上传", "💬 知识问答", "📂 文件浏览", "🗑️ 知识库管理"]
+    ["📤 文件上传", "💬 知识问答", "📂 文件浏览与子图谱", "🔗 图谱合并与管理"]
 )
 
 
-# 支持的文件扩展名
+# 支持的文件扩展名（含压缩包）
 SUPPORTED_EXTS = {
     "txt", "md", "docx", "pdf", "pptx", "xlsx",
     "jpg", "jpeg", "png",
     "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm",
+    "zip", "tar", "gz", "tgz",
 }
 
 
 def _filter_supported_files(files):
-    """过滤出受支持的文件，跳过隐藏文件和无扩展名文件。
-
-    浏览器拖拽文件夹时可能包含 .DS_Store 等系统文件，需过滤。
-    """
+    """过滤出受支持的文件，跳过隐藏文件和无扩展名文件。"""
     supported = []
     skipped = []
     for f in files:
         name = f.name
-        # 跳过隐藏文件（.DS_Store、.gitkeep 等）
         base = name.rsplit("/", 1)[-1]
         if base.startswith("."):
             skipped.append(name)
@@ -105,16 +172,56 @@ def _filter_supported_files(files):
     return supported, skipped
 
 
+def _render_graph(nodes: list, links: list, key_suffix: str = ""):
+    """使用 pyvis 渲染交互式知识图谱。"""
+    try:
+        from pyvis.network import Network as PyvisNetwork
+    except ImportError:
+        st.error("缺少 pyvis 依赖，请运行：pip install pyvis")
+        return
+
+    net = PyvisNetwork(height="500px", width="100%", directed=True,
+                       bgcolor="#1a1a2e", font_color="white")
+
+    # 按来源文件着色
+    file_colors = {}
+    color_palette = ["#4fc3f7", "#81c784", "#ffb74d", "#e57373",
+                     "#ba68c8", "#4db6ac", "#fff176", "#90a4ae"]
+
+    for node in nodes:
+        attrs = node.get("attributes", {})
+        file_id = attrs.get("file_id", "")
+        # 取第一个 file_id 作为着色依据
+        first_file = file_id.split(",")[0] if file_id else "default"
+        if first_file not in file_colors:
+            file_colors[first_file] = color_palette[len(file_colors) % len(color_palette)]
+        title_text = "<br>".join(f"{k}: {v}" for k, v in attrs.items())
+        net.add_node(node["name"], label=node["name"],
+                     color=file_colors[first_file], title=title_text)
+
+    for link in links:
+        net.add_edge(link["source"], link["target"],
+                     label=link.get("relation", ""),
+                     title=link.get("relation", ""))
+
+    try:
+        html = net.generate_html(notebook=False)
+        components.html(html, height=550, key=f"graph_viz_{key_suffix}")
+    except Exception as e:
+        st.error(f"图谱渲染失败：{e}")
+
+
 # ===================== Tab 1: 文件上传 =====================
 with tab_upload:
     st.subheader("上传文件到知识库")
     st.caption(
         "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
-        "mp4 / avi / mov / mkv / flv / wmv / webm；非视频 ≤50MB，视频 ≤2GB。"
+        "mp4 / avi / mov / mkv / flv / wmv / webm / **zip / tar / gz / tgz**；"
+        "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
     )
     st.info(
-        "💡 **多文件上传**：点击下方区域选择多个文件；"
-        "**文件夹上传**：将整个文件夹拖拽到下方区域（浏览器会将目录内文件递归上传，保留相对路径）。"
+        "💡 **多文件上传**：可混合上传不同类型文件；"
+        "**压缩包上传**：上传 zip/tar/gz，自动解压并对包内合规文件执行解析。"
     )
 
     col_u1, col_u2 = st.columns([3, 1])
@@ -128,11 +235,11 @@ with tab_upload:
 
     with col_u1:
         if uploaded_files:
-            # 过滤出受支持的文件
             supported_files, skipped_files = _filter_supported_files(uploaded_files)
 
             if skipped_files:
-                st.warning(f"已跳过 {len(skipped_files)} 个不支持的文件：{', '.join(skipped_files[:5])}{'...' if len(skipped_files) > 5 else ''}")
+                st.warning(f"已跳过 {len(skipped_files)} 个不支持的文件："
+                          f"{', '.join(skipped_files[:5])}{'...' if len(skipped_files) > 5 else ''}")
 
             if not supported_files:
                 st.warning("没有可上传的受支持文件，请重新选择。")
@@ -141,17 +248,17 @@ with tab_upload:
                 st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
                 with st.expander("文件清单", expanded=False):
                     for f in supported_files:
-                        # 文件夹上传时 f.name 可能含路径（如 subdir/file.txt），原样展示以体现目录结构
                         size_mb = f.size / 1024 / 1024
                         st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
 
                 if st.button("🚀 开始上传并构建图谱", type="primary", use_container_width=True):
                     kn = get_knowledge_name()
                     if not kn:
-                        st.error("请先在左侧边栏填写知识库名称。")
+                        st.error("请先在左侧边栏选择或创建知识库。")
                     else:
                         files = [("files", (f.name, f.getvalue())) for f in supported_files]
-                        with st.spinner(f"正在批量上传 {len(supported_files)} 个文件与构建图谱，可能需要较长时间，请耐心等待..."):
+                        with st.spinner(f"正在批量上传 {len(supported_files)} 个文件与构建图谱，"
+                                       f"可能需要较长时间，请耐心等待..."):
                             resp = request(
                                 "POST", "/upload_file", files=files,
                                 params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
@@ -171,10 +278,14 @@ with tab_upload:
                                         fname = item.get("file", "")
                                         info = item.get("info")
                                         err = item.get("error_info")
+                                        has_archive = item.get("archive_details", False)
                                         if err is None:
                                             st.success(f"✅ `{fname}`：{info}")
                                         else:
                                             st.error(f"❌ `{fname}`：{err}")
+                                        # 压缩包内文件状态在后续条目中展示
+                                        if has_archive:
+                                            st.caption(f"📦 压缩包 `{fname}` 的解压结果见下方")
                                 elif not summary:
                                     st.success(f"上传成功：{data}")
                             except ValueError:
@@ -224,7 +335,7 @@ with tab_query:
     if st.button("🔍 提问", type="primary", disabled=not query.strip()):
         kn = get_knowledge_name()
         if not kn:
-            st.error("请先在左侧边栏填写知识库名称。")
+            st.error("请先在左侧边栏选择知识库。")
         else:
             payload = {
                 "query": query.strip(),
@@ -278,21 +389,20 @@ with tab_query:
                 st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
 
 
-# ===================== Tab 3: 文件浏览 =====================
+# ===================== Tab 3: 文件浏览与子图谱 =====================
 with tab_files:
-    st.subheader("浏览知识库文件与切分片段")
+    st.subheader("浏览知识库文件、切分片段与子知识图谱")
 
     col_f1, col_f2 = st.columns([1, 1])
     with col_f1:
         if st.button("🔄 刷新文件列表", use_container_width=True):
             st.session_state.pop("_files_cache", None)
-
     with col_f2:
         st.caption("点击按钮从后端拉取当前知识库的文件清单")
 
     kn = get_knowledge_name()
     if not kn:
-        st.warning("请先在左侧边栏填写知识库名称。")
+        st.warning("请先在左侧边栏选择知识库。")
     else:
         if "_files_cache" not in st.session_state:
             with st.spinner("正在获取文件列表..."):
@@ -323,8 +433,15 @@ with tab_files:
             st.info("当前知识库暂无文件，或尚未拉取列表。")
         else:
             st.caption(f"共 {len(files)} 个文件")
-            selected_file = st.selectbox("选择文件查看切分片段", options=files)
-            if st.button("📄 查看文件内容", type="primary"):
+            selected_file = st.selectbox("选择文件查看切分片段或子图谱", options=files)
+
+            col_v1, col_v2 = st.columns([1, 1])
+            with col_v1:
+                btn_view_content = st.button("📄 查看文件内容", type="primary", use_container_width=True)
+            with col_v2:
+                btn_view_subgraph = st.button("🔗 查看子图谱", type="secondary", use_container_width=True)
+
+            if btn_view_content:
                 if not selected_file:
                     st.warning("请选择一个文件。")
                 else:
@@ -368,10 +485,185 @@ with tab_files:
                             err = resp.text
                         st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
 
+            if btn_view_subgraph:
+                if not selected_file:
+                    st.warning("请选择一个文件。")
+                else:
+                    with st.spinner("正在获取子知识图谱..."):
+                        resp = request(
+                            "POST", "/get_file_subgraph",
+                            json={"file_name": selected_file, "knowledge_name": kn},
+                            timeout=QUERY_TIMEOUT,
+                        )
+                    if resp is None:
+                        pass
+                    elif resp.status_code < 300:
+                        try:
+                            data = resp.json()
+                        except ValueError:
+                            data = {}
+                            st.error(f"响应解析失败：{resp.text}")
 
-# ===================== Tab 4: 知识库管理 =====================
+                        nodes = data.get("nodes", [])
+                        links = data.get("links", [])
+                        meta = data.get("meta", {})
+
+                        if nodes:
+                            st.markdown(f"#### 🔗 子知识图谱：{meta.get('file_name', selected_file)}")
+                            st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
+                                      f"边数: {meta.get('edge_count', len(links))}")
+                            _render_graph(nodes, links, key_suffix=selected_file)
+                        else:
+                            st.info("该文件暂无子图谱数据。")
+                    else:
+                        try:
+                            err = resp.json().get("error", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+
+
+# ===================== Tab 4: 图谱合并与管理 =====================
 with tab_manage:
-    st.subheader("清空知识库与图谱")
+    st.subheader("子图谱合并与知识库管理")
+
+    # ── 子图谱合并面板 ──
+    st.markdown("### 🔗 子图谱合并")
+    st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
+
+    kb_list = st.session_state.get("kb_list", [])
+    kb_names = [kb["knowledge_name"] for kb in kb_list]
+
+    col_m1, col_m2 = st.columns(2)
+    with col_m1:
+        if kb_names:
+            source_kb = st.selectbox("源知识库（子图谱来源）", kb_names, key="merge_source_kb")
+        else:
+            source_kb = st.text_input("源知识库名称", value=get_knowledge_name(), key="merge_source_kb")
+    with col_m2:
+        target_options = kb_names + ["（新建）"] if kb_names else ["（新建）"]
+        target_kb_display = st.selectbox("目标知识库（合并结果存入）", target_options, key="merge_target_kb")
+        if target_kb_display == "（新建）":
+            target_kb = st.text_input("新知识库名称", key="new_merge_kb")
+        else:
+            target_kb = target_kb_display
+
+    # 加载子图谱列表
+    if st.button("📋 加载子图谱列表", key="load_subgraphs"):
+        resp = request("POST", "/list_subgraphs",
+                       json={"knowledge_name": source_kb}, timeout=60)
+        if resp is not None and resp.status_code < 300:
+            try:
+                st.session_state["subgraph_list"] = resp.json().get("subgraphs", [])
+            except ValueError:
+                st.session_state["subgraph_list"] = []
+        else:
+            st.session_state["subgraph_list"] = []
+
+    sg_list = st.session_state.get("subgraph_list", [])
+    if sg_list:
+        st.caption(f"共 {len(sg_list)} 个子图谱")
+        selected_sgs = []
+        for sg in sg_list:
+            col_s1, col_s2 = st.columns([3, 1])
+            with col_s1:
+                checked = st.checkbox(
+                    f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
+                    key=f"sg_{sg['file_name']}"
+                )
+            with col_s2:
+                if st.button("👁️ 查看", key=f"view_{sg['file_name']}"):
+                    with st.spinner("正在获取子图谱..."):
+                        resp = request(
+                            "POST", "/get_file_subgraph",
+                            json={"file_name": sg["file_name"], "knowledge_name": source_kb},
+                            timeout=QUERY_TIMEOUT,
+                        )
+                    if resp is not None and resp.status_code < 300:
+                        try:
+                            data = resp.json()
+                            nodes = data.get("nodes", [])
+                            links = data.get("links", [])
+                            if nodes:
+                                st.markdown(f"#### 🔗 {sg['file_name']}")
+                                _render_graph(nodes, links, key_suffix=f"view_{sg['file_name']}")
+                            else:
+                                st.info("该文件暂无子图谱数据。")
+                        except ValueError:
+                            st.error("响应解析失败")
+            if checked:
+                selected_sgs.append(sg["file_name"])
+
+        # 对齐策略
+        strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
+        strategy_val = "exact" if strategy == "精确匹配" else "semantic"
+
+        st.caption(f"已选 {len(selected_sgs)} 个子图谱" +
+                   ("（需至少选择 2 个）" if len(selected_sgs) < 2 else ""))
+
+        if st.button("🔗 合并选中子图谱", type="primary", disabled=len(selected_sgs) < 2):
+            if not target_kb or target_kb == "（新建）":
+                st.error("请指定目标知识库名称或选择已有库")
+            else:
+                # 如果目标库不存在，先创建
+                if kb_names and target_kb not in kb_names:
+                    create_resp = request("POST", "/create_knowledge_base",
+                                           json={"knowledge_name": target_kb}, timeout=30)
+                    if create_resp is not None and create_resp.status_code >= 300:
+                        try:
+                            err = create_resp.json().get("error", create_resp.text)
+                        except ValueError:
+                            err = create_resp.text
+                        st.error(f"目标知识库创建失败：{err}")
+                        st.stop()
+
+                with st.spinner("正在合并子图谱并构建向量索引..."):
+                    resp = request("POST", "/merge_subgraphs", json={
+                        "source_knowledge_name": source_kb,
+                        "file_names": selected_sgs,
+                        "target_knowledge_name": target_kb,
+                        "alignment_strategy": strategy_val,
+                    }, timeout=UPLOAD_TIMEOUT)
+
+                if resp is None:
+                    pass
+                elif resp.status_code < 300:
+                    try:
+                        data = resp.json()
+                        stats = data.get("stats", {})
+                        st.success(
+                            f"✅ 合并完成！"
+                            f"节点数: {stats.get('merged_node_count', 0)}  |  "
+                            f"边数: {stats.get('merged_edge_count', 0)}  |  "
+                            f"去重实体: {stats.get('dedup_entities', 0)}  |  "
+                            f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+                        )
+                        st.caption(f"合并结果已存入知识库：{target_kb}")
+
+                        # 查看合并后图谱
+                        if st.button("📊 查看合并后图谱"):
+                            with st.spinner("正在获取合并图谱..."):
+                                resp2 = request("POST", "/list_subgraphs",
+                                                json={"knowledge_name": target_kb}, timeout=60)
+                            # 合并图谱是主图，不在 subgraphs 目录中
+                            # 可通过文件浏览 Tab 的子图谱查看入口访问
+                            st.info("合并图谱已存入目标知识库主图，"
+                                   "可在「文件浏览与子图谱」Tab 中选择目标知识库查看。")
+                    except ValueError:
+                        st.success(f"合并完成：{resp.text}")
+                else:
+                    try:
+                        err = resp.json().get("error", resp.text)
+                    except ValueError:
+                        err = resp.text
+                    st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
+    else:
+        st.info("请先点击「加载子图谱列表」获取可用子图谱。")
+
+    st.divider()
+
+    # ── 知识库管理面板 ──
+    st.markdown("### 🗑️ 知识库管理")
     st.warning(
         "此操作将删除：图谱、所有向量库集合、文档片段库，以及已上传的文件目录。"
         "操作不可恢复，请谨慎执行！"
@@ -381,7 +673,7 @@ with tab_manage:
     if st.button("🗑️ 删除图谱并清空知识库", type="primary", disabled=not confirm):
         kn = get_knowledge_name()
         if not kn:
-            st.error("请先在左侧边栏填写知识库名称。")
+            st.error("请先在左侧边栏选择知识库。")
         else:
             with st.spinner("正在删除图谱与知识库..."):
                 resp = request(
@@ -395,6 +687,9 @@ with tab_manage:
                     data = resp.json()
                     if data.get("message") == "ok":
                         st.success("知识库已成功清空。")
+                        st.session_state["kb_list"] = []
+                        st.session_state.pop("_files_cache", None)
+                        st.session_state.pop("subgraph_list", None)
                     else:
                         st.success(f"操作完成：{data}")
                 except ValueError:
