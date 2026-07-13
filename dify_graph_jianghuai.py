@@ -47,7 +47,9 @@ from mx_rag.storage.vectorstore import MilvusDB
 import sys
 
 sys.tracebacklimit = 1000
-upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", os.path.join(".", "data", "files"))
+# 上传文件存储目录：默认 /home/data/files（与 video.path_mapping.local_prefix 对齐）
+# 可通过环境变量 UPLOAD_FILE_DIR 覆盖
+upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", "/home/data/files")
 
 logger.remove(0)
 
@@ -1063,8 +1065,10 @@ async def _upload_file_from_path(src_path: str, knowledge_name: str, original_na
         file_ext = _validate_upload_extension(filename)
 
         # 2. 拷贝到上传目录
-        dest_path = os.path.normpath(os.path.join(upload_file_dir, filename))
-        if not dest_path.startswith(os.path.abspath(upload_file_dir)):
+        dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+        upload_dir_abs = os.path.abspath(upload_file_dir)
+        # 防路径穿越：dest_path 必须在 upload_file_dir 之下
+        if not dest_path.startswith(upload_dir_abs):
             raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
         dest_dir = os.path.dirname(dest_path)
         if dest_dir and not os.path.exists(dest_dir):
@@ -1120,8 +1124,9 @@ async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
     支持文件夹上传：file.filename 可能含相对路径（如 subdir/file.txt），自动创建子目录。
     """
     # 规范化路径，防止路径穿越（.. 逃逸 upload_file_dir）
-    file_path = os.path.normpath(os.path.join(upload_file_dir, file.filename))
-    if not file_path.startswith(os.path.abspath(upload_file_dir)):
+    file_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, file.filename)))
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    if not file_path.startswith(upload_dir_abs):
         raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
     file_dir = os.path.dirname(file_path)
     if file_dir and not os.path.exists(file_dir):
