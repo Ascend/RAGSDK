@@ -231,7 +231,12 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
 
     try:
         html = net.generate_html(notebook=False)
-        components.html(html, height=550, key=f"graph_viz_{key_suffix}")
+        # 不使用 key 参数（部分 Streamlit 版本不支持 components.html(key=...)）
+        # 通过在 HTML 中注入唯一注释确保不同图谱内容不同，触发 iframe 刷新
+        import uuid
+        unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
+        html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
+        components.html(html, height=550)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
