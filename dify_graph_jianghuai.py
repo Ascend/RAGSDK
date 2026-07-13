@@ -870,14 +870,25 @@ ARCHIVE_EXTENSIONS = {".zip", ".tar", ".gz", ".tgz"}
 MAX_ARCHIVE_FILE_COUNT = 500
 MAX_ARCHIVE_TOTAL_SIZE = 2 * 1024 * 1024 * 1024  # 2GB
 
+# 诊断日志：启动时打印上传白名单，确认新代码已加载（用于排查 zip 被拒问题）
+logger.info(f"[DIAG] _UPLOAD_ALLOWED_EXTENSIONS loaded {len(_UPLOAD_ALLOWED_EXTENSIONS)} extensions: "
+            f"{sorted(_UPLOAD_ALLOWED_EXTENSIONS)}")
+logger.info(f"[DIAG] ARCHIVE_EXTENSIONS = {sorted(ARCHIVE_EXTENSIONS)}")
+logger.info(f"[DIAG] .zip in whitelist? {'.zip' in _UPLOAD_ALLOWED_EXTENSIONS}")
+
 
 def _validate_upload_extension(filename: str) -> str:
     """校验文件扩展名，返回小写扩展名。"""
     file_ext = Path(filename).suffix.lower()
+    # 诊断日志：打印文件名、解析出的扩展名、是否在白名单中
+    logger.info(f"[DIAG] _validate_upload_extension: filename='{filename}', "
+                f"file_ext='{file_ext}', in_whitelist={file_ext in _UPLOAD_ALLOWED_EXTENSIONS}, "
+                f"whitelist_size={len(_UPLOAD_ALLOWED_EXTENSIONS)}, "
+                f"whitelist_has_zip={'.zip' in _UPLOAD_ALLOWED_EXTENSIONS}")
     if file_ext not in _UPLOAD_ALLOWED_EXTENSIONS:
         raise UploadError(
             HTTPStatus.BAD_REQUEST,
-            f"File type not allowed. Allowed types: {', '.join(_UPLOAD_ALLOWED_EXTENSIONS)}",
+            f"File type not allowed (ext='{file_ext}'). Allowed types: {', '.join(sorted(_UPLOAD_ALLOWED_EXTENSIONS))}",
         )
     return file_ext
 
@@ -889,7 +900,10 @@ def _is_archive_file(filename: str) -> bool:
     统一视为压缩包，由 _extract_archive 内部判断解压方式。
     """
     file_ext = Path(filename).suffix.lower()
-    return file_ext in ARCHIVE_EXTENSIONS
+    result = file_ext in ARCHIVE_EXTENSIONS
+    logger.info(f"[DIAG] _is_archive_file: filename='{filename}', file_ext='{file_ext}', "
+                f"is_archive={result}, ARCHIVE_EXTENSIONS={sorted(ARCHIVE_EXTENSIONS)}")
+    return result
 
 
 def _safe_extract_zip(archive_path: str, dest_dir: str):
@@ -1303,6 +1317,9 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
     total = len(files)
     for idx, file in enumerate(files):
         progress = f"[{idx + 1}/{total}]"
+        # 诊断日志：打印每个文件的原始文件名和内容类型
+        logger.info(f"[DIAG] {progress} processing file: filename='{file.filename}', "
+                    f"content_type='{file.content_type}'")
         try:
             # 压缩包分支：解压后递归解析
             if _is_archive_file(file.filename):
