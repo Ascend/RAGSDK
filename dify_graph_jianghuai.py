@@ -1650,14 +1650,17 @@ class FileSubgraphParam(BaseModel):
 
 @app.post("/get_file_subgraph")
 async def get_file_subgraph(param: FileSubgraphParam):
-    """获取指定文件的子知识图谱可视化数据（nodes/links）。"""
+    """获取指定文件的子知识图谱可视化数据（nodes/links）。
+
+    优先从子图谱文件加载；若文件不存在，回退到主图中按 file_id 属性过滤提取子图。
+    """
     logger.info(f"get subgraph for file: {param.file_name}, knowledge: {param.knowledge_name}")
     pipeline = get_pipeline(param.knowledge_name)
     safe_name = _safe_filename(param.file_name)
     subgraph_path = os.path.join(pipeline.work_dir, "subgraphs", f"{safe_name}_subgraph.json")
 
+    # 回退1：尝试用原始文件名在 subgraphs 目录中匹配
     if not os.path.exists(subgraph_path):
-        # 回退：尝试用原始文件名匹配
         subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs")
         if os.path.isdir(subgraph_dir):
             for fname in os.listdir(subgraph_dir):
@@ -1667,66 +1670,159 @@ async def get_file_subgraph(param: FileSubgraphParam):
                         subgraph_path = os.path.join(subgraph_dir, fname)
                         break
 
-    if not os.path.exists(subgraph_path):
-        return JSONResponse(
-            status_code=HTTPStatus.NOT_FOUND,
-            content={"error": f"文件 '{param.file_name}' 的子图谱不存在"},
-        )
+    # 方案A：从子图谱文件加载
+    if os.path.exists(subgraph_path):
+        try:
+            data = read_graph_file(subgraph_path)
+            nodes = [
+                {"name": n.get("id", ""), "attributes": {k: v for k, v in n.items() if k != "id"}}
+                for n in data.get("nodes", [])
+            ]
+            links = [
+                {"source": l.get("source", ""), "target": l.get("target", ""), "relation": l.get("relation", "")}
+                for l in data.get("links", [])
+            ]
+            logger.info(f"subgraph loaded from file: {subgraph_path}, nodes={len(nodes)}, links={len(links)}")
+            return JSONResponse(content={
+                "nodes": nodes,
+                "links": links,
+                "meta": {"file_name": param.file_name, "node_count": len(nodes), "edge_count": len(links)},
+            })
+        except Exception as e:
+            logger.warning(f"子图谱文件读取失败，尝试从主图提取: {e}")
 
+    # 方案B（回退）：从主图中按 file_id 属性过滤提取子图
+    logger.info(f"subgraph file not found, extracting from main graph by file_id: {param.file_name}")
     try:
-        data = read_graph_file(subgraph_path)
+        # 重新加载主图以确保数据最新
+        try:
+            pipeline._setup_graph()
+        except Exception:
+            pass
+
+        all_nodes = pipeline.graph.get_nodes()
+        all_edges = pipeline.graph.get_edges()
+
+        # 按节点的 file_id 属性过滤（file_id 可能是逗号拼接的多个来源）
+        sub_node_names = set()
+        sub_nodes = []
+        for node_name, node_data in all_nodes:
+            if not str(node_name).strip():
+                continue
+            file_id_val = str(node_data.get("file_id", ""))
+            if param.file_name in file_id_val:
+                sub_node_names.add(str(node_name))
+                sub_nodes.append({"name": str(node_name), "attributes": dict(node_data)})
+
+        # 过滤边：两端节点都在子图中的边
+        sub_links = []
+        for u, v, edge_data in all_edges:
+            if str(u) in sub_node_names and str(v) in sub_node_names:
+                sub_links.append({
+                    "source": str(u), "target": str(v),
+                    "relation": edge_data.get("relation", ""),
+                })
+
+        if sub_nodes:
+            logger.info(f"subgraph extracted from main graph: nodes={len(sub_nodes)}, links={len(sub_links)}")
+            return JSONResponse(content={
+                "nodes": sub_nodes,
+                "links": sub_links,
+                "meta": {"file_name": param.file_name, "node_count": len(sub_nodes), "edge_count": len(sub_links)},
+            })
+        else:
+            return JSONResponse(
+                status_code=HTTPStatus.NOT_FOUND,
+                content={"error": f"文件 '{param.file_name}' 的子图谱不存在（子图谱文件缺失且主图中未找到对应节点）"},
+            )
     except Exception as e:
+        logger.error(f"从主图提取子图失败: {e}")
         return JSONResponse(
             status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content={"error": f"子图谱读取失败: {e}"},
+            content={"error": f"子图谱提取失败: {e}"},
         )
-
-    nodes = [
-        {"name": n.get("id", ""), "attributes": {k: v for k, v in n.items() if k != "id"}}
-        for n in data.get("nodes", [])
-    ]
-    links = [
-        {"source": l.get("source", ""), "target": l.get("target", ""), "relation": l.get("relation", "")}
-        for l in data.get("links", [])
-    ]
-    return JSONResponse(content={
-        "nodes": nodes,
-        "links": links,
-        "meta": {
-            "file_name": param.file_name,
-            "node_count": len(nodes),
-            "edge_count": len(links),
-        },
-    })
 
 
 @app.post("/list_subgraphs")
 async def list_subgraphs(param: ListFileParam):
-    """列出知识库下所有已生成的子知识图谱。"""
+    """列出知识库下所有已生成的子知识图谱。
+
+    优先从 subgraphs 目录读取；若目录不存在或为空，回退到主图中按 file_id 统计。
+    """
     logger.info(f"list subgraphs for knowledge: {param.knowledge_name}")
     pipeline = get_pipeline(param.knowledge_name)
     subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs")
-    if not os.path.exists(subgraph_dir):
-        return JSONResponse(content={"subgraphs": []})
 
     subgraphs = []
-    for fname in sorted(os.listdir(subgraph_dir)):
-        if not fname.endswith("_subgraph.json"):
-            continue
-        orig_name = fname.replace("_subgraph.json", "")
-        fpath = os.path.join(subgraph_dir, fname)
+    # 方案A：从子图谱目录读取
+    if os.path.isdir(subgraph_dir):
+        for fname in sorted(os.listdir(subgraph_dir)):
+            if not fname.endswith("_subgraph.json"):
+                continue
+            orig_name = fname.replace("_subgraph.json", "")
+            fpath = os.path.join(subgraph_dir, fname)
+            try:
+                data = read_graph_file(fpath)
+                node_count = len(data.get("nodes", []))
+                edge_count = len(data.get("links", []))
+            except Exception:
+                node_count = 0
+                edge_count = 0
+            subgraphs.append({
+                "file_name": orig_name,
+                "node_count": node_count,
+                "edge_count": edge_count,
+            })
+
+    # 方案B（回退）：从主图中按 file_id 属性统计各文件的节点/边数
+    if not subgraphs:
+        logger.info("subgraph dir empty, extracting file list from main graph")
         try:
-            data = read_graph_file(fpath)
-            node_count = len(data.get("nodes", []))
-            edge_count = len(data.get("links", []))
-        except Exception:
-            node_count = 0
-            edge_count = 0
-        subgraphs.append({
-            "file_name": orig_name,
-            "node_count": node_count,
-            "edge_count": edge_count,
-        })
+            try:
+                pipeline._setup_graph()
+            except Exception:
+                pass
+
+            all_nodes = pipeline.graph.get_nodes()
+            all_edges = pipeline.graph.get_edges()
+
+            # 按文件名分组统计节点
+            file_node_count = defaultdict(int)
+            file_edge_count = defaultdict(int)
+            file_to_nodes = defaultdict(set)
+
+            for node_name, node_data in all_nodes:
+                file_id_val = str(node_data.get("file_id", ""))
+                if not file_id_val:
+                    continue
+                # file_id 可能是逗号拼接的多个来源
+                for fid in file_id_val.split(","):
+                    fid = fid.strip()
+                    if fid:
+                        basename = os.path.basename(fid)
+                        file_node_count[basename] += 1
+                        file_to_nodes[basename].add(str(node_name))
+
+            # 统计各文件的边数（两端节点 file_id 包含该文件的边）
+            for u, v, edge_data in all_edges:
+                u_data = pipeline.graph.get_node_attributes(str(u))
+                v_data = pipeline.graph.get_node_attributes(str(v))
+                u_files = str(u_data.get("file_id", "")).split(",")
+                v_files = str(v_data.get("file_id", "")).split(",")
+                all_files = set(f.strip() for f in u_files + v_files if f.strip())
+                for fid in all_files:
+                    basename = os.path.basename(fid)
+                    file_edge_count[basename] += 1
+
+            for fname in sorted(file_node_count.keys()):
+                subgraphs.append({
+                    "file_name": fname,
+                    "node_count": file_node_count[fname],
+                    "edge_count": file_edge_count.get(fname, 0),
+                })
+        except Exception as e:
+            logger.error(f"从主图提取子图谱列表失败: {e}")
+
     logger.info(f"found {len(subgraphs)} subgraphs for {param.knowledge_name}")
     return JSONResponse(content={"subgraphs": subgraphs})
 

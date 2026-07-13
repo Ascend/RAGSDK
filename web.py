@@ -256,46 +256,71 @@ with tab_upload:
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
-                        files = [("files", (f.name, f.getvalue())) for f in supported_files]
-                        with st.spinner(f"正在批量上传 {len(supported_files)} 个文件与构建图谱，"
-                                       f"可能需要较长时间，请耐心等待..."):
+                        total = len(supported_files)
+                        progress_bar = st.progress(0, text=f"准备上传 {total} 个文件...")
+                        all_details = []
+                        success_count = 0
+
+                        for idx, f in enumerate(supported_files):
+                            pct = idx / total
+                            progress_bar.progress(
+                                pct,
+                                text=f"正在上传 [{idx + 1}/{total}]: {f.name} "
+                                     f"({f.size / 1024 / 1024:.2f} MB)"
+                            )
+                            # 逐文件上传，支持实时进度反馈
+                            files = [("files", (f.name, f.getvalue()))]
                             resp = request(
                                 "POST", "/upload_file", files=files,
                                 params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
                             )
-                        if resp is None:
-                            pass
-                        elif resp.status_code < 300:
-                            try:
-                                data = resp.json()
-                                summary = data.get("info", "")
-                                details = data.get("details", [])
-                                if summary:
-                                    st.success(summary)
-                                if details:
-                                    st.markdown("#### 📋 各文件结果")
-                                    for item in details:
-                                        fname = item.get("file", "")
-                                        info = item.get("info")
-                                        err = item.get("error_info")
-                                        has_archive = item.get("archive_details", False)
-                                        if err is None:
-                                            st.success(f"✅ `{fname}`：{info}")
-                                        else:
-                                            st.error(f"❌ `{fname}`：{err}")
-                                        # 压缩包内文件状态在后续条目中展示
-                                        if has_archive:
-                                            st.caption(f"📦 压缩包 `{fname}` 的解压结果见下方")
-                                elif not summary:
-                                    st.success(f"上传成功：{data}")
-                            except ValueError:
-                                st.success(f"上传成功：{resp.text}")
-                        else:
-                            try:
-                                err = resp.json().get("error_info", resp.text)
-                            except ValueError:
-                                err = resp.text
-                            st.error(f"上传失败 (HTTP {resp.status_code})：{err}")
+                            if resp is not None and resp.status_code < 300:
+                                try:
+                                    data = resp.json()
+                                    details = data.get("details", [])
+                                    all_details.extend(details)
+                                    file_ok = sum(
+                                        1 for d in details if d.get("error_info") is None
+                                    )
+                                    success_count += file_ok
+                                except ValueError:
+                                    all_details.append({
+                                        "file": f.name, "info": resp.text, "error_info": None
+                                    })
+                                    success_count += 1
+                            else:
+                                err_msg = "连接失败"
+                                if resp is not None:
+                                    try:
+                                        err_msg = resp.json().get("error_info", resp.text)
+                                    except (ValueError, AttributeError):
+                                        err_msg = resp.text
+                                all_details.append({
+                                    "file": f.name, "info": None,
+                                    "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
+                                })
+
+                            progress_bar.progress(
+                                (idx + 1) / total,
+                                text=f"已完成 [{idx + 1}/{total}]: {f.name}"
+                            )
+
+                        progress_bar.empty()
+                        st.success(f"批量上传完成：{success_count}/{total} 成功")
+
+                        # 展示各文件结果
+                        st.markdown("#### 📋 各文件结果")
+                        for item in all_details:
+                            fname = item.get("file", "")
+                            info = item.get("info")
+                            err = item.get("error_info")
+                            has_archive = item.get("archive_details", False)
+                            if err is None:
+                                st.success(f"✅ `{fname}`：{info}")
+                            else:
+                                st.error(f"❌ `{fname}`：{err}")
+                            if has_archive:
+                                st.caption(f"📦 压缩包 `{fname}` 的解压结果见下方条目")
         else:
             st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
 
@@ -517,8 +542,9 @@ with tab_files:
                             st.info("该文件暂无子图谱数据。")
                     else:
                         try:
-                            err = resp.json().get("error", resp.text)
-                        except ValueError:
+                            err_json = resp.json()
+                            err = err_json.get("error") or err_json.get("detail") or err_json.get("error_info") or resp.text
+                        except (ValueError, AttributeError):
                             err = resp.text
                         st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
 
@@ -548,22 +574,43 @@ with tab_manage:
         else:
             target_kb = target_kb_display
 
-    # 加载子图谱列表
-    if st.button("📋 加载子图谱列表", key="load_subgraphs"):
-        resp = request("POST", "/list_subgraphs",
-                       json={"knowledge_name": source_kb}, timeout=60)
-        if resp is not None and resp.status_code < 300:
-            try:
-                st.session_state["subgraph_list"] = resp.json().get("subgraphs", [])
-            except ValueError:
+    # 加载子图谱列表（带错误反馈）
+    col_load1, col_load2 = st.columns([1, 3])
+    with col_load1:
+        if st.button("📋 加载子图谱列表", key="load_subgraphs", type="secondary"):
+            with st.spinner("正在获取子图谱列表..."):
+                resp = request("POST", "/list_subgraphs",
+                               json={"knowledge_name": source_kb}, timeout=60)
+            if resp is None:
                 st.session_state["subgraph_list"] = []
-        else:
-            st.session_state["subgraph_list"] = []
+            elif resp.status_code < 300:
+                try:
+                    st.session_state["subgraph_list"] = resp.json().get("subgraphs", [])
+                    loaded = st.session_state["subgraph_list"]
+                    if loaded:
+                        st.success(f"✅ 加载成功，共 {len(loaded)} 个子图谱")
+                    else:
+                        st.warning("知识库中暂无子图谱。请先上传文件并构建图谱。")
+                except ValueError:
+                    st.session_state["subgraph_list"] = []
+                    st.error(f"响应解析失败：{resp.text}")
+            else:
+                st.session_state["subgraph_list"] = []
+                try:
+                    err_msg = resp.json().get("error", resp.json().get("error_info", resp.text))
+                except (ValueError, AttributeError):
+                    err_msg = resp.text
+                st.error(f"加载子图谱列表失败 (HTTP {resp.status_code})：{err_msg}")
+    with col_load2:
+        st.caption("点击按钮从后端拉取当前源知识库的所有子图谱")
 
+    # 子图谱列表（始终展示区域，列表为空时显示提示）
     sg_list = st.session_state.get("subgraph_list", [])
+    selected_sgs = []
+
     if sg_list:
-        st.caption(f"共 {len(sg_list)} 个子图谱")
-        selected_sgs = []
+        st.markdown("#### 可选子图谱")
+        st.caption(f"共 {len(sg_list)} 个子图谱，勾选需要合并的子图谱（至少 2 个）")
         for sg in sg_list:
             col_s1, col_s2 = st.columns([3, 1])
             with col_s1:
@@ -591,74 +638,75 @@ with tab_manage:
                                 st.info("该文件暂无子图谱数据。")
                         except ValueError:
                             st.error("响应解析失败")
+                    elif resp is not None:
+                        try:
+                            err = resp.json().get("error", resp.text)
+                        except (ValueError, AttributeError):
+                            err = resp.text
+                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
             if checked:
                 selected_sgs.append(sg["file_name"])
-
-        # 对齐策略
-        strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
-        strategy_val = "exact" if strategy == "精确匹配" else "semantic"
-
-        st.caption(f"已选 {len(selected_sgs)} 个子图谱" +
-                   ("（需至少选择 2 个）" if len(selected_sgs) < 2 else ""))
-
-        if st.button("🔗 合并选中子图谱", type="primary", disabled=len(selected_sgs) < 2):
-            if not target_kb or target_kb == "（新建）":
-                st.error("请指定目标知识库名称或选择已有库")
-            else:
-                # 如果目标库不存在，先创建
-                if kb_names and target_kb not in kb_names:
-                    create_resp = request("POST", "/create_knowledge_base",
-                                           json={"knowledge_name": target_kb}, timeout=30)
-                    if create_resp is not None and create_resp.status_code >= 300:
-                        try:
-                            err = create_resp.json().get("error", create_resp.text)
-                        except ValueError:
-                            err = create_resp.text
-                        st.error(f"目标知识库创建失败：{err}")
-                        st.stop()
-
-                with st.spinner("正在合并子图谱并构建向量索引..."):
-                    resp = request("POST", "/merge_subgraphs", json={
-                        "source_knowledge_name": source_kb,
-                        "file_names": selected_sgs,
-                        "target_knowledge_name": target_kb,
-                        "alignment_strategy": strategy_val,
-                    }, timeout=UPLOAD_TIMEOUT)
-
-                if resp is None:
-                    pass
-                elif resp.status_code < 300:
-                    try:
-                        data = resp.json()
-                        stats = data.get("stats", {})
-                        st.success(
-                            f"✅ 合并完成！"
-                            f"节点数: {stats.get('merged_node_count', 0)}  |  "
-                            f"边数: {stats.get('merged_edge_count', 0)}  |  "
-                            f"去重实体: {stats.get('dedup_entities', 0)}  |  "
-                            f"来源子图谱: {stats.get('source_subgraphs', 0)}"
-                        )
-                        st.caption(f"合并结果已存入知识库：{target_kb}")
-
-                        # 查看合并后图谱
-                        if st.button("📊 查看合并后图谱"):
-                            with st.spinner("正在获取合并图谱..."):
-                                resp2 = request("POST", "/list_subgraphs",
-                                                json={"knowledge_name": target_kb}, timeout=60)
-                            # 合并图谱是主图，不在 subgraphs 目录中
-                            # 可通过文件浏览 Tab 的子图谱查看入口访问
-                            st.info("合并图谱已存入目标知识库主图，"
-                                   "可在「文件浏览与子图谱」Tab 中选择目标知识库查看。")
-                    except ValueError:
-                        st.success(f"合并完成：{resp.text}")
-                else:
-                    try:
-                        err = resp.json().get("error", resp.text)
-                    except ValueError:
-                        err = resp.text
-                    st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
     else:
-        st.info("请先点击「加载子图谱列表」获取可用子图谱。")
+        st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
+
+    # 对齐策略与合并按钮（始终可见）
+    st.markdown("#### 合并设置")
+    strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
+    strategy_val = "exact" if strategy == "精确匹配" else "semantic"
+
+    selected_count = len(selected_sgs)
+    st.caption(f"已选 {selected_count} 个子图谱" +
+               ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
+
+    if st.button("🔗 合并选中子图谱", type="primary",
+                 disabled=selected_count < 2, use_container_width=True):
+        if not target_kb or target_kb == "（新建）":
+            st.error("请指定目标知识库名称或选择已有库")
+        else:
+            # 如果目标库不存在，先创建
+            if kb_names and target_kb not in kb_names:
+                create_resp = request("POST", "/create_knowledge_base",
+                                       json={"knowledge_name": target_kb}, timeout=30)
+                if create_resp is not None and create_resp.status_code >= 300:
+                    try:
+                        err = create_resp.json().get("error", create_resp.text)
+                    except (ValueError, AttributeError):
+                        err = create_resp.text
+                    st.error(f"目标知识库创建失败：{err}")
+                    st.stop()
+
+            with st.spinner("正在合并子图谱并构建向量索引，可能需要较长时间..."):
+                resp = request("POST", "/merge_subgraphs", json={
+                    "source_knowledge_name": source_kb,
+                    "file_names": selected_sgs,
+                    "target_knowledge_name": target_kb,
+                    "alignment_strategy": strategy_val,
+                }, timeout=UPLOAD_TIMEOUT)
+
+            if resp is None:
+                pass
+            elif resp.status_code < 300:
+                try:
+                    data = resp.json()
+                    stats = data.get("stats", {})
+                    st.success(
+                        f"✅ 合并完成！  "
+                        f"节点数: {stats.get('merged_node_count', 0)}  |  "
+                        f"边数: {stats.get('merged_edge_count', 0)}  |  "
+                        f"去重实体: {stats.get('dedup_entities', 0)}  |  "
+                        f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+                    )
+                    st.caption(f"合并结果已存入知识库：{target_kb}")
+                    st.info("合并图谱已存入目标知识库主图，"
+                           "可在「文件浏览与子图谱」Tab 中选择目标知识库的文件查看子图谱。")
+                except ValueError:
+                    st.success(f"合并完成：{resp.text}")
+            else:
+                try:
+                    err = resp.json().get("error", resp.text)
+                except (ValueError, AttributeError):
+                    err = resp.text
+                st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
 
     st.divider()
 
