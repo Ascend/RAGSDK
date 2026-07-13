@@ -335,11 +335,13 @@ def init_global_pipeline(knowledge_name: str):
     embedding_model = get_embedding()
     if not os.path.lexists(CONFIG["work_dir"]):
         os.makedirs(CONFIG["work_dir"])
-    # Pipeline
+    # Pipeline：使用知识库专属 graph_name，确保不同知识库的图谱文件相互隔离
+    safe_kb = re.sub(r'\W', '_', knowledge_name)
+    graph_name = f"dify_graph_{safe_kb}"
     pipeline = GraphRAGPipeline(
         os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
-        graph_name=CONFIG["graph_name"],
+        graph_name=graph_name,
         node_vector_store=get_graph_node_vector_store(knowledge_name),
         triples_vector_store=get_graph_triple_vector_store(knowledge_name),
         triples_chunks_store=get_graph_triples_chunks_store(knowledge_name),
@@ -1679,11 +1681,11 @@ async def get_file_subgraph(param: FileSubgraphParam):
     logger.info(f"get subgraph for file: {param.file_name}, knowledge: {param.knowledge_name}")
     pipeline = get_pipeline(param.knowledge_name)
     safe_name = _safe_filename(param.file_name)
-    subgraph_path = os.path.join(pipeline.work_dir, "subgraphs", f"{safe_name}_subgraph.json")
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
+    subgraph_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
 
     # 回退1：尝试用原始文件名在 subgraphs 目录中匹配
     if not os.path.exists(subgraph_path):
-        subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs")
         if os.path.isdir(subgraph_dir):
             for fname in os.listdir(subgraph_dir):
                 if fname.endswith("_subgraph.json"):
@@ -1773,7 +1775,7 @@ async def list_subgraphs(param: ListFileParam):
     """
     logger.info(f"list subgraphs for knowledge: {param.knowledge_name}")
     pipeline = get_pipeline(param.knowledge_name)
-    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs")
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
 
     subgraphs = []
     # 方案A：从子图谱目录读取
@@ -1916,7 +1918,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         )
 
     source_pipeline = get_pipeline(param.source_knowledge_name)
-    subgraph_dir = os.path.join(source_pipeline.work_dir, "subgraphs")
+    subgraph_dir = os.path.join(source_pipeline.work_dir, "subgraphs", source_pipeline.graph_name)
 
     # 1. 加载选中的子图谱
     loaded = []
@@ -1961,15 +1963,30 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
     # 3. 保存合并图谱到目标知识库
     target_pipeline = get_pipeline(param.target_knowledge_name)
     try:
+        # 3a. 保存为主图
         merged_graph.save(target_pipeline.graph_save_path)
-        # 重新加载图谱
+        # 3b. 保存为子图谱文件（供 /list_subgraphs 和 /get_file_subgraph 检索）
+        target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
+        os.makedirs(target_subgraph_dir, exist_ok=True)
+        merged_subgraph_path = os.path.join(target_subgraph_dir, "merged_graph_subgraph.json")
+        merged_graph.save(merged_subgraph_path)
+        logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
+        # 3c. 在目标知识库注册文档记录（供 /list_files 检索）
+        try:
+            ks = get_knowledge_store()
+            # 若已存在同名文档先跳过（避免重复）
+            if not ks.check_document_exist(param.target_knowledge_name, "merged_graph", "knowledge_demo"):
+                ks.add_doc_info(param.target_knowledge_name, "merged_graph",
+                                merged_subgraph_path, "knowledge_demo")
+                logger.info("registered merged_graph document in target knowledge base")
+        except Exception as e:
+            logger.warning(f"failed to register merged_graph document: {e}")
+        # 3d. 重新加载图谱并重建向量索引
         target_pipeline._setup_graph()
-        # 清理旧的 triples chunks（document_id=0 的全部记录）
         try:
             target_pipeline.triples_chunks_store.delete(0)
         except Exception as e:
             logger.debug(f"clear triples chunks store skipped: {e}")
-        # 重建向量索引
         target_pipeline._init_vector_db(batch_size=8)
     except Exception as e:
         logger.error(f"save merged graph failed: {e}")

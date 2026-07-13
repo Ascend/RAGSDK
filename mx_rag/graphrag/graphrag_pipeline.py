@@ -240,7 +240,7 @@ class GraphRAGPipeline:
             if fid:
                 file_groups[fid].append(rel)
 
-        subgraph_dir = os.path.join(self.work_dir, "subgraphs")
+        subgraph_dir = os.path.join(self.work_dir, "subgraphs", self.graph_name)
         os.makedirs(subgraph_dir, exist_ok=True)
 
         result = {}

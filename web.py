@@ -120,6 +120,14 @@ with st.sidebar:
         st.caption("暂无知识库，可手动输入名称或创建新库")
 
     # 新建数据库
+    # 显示创建结果消息（跨 rerun 持久化，st.rerun 后仍可见）
+    if "kb_create_msg" in st.session_state:
+        msg_type, msg_text = st.session_state.pop("kb_create_msg")
+        if msg_type == "success":
+            st.success(msg_text)
+        else:
+            st.error(msg_text)
+
     with st.expander("➕ 新建数据库"):
         with st.form("create_kb_form"):
             new_name = st.text_input("数据库名称（字母/数字/下划线）", "")
@@ -129,7 +137,7 @@ with st.sidebar:
                                json={"knowledge_name": new_name}, timeout=30)
                 if resp is not None:
                     if resp.status_code < 300:
-                        st.success(f"数据库 '{new_name}' 创建成功")
+                        st.session_state["kb_create_msg"] = ("success", f"✅ 数据库 '{new_name}' 创建成功！")
                         st.session_state["kb_list"] = []
                         st.rerun()
                     else:
@@ -137,9 +145,11 @@ with st.sidebar:
                             err = resp.json().get("error", resp.text)
                         except ValueError:
                             err = resp.text
-                        st.error(f"创建失败：{err}")
+                        st.session_state["kb_create_msg"] = ("error", f"❌ 创建失败：{err}")
+                        st.rerun()
             elif submitted and not new_name:
-                st.error("请输入数据库名称")
+                st.session_state["kb_create_msg"] = ("error", "请输入数据库名称")
+                st.rerun()
 
     st.divider()
     st.caption("接口说明")
@@ -668,33 +678,51 @@ with tab_manage:
                     key=f"sg_{sg['file_name']}"
                 )
             with col_s2:
-                if st.button("👁️ 查看", key=f"view_{sg['file_name']}"):
-                    with st.spinner("正在获取子图谱..."):
-                        resp = request(
-                            "POST", "/get_file_subgraph",
-                            json={"file_name": sg["file_name"], "knowledge_name": source_kb},
-                            timeout=QUERY_TIMEOUT,
-                        )
-                    if resp is not None and resp.status_code < 300:
-                        try:
-                            data = resp.json()
-                            nodes = data.get("nodes", [])
-                            links = data.get("links", [])
-                            if nodes:
-                                st.markdown(f"#### 🔗 {sg['file_name']}")
-                                _render_graph(nodes, links, key_suffix=f"view_{sg['file_name']}")
-                            else:
-                                st.info("该文件暂无子图谱数据。")
-                        except ValueError:
-                            st.error("响应解析失败")
-                    elif resp is not None:
-                        try:
-                            err = resp.json().get("error", resp.text)
-                        except (ValueError, AttributeError):
-                            err = resp.text
-                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+                sg_fname = sg['file_name']
+                view_key = f"view_sg_{sg_fname}"
+                is_viewing = view_key in st.session_state
+                btn_label = "🔒 收起" if is_viewing else "👁️ 查看"
+                if st.button(btn_label, key=f"view_btn_{sg_fname}"):
+                    if is_viewing:
+                        # 收起：清除查看状态并刷新
+                        del st.session_state[view_key]
+                        st.rerun()
+                    else:
+                        # 查看：获取子图谱数据，存入 session_state
+                        with st.spinner("正在获取子图谱..."):
+                            resp = request(
+                                "POST", "/get_file_subgraph",
+                                json={"file_name": sg_fname, "knowledge_name": source_kb},
+                                timeout=QUERY_TIMEOUT,
+                            )
+                        if resp is not None and resp.status_code < 300:
+                            try:
+                                st.session_state[view_key] = resp.json()
+                                st.rerun()
+                            except ValueError:
+                                st.error("响应解析失败")
+                        elif resp is not None:
+                            try:
+                                err = resp.json().get("error", resp.text)
+                            except (ValueError, AttributeError):
+                                err = resp.text
+                            st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+
+            # 如果正在查看，渲染图谱（在 col_s1 下方全宽显示）
+            if view_key in st.session_state:
+                data = st.session_state.get(view_key)
+                if data:
+                    nodes = data.get("nodes", [])
+                    links = data.get("links", [])
+                    if nodes:
+                        st.markdown(f"##### 🔗 {sg_fname} 子知识图谱")
+                        st.caption(f"节点数: {len(nodes)}  |  边数: {len(links)}")
+                        _render_graph(nodes, links, key_suffix=f"view_{sg_fname}")
+                    else:
+                        st.info("该文件暂无子图谱数据。")
+
             if checked:
-                selected_sgs.append(sg["file_name"])
+                selected_sgs.append(sg_fname)
     else:
         st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
 
