@@ -25,11 +25,14 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
         resp = get_session().request(method, url, timeout=kwargs.pop("timeout", 60), **kwargs)
         return resp
     except requests.exceptions.ConnectionError:
-        st.error(f"无法连接到后端服务：{url}，请确认服务已启动。")
+        st.error(f"无法连接到后端服务：{url}\n请检查：\n"
+                 f"1. 后端服务是否已启动（python dify_graph_jianghuai.py）\n"
+                 f"2. 侧边栏「后端 API 地址」是否正确（应为 http://服务器IP:8039）\n"
+                 f"3. 是否有旧后端进程残留（检查端口: netstat -tlnp | grep 803）")
     except requests.exceptions.Timeout:
         st.error(f"请求超时：{url}，请稍后重试。")
     except Exception as e:
-        st.error(f"请求异常：{e}")
+        st.error(f"请求异常（URL={url}）：{e}")
     return None
 
 
@@ -60,6 +63,28 @@ with st.sidebar:
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
     )
+
+    # 连接测试按钮
+    if st.button("🔗 测试后端连接", use_container_width=True):
+        test_url = f"{api_base()}/list_knowledge_bases"
+        st.info(f"正在测试: {test_url}")
+        try:
+            resp = get_session().post(test_url, json={}, timeout=10)
+            if resp.status_code < 300:
+                st.success(f"✅ 连接成功！后端响应正常 (HTTP {resp.status_code})")
+                try:
+                    data = resp.json()
+                    kb_count = len(data.get("knowledge_bases", []))
+                    st.caption(f"后端返回 {kb_count} 个知识库")
+                except ValueError:
+                    st.caption(f"后端响应: {resp.text[:200]}")
+            else:
+                st.error(f"❌ 连接成功但返回错误 (HTTP {resp.status_code}): {resp.text[:200]}")
+        except requests.exceptions.ConnectionError:
+            st.error(f"❌ 无法连接到 {test_url}\n"
+                     f"请确认后端已启动且地址正确。")
+        except Exception as e:
+            st.error(f"❌ 连接异常: {e}")
 
     st.divider()
     st.header("📚 知识图谱数据库")
@@ -251,6 +276,9 @@ with tab_upload:
                         size_mb = f.size / 1024 / 1024
                         st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
 
+                # 诊断提示：显示当前后端地址
+                st.caption(f"📌 当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or '(未选择)'}`")
+
                 if st.button("🚀 开始上传并构建图谱", type="primary", use_container_width=True):
                     kn = get_knowledge_name()
                     if not kn:
@@ -292,12 +320,28 @@ with tab_upload:
                                 err_msg = "连接失败"
                                 if resp is not None:
                                     try:
-                                        err_msg = resp.json().get("error_info", resp.text)
+                                        resp_json = resp.json()
+                                        # 后端 /upload_file 返回 {info, details}，
+                                        # 逐文件错误在 details[i].error_info 中
+                                        details = resp_json.get("details", [])
+                                        if details:
+                                            # 取第一个 detail 的 error_info
+                                            err_msg = details[0].get("error_info") or \
+                                                     resp_json.get("error_info") or \
+                                                     resp_json.get("error") or \
+                                                     resp_json.get("detail") or \
+                                                     resp.text
+                                        else:
+                                            err_msg = resp_json.get("error_info") or \
+                                                     resp_json.get("error") or \
+                                                     resp_json.get("detail") or \
+                                                     resp.text
                                     except (ValueError, AttributeError):
                                         err_msg = resp.text
                                 all_details.append({
                                     "file": f.name, "info": None,
-                                    "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
+                                    "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
+                                                  f"[后端地址: {api_base()}]: {err_msg}"
                                 })
 
                             progress_bar.progress(
