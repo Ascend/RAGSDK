@@ -293,7 +293,7 @@ with st.sidebar:
     )
 
     # 连接测试按钮
-    if st.button(f'{icon("plug-zap", 16)} 测试后端连接', use_container_width=True):
+    if st.button('测试后端连接', use_container_width=True):
         test_url = f"{api_base()}/list_knowledge_bases"
         st.info(f"正在测试: {test_url}")
         try:
@@ -320,7 +320,7 @@ with st.sidebar:
     # 加载知识库列表
     if "kb_list" not in st.session_state:
         st.session_state["kb_list"] = []
-    if st.button(f'{icon("refresh-cw", 16)} 刷新知识库列表', use_container_width=True) or not st.session_state["kb_list"]:
+    if st.button('刷新知识库列表', use_container_width=True) or not st.session_state["kb_list"]:
         _load_knowledge_list()
 
     kb_list = st.session_state.get("kb_list", [])
@@ -337,7 +337,7 @@ with st.sidebar:
         # 显示当前知识库信息
         for kb in kb_list:
             if kb["knowledge_name"] == selected:
-                st.caption(f'{icon("file-text", 14, THEME["text_secondary"])} 文档数: {kb.get("document_count", 0)}  |  '
+                st.caption(f'文档数: {kb.get("document_count", 0)}  |  '
                            f'ID: {kb.get("knowledge_id", "")}')
                 break
     else:
@@ -356,7 +356,7 @@ with st.sidebar:
         else:
             st.error(msg_text)
 
-    with st.expander(f'{icon("plus", 16)} 新建数据库'):
+    with st.expander('新建数据库'):
         with st.form("create_kb_form"):
             new_name = st.text_input("数据库名称（字母/数字/下划线）", "")
             submitted = st.form_submit_button("确认创建")
@@ -404,10 +404,7 @@ st.markdown(f'{icon_md("book-open", 26, THEME["primary"])}**江淮 GraphRAG 知�
 st.caption("基于 dify_graph_jianghuai.py FastAPI 接口构建 · 支持多模态解析、子图谱可视化与图谱合并")
 
 tab_upload, tab_query, tab_files, tab_manage = st.tabs(
-    [f'{icon("upload", 16)} 文件上传',
-     f'{icon("message-circle", 16)} 知识问答',
-     f'{icon("folder-open", 16)} 文件浏览与子图谱',
-     f'{icon("git-merge", 16)} 图谱合并与管理']
+    ['文件上传', '知识问答', '文件浏览与子图谱', '图谱合并与管理']
 )
 
 
@@ -517,8 +514,8 @@ with tab_upload:
         "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
     )
     st.info(
-        f'{icon("lightbulb", 16, THEME["info"])} **多文件上传**：可混合上传不同类型文件；'
-        f"**压缩包上传**：上传 zip/tar/gz，自动解压并对包内合规文件执行解析。"
+        "**多文件上传**：可混合上传不同类型文件；"
+        "**压缩包上传**：上传 zip/tar/gz，自动解压并对包内合规文件执行解析。"
     )
 
     col_u1, col_u2 = st.columns([3, 1])
@@ -543,15 +540,15 @@ with tab_upload:
             else:
                 total_size = sum(f.size for f in supported_files) / 1024 / 1024
                 st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
-                with st.expander(f'{icon("list", 14)} 文件清单', expanded=False):
+                with st.expander('文件清单', expanded=False):
                     for f in supported_files:
                         size_mb = f.size / 1024 / 1024
                         st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
 
                 # 诊断提示：显示当前后端地址
-                st.caption(f'{icon("pin", 14, THEME["text_secondary"])} 当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or "(未选择)"}`')
+                st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or "(未选择)"}`')
 
-                if st.button(f'{icon("play", 16)} 开始上传并构建图谱', type="primary", use_container_width=True):
+                if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
                     kn = get_knowledge_name()
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
@@ -632,11 +629,11 @@ with tab_upload:
                             err = item.get("error_info")
                             has_archive = item.get("archive_details", False)
                             if err is None:
-                                st.success(f'{icon("check-circle", 14, THEME["success"])} `{fname}`：{info}')
+                                st.success(f'`{fname}`：{info}')
                             else:
-                                st.error(f'{icon("x-circle", 14, THEME["danger"])} `{fname}`：{err}')
+                                st.error(f'`{fname}`：{err}')
                             if has_archive:
-                                st.caption(f'{icon("file-text", 14, THEME["text_secondary"])} 压缩包 `{fname}` 的解压结果见下方条目')
+                                st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
         else:
             st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
 
@@ -653,14 +650,14 @@ with tab_query:
             "检索模式",
             options=["graph_query", "normal_query", "fusion_query"],
             format_func=lambda x: {
-                "graph_query": f'{icon("network", 14)} 图谱检索',
-                "normal_query": f'{icon("file-text", 14)} 普通检索',
-                "fusion_query": f'{icon("shuffle", 14)} 融合检索',
+                "graph_query": "图谱检索 (graph_query)",
+                "normal_query": "普通检索 (normal_query)",
+                "fusion_query": "融合检索 (fusion_query)",
             }[x],
             horizontal=False,
         )
 
-    with st.expander(f'{icon("settings", 14)} 高级检索参数', expanded=False):
+    with st.expander('高级检索参数', expanded=False):
         c1, c2, c3 = st.columns(3)
         with c1:
             top_k = st.slider("top_k（召回数量）", min_value=1, max_value=20, value=5)
@@ -673,7 +670,7 @@ with tab_query:
                 "subgraph_depth（子图深度，仅图谱/融合）", min_value=1, max_value=6, value=3
             )
 
-    if st.button(f'{icon("message-circle", 16)} 提问', type="primary", disabled=not query.strip()):
+    if st.button('提问', type="primary", disabled=not query.strip()):
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
@@ -736,7 +733,7 @@ with tab_files:
 
     col_f1, col_f2 = st.columns([1, 1])
     with col_f1:
-        if st.button(f'{icon("refresh-cw", 16)} 刷新文件列表', use_container_width=True):
+        if st.button('刷新文件列表', use_container_width=True):
             st.session_state.pop("_files_cache", None)
     with col_f2:
         st.caption("点击按钮从后端拉取当前知识库的文件清单")
@@ -778,9 +775,9 @@ with tab_files:
 
             col_v1, col_v2 = st.columns([1, 1])
             with col_v1:
-                btn_view_content = st.button(f'{icon("file-text", 16)} 查看文件内容', type="primary", use_container_width=True)
+                btn_view_content = st.button('查看文件内容', type="primary", use_container_width=True)
             with col_v2:
-                btn_view_subgraph = st.button(f'{icon("git-fork", 16)} 查看子图谱', type="secondary", use_container_width=True)
+                btn_view_subgraph = st.button('查看子图谱', type="secondary", use_container_width=True)
 
             if btn_view_content:
                 if not selected_file:
@@ -893,7 +890,7 @@ with tab_manage:
     # 加载子图谱列表（带错误反馈）
     col_load1, col_load2 = st.columns([1, 3])
     with col_load1:
-        if st.button(f'{icon("clipboard-list", 16)} 加载子图谱列表', key="load_subgraphs", type="secondary"):
+        if st.button('加载子图谱列表', key="load_subgraphs", type="secondary"):
             with st.spinner("正在获取子图谱列表..."):
                 resp = request("POST", "/list_subgraphs",
                                json={"knowledge_name": source_kb}, timeout=60)
@@ -938,7 +935,7 @@ with tab_manage:
                 sg_fname = sg['file_name']
                 view_key = f"view_sg_{sg_fname}"
                 is_viewing = view_key in st.session_state
-                btn_label = f'{icon("eye-off", 14)} 收起' if is_viewing else f'{icon("eye", 14)} 查看'
+                btn_label = '收起' if is_viewing else '查看'
                 if st.button(btn_label, key=f"view_btn_{sg_fname}"):
                     if is_viewing:
                         # 收起：清除查看状态并刷新
@@ -992,7 +989,7 @@ with tab_manage:
     st.caption(f"已选 {selected_count} 个子图谱" +
                ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
 
-    if st.button(f'{icon("git-merge", 16)} 合并选中子图谱', type="primary",
+    if st.button('合并选中子图谱', type="primary",
                  disabled=selected_count < 2, use_container_width=True):
         if not target_kb or target_kb == "（新建）":
             st.error("请指定目标知识库名称或选择已有库")
@@ -1052,7 +1049,7 @@ with tab_manage:
     )
 
     confirm = st.checkbox("我已确认风险，继续执行删除", value=False)
-    if st.button(f'{icon("trash-2", 16)} 删除图谱并清空知识库', type="primary", disabled=not confirm):
+    if st.button('删除图谱并清空知识库', type="primary", disabled=not confirm):
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
