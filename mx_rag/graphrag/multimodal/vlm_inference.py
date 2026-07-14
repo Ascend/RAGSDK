@@ -53,9 +53,6 @@ class VLMInferenceEngine:
 
     # ── 服务模式初始化 ──
     def _init_service(self, config: MultimodalConfig):
-        from mx_rag.llm.llm_parameter import LLMParameterConfig
-        # 图片解析需要逐行还原表格/表单，512 tokens 不足，提升至 4096 避免长内容被截断
-        vlm_llm_config = LLMParameterConfig(max_tokens=4096)
         for idx, round_servers in enumerate(config.vlm_servers):
             replicated = list(round_servers) * self._K
             self._SERVERS.append(replicated)
@@ -64,7 +61,6 @@ class VLMInferenceEngine:
                     base_url=srv,
                     model_name=config.vlm_model_name,
                     client_param=ClientParam(use_http=True, timeout=self._timeout),
-                    llm_config=vlm_llm_config,
                 )
                 for srv in replicated
             ])
@@ -148,8 +144,7 @@ class VLMInferenceEngine:
                 text=[text], images=[image], return_tensors="pt"
             ).to(self._device)
             with torch.no_grad():
-                # 图片解析需逐行还原表格/表单，512 tokens 不足，提升至 4096 避免长内容被截断
-                output_ids = self._model.generate(**inputs, max_new_tokens=4096)
+                output_ids = self._model.generate(**inputs, max_new_tokens=512)
             generated = output_ids[:, inputs.input_ids.shape[1]:]
             return self._processor.batch_decode(generated, skip_special_tokens=True)[0]
         except Exception as e:
