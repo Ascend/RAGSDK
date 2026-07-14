@@ -131,22 +131,24 @@ def _truncate_label(text: str, max_len: int = 10) -> str:
 
 
 def _format_tooltip(node_name: str, attrs: dict) -> str:
-    """格式化节点 tooltip HTML，完整信息分层展示。"""
+    """格式化节点 tooltip HTML，完整信息分层展示。
+
+    注意：pyvis 将 title 传入 vis.js 时会进行 JSON 序列化，
+    HTML 中的双引号(style="...")会与 JSON 字符串边界冲突，
+    导致标签以纯文本形式显示。因此只使用无属性的基础 HTML 标签。
+    """
     if not attrs:
         return f"<b>{node_name}</b>"
     node_type = attrs.get("type", "")
-    type_badge = f'<span style="color:#94a3b8;font-size:11px;">[{node_type}]</span> ' if node_type else ""
+    header = f"<b>[{node_type}]</b> <b>{node_name}</b>" if node_type else f"<b>{node_name}</b>"
     rows = []
     for k, v in attrs.items():
         # file_id 可能很长，截断显示
         if k == "file_id" and len(str(v)) > 80:
             v = str(v)[:80] + "…"
-        rows.append(f'<div style="margin-top:2px;"><span style="color:#94a3b8;">{k}</span>: {v}</div>')
-    attrs_html = "".join(rows)
-    return (f'<div style="min-width:160px;max-width:320px;">'
-            f'<div style="font-weight:600;margin-bottom:4px;">{type_badge}{node_name}</div>'
-            f'<div style="border-top:1px solid #475569;margin:4px 0;"></div>'
-            f'{attrs_html}</div>')
+        rows.append(f"{k}: {v}")
+    attrs_text = "<br>".join(rows)
+    return f"{header}<hr>{attrs_text}"
 
 
 def _classify_relation(relation: str) -> str:
@@ -452,6 +454,8 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
 
     net = PyvisNetwork(height="460px", width="100%", directed=True,
                        bgcolor=THEME["graph_bg"], font_color=THEME["graph_font"])
+    # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
+    net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}}')
 
     for node in nodes:
         attrs = node.get("attributes", {})
@@ -483,7 +487,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
         category = _classify_relation(relation)
         edge_color = GRAPH_THEME["edge_colors"][category]
         label = _truncate_label(relation, 6)
-        tooltip = f'<div style="min-width:120px;"><b>关系</b>: {relation}<br><span style="color:#94a3b8;font-size:11px;">分类: {category}</span></div>'
+        tooltip = f"<b>关系</b>: {relation}<br><b>分类</b>: {category}"
         net.add_edge(
             link["source"], link["target"],
             label=label,
