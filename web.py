@@ -1,6 +1,7 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import requests
+import time
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -558,18 +559,28 @@ with tab_upload:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
                         total = len(supported_files)
-                        progress_bar = st.progress(0, text=f"准备上传 {total} 个文件...")
+                        # 初始进度设为5%，避免0%时的纯白空白状态
+                        progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件...")
+                        # 状态详情容器，展示每个文件的处理步骤
+                        status_container = st.status("上传任务进行中...", expanded=True)
                         all_details = []
                         success_count = 0
+                        time.sleep(0.2)  # 让初始状态渲染
 
                         for idx, f in enumerate(supported_files):
-                            pct = idx / total
+                            file_size_mb = f.size / 1024 / 1024
+                            # 阶段1：上传中 —— 显示当前文件名和序号
+                            upload_pct = 0.05 + (idx / total) * 0.90
                             progress_bar.progress(
-                                pct,
-                                text=f"正在上传 [{idx + 1}/{total}]: {f.name} "
-                                     f"({f.size / 1024 / 1024:.2f} MB)"
+                                upload_pct,
+                                text=f"正在上传 [{idx + 1}/{total}]: {f.name} ({file_size_mb:.2f} MB)"
                             )
-                            # 逐文件上传，支持实时进度反馈
+                            status_container.update(
+                                label=f"正在处理第 {idx + 1}/{total} 个文件: {f.name}"
+                            )
+                            time.sleep(0.1)  # 让Streamlit有机会重绘进度条
+
+                            # 逐文件上传
                             files = [("files", (f.name, f.getvalue()))]
                             resp = request(
                                 "POST", "/upload_file", files=files,
@@ -584,11 +595,17 @@ with tab_upload:
                                         1 for d in details if d.get("error_info") is None
                                     )
                                     success_count += file_ok
+                                    status_container.write(
+                                        f"✓ {f.name} 上传成功"
+                                    )
                                 except ValueError:
                                     all_details.append({
                                         "file": f.name, "info": resp.text, "error_info": None
                                     })
                                     success_count += 1
+                                    status_container.write(
+                                        f"✓ {f.name} 上传成功"
+                                    )
                             else:
                                 err_msg = "连接失败"
                                 if resp is not None:
@@ -616,11 +633,28 @@ with tab_upload:
                                     "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
                                                   f"[后端地址: {api_base()}]: {err_msg}"
                                 })
+                                status_container.write(
+                                    f"✗ {f.name} 上传失败: {err_msg[:80]}"
+                                )
 
+                            # 阶段2：当前文件完成 —— 进度推进
+                            done_pct = 0.05 + ((idx + 1) / total) * 0.90
                             progress_bar.progress(
-                                (idx + 1) / total,
+                                done_pct,
                                 text=f"已完成 [{idx + 1}/{total}]: {f.name}"
                             )
+                            time.sleep(0.15)  # 让完成状态短暂显示，提供节奏感
+
+                        # 阶段3：全部完成 —— 进度条到100%，平滑过渡
+                        progress_bar.progress(
+                            1.0,
+                            text=f"全部完成：{success_count}/{total} 个文件成功"
+                        )
+                        status_container.update(
+                            label=f"上传任务完成：{success_count}/{total} 成功",
+                            state="complete"
+                        )
+                        time.sleep(0.4)  # 让100%状态短暂展示，再清除
 
                         progress_bar.empty()
                         st.success(f"批量上传完成：{success_count}/{total} 成功")
