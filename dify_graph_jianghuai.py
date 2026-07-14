@@ -456,21 +456,21 @@ async def _process_image_to_md(file_path):
         # 延迟导入，避免服务启动时即加载多模态依赖
         from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
         from mx_rag.graphrag.prompts.multimodal_prompt import (
-            MULTIMODAL_INIT_PROMPT_CN,
-            MULTIMODAL_FINE_PROMPT_CN,
+            IMAGE_INIT_PROMPT_CN,
+            IMAGE_FINE_PROMPT_CN,
         )
 
         engine = VLMInferenceEngine(multimodal_config)
         loop_count = len(multimodal_config.vlm_servers)
 
         # 第1轮：init_prompt 生成初步描述
-        batch = [[MULTIMODAL_INIT_PROMPT_CN, file_path]]
+        batch = [[IMAGE_INIT_PROMPT_CN, file_path]]
         descriptions = await engine.run(batch, idx=0)
         text = descriptions[0] if descriptions else ""
 
         # 第2~N轮：基于上一轮结果用 fine_prompt 精炼
         for i in range(1, loop_count):
-            fine_batch = [[text + MULTIMODAL_FINE_PROMPT_CN, file_path]]
+            fine_batch = [[text + IMAGE_FINE_PROMPT_CN, file_path]]
             fine_results = await engine.run(fine_batch, idx=i)
             if fine_results and fine_results[0]:
                 text = fine_results[0]
@@ -479,21 +479,43 @@ async def _process_image_to_md(file_path):
             logger.warning(f"VLM produced empty description for image: {file_path}")
             return None
 
-        # 清洗描述文本：将换行符替换为空格，确保 ![](描述) 在单行内
-        # md_splitter 的 _try_image 已支持跨行匹配，但单行格式更可靠
-        cleaned_text = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
-        # 合并连续空格
-        while "  " in cleaned_text:
-            cleaned_text = cleaned_text.replace("  ", " ")
+        # 清洗描述文本：保留换行结构（表格行边界、列表项分隔至关重要）
+        # 仅统一换行符为 \n，去除每行首尾空格，删除连续空行
+        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        cleaned_lines = [line.rstrip() for line in lines]
+        # 合并连续空行为单个空行，保留段落结构
+        deduped_lines = []
+        prev_empty = False
+        for line in cleaned_lines:
+            if not line.strip():
+                if not prev_empty:
+                    deduped_lines.append("")
+                prev_empty = True
+            else:
+                # 行内合并连续空格，但保留缩进和表格 | 对齐
+                deduped_lines.append(" ".join(line.split()))
+                prev_empty = False
+        cleaned_text = "\n".join(deduped_lines).strip()
 
         if not cleaned_text:
             logger.warning(f"cleaned description is empty for image: {file_path}")
             return None
 
-        # 将描述写入与图片同名的 .md 文件，使用 ![](描述) 格式以复用 image_caption 切分保护
+        # 写入 .md 文件：
+        # - 若提取结果含 Markdown 表格语法（|），直接写入结构化内容，保留表格便于检索
+        # - 否则用 ![](描述) 格式以兼容 image_caption 切分保护逻辑
         md_path = os.path.splitext(file_path)[0] + ".md"
         with open(md_path, "w", encoding="utf-8") as f:
-            f.write(f"![]({cleaned_text})\n")
+            if "|" in cleaned_text and cleaned_text.count("|") >= 4:
+                # 表格类内容：直接写入结构化 Markdown
+                f.write(cleaned_text + "\n")
+            else:
+                # 非表格类内容：兼容原有 image_caption 格式
+                # 将换行替换为空格，因为 ![](描述) 需在单行内
+                single_line = cleaned_text.replace("\n", " ").strip()
+                while "  " in single_line:
+                    single_line = single_line.replace("  ", " ")
+                f.write(f"![]({single_line})\n")
         logger.info(f"image description generated, markdown file: {md_path}")
         return md_path
     except Exception as e:
