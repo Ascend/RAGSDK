@@ -442,12 +442,81 @@ def _is_image_file(file_path):
     return file_ext in IMAGE_EXTENSIONS
 
 
+def _html_table_to_markdown(text: str) -> str:
+    """将文本中的 HTML 表格（<table>...<tr>...<td>...</td>...</tr>...</table>）转换为 Markdown 表格。
+
+    用于清洗 VLM 输出——部分 VLM 会无视 prompt 中"禁止 HTML"的要求输出 HTML 表格。
+    采用字符串扫描实现，不引入 BeautifulSoup 等重度依赖。
+    """
+    import re
+    # 匹配 <table ...>...</table>（非贪婪，允许属性）
+    table_pattern = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
+    row_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
+    cell_pattern = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+
+    def _convert_table(match):
+        inner = match.group(1)
+        rows = row_pattern.findall(inner)
+        if not rows:
+            return match.group(0)
+        md_rows = []
+        for row in rows:
+            cells = cell_pattern.findall(row)
+            # 清理单元格内 HTML 标签和首尾空白
+            cells = [re.sub(r"<[^>]+>", "", c).strip() for c in cells]
+            if cells:
+                md_rows.append("| " + " | ".join(cells) + " |")
+        if not md_rows:
+            return match.group(0)
+        # 在第一行（表头）后插入分隔行 |---|---|...
+        if len(md_rows) >= 1:
+            col_count = md_rows[0].count("|") - 1
+            separator = "| " + " | ".join(["---"] * col_count) + " |"
+            md_rows.insert(1, separator)
+        return "\n".join(md_rows)
+
+    return table_pattern.sub(_convert_table, text)
+
+
+def _strip_chain_of_thought(text: str) -> str:
+    """剥离 VLM 输出中的思维链过程文字。
+
+    部分模型会无视 prompt 输出"第一步：判断图片类型..."等过程性段落，
+    这些是检索噪声，需剔除。策略：删除以"第X步："开头的行及其后续说明段落，
+    保留 Markdown 表格（| 开头）和正常描述段落。
+    """
+    import re
+    lines = text.split("\n")
+    result_lines = []
+    skip_mode = False
+    for line in lines:
+        stripped = line.strip()
+        # 检测"第X步："引导行（中英文数字）
+        if re.match(r"^第[一二三四五六七八九十0-9]+步[：:]", stripped):
+            skip_mode = True
+            continue
+        # 检测其他常见过程性引导
+        if re.match(r"^(判断图片类型|按类型提取|提取与整理|校验|核查)[：:]", stripped):
+            skip_mode = True
+            continue
+        # 遇到表格行（| 开头）或非空非引导行时，结束跳过模式
+        if stripped.startswith("|") or (stripped and not skip_mode):
+            skip_mode = False
+            result_lines.append(line)
+        elif not stripped:
+            # 空行：若在跳过模式中则忽略，否则保留
+            if not skip_mode:
+                result_lines.append(line)
+        # 在 skip_mode 中的非空非表格行继续跳过
+    return "\n".join(result_lines)
+
+
 async def _process_image_to_md(file_path):
     """对单张图片执行 VLM 多轮推理生成精确描述，并写入 .md 文件供后续切分入库流程使用。
 
     流程：
       1. 调用 VLMInferenceEngine 对图片执行多轮推理（init_prompt → fine_prompt）
-      2. 清洗描述文本（合并换行为空格），确保 ![](描述) 格式在单行内
+      2. 清洗描述文本：剥离思维链过程、HTML表格转Markdown、截断检测
       3. 写入与图片同名的 .md 文件（md_splitter 已支持该格式作为 image_caption 受保护块）
     返回：生成的 .md 文件路径；失败时返回 None
     """
@@ -479,11 +548,20 @@ async def _process_image_to_md(file_path):
             logger.warning(f"VLM produced empty description for image: {file_path}")
             return None
 
-        # 清洗描述文本：保留换行结构（表格行边界、列表项分隔至关重要）
-        # 仅统一换行符为 \n，去除每行首尾空格，删除连续空行
-        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        # ===== 清洗阶段 =====
+        # 1. 统一换行符
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+        # 2. HTML 表格转 Markdown 表格（VLM 可能无视 prompt 要求输出 HTML）
+        text = _html_table_to_markdown(text)
+
+        # 3. 剥离思维链过程文字（"第一步："/"第二步："/"第X步："引导段落）
+        #    这些过程性说明是检索噪声，需剔除只保留最终数据
+        text = _strip_chain_of_thought(text)
+
+        # 4. 常规清洗：去每行首尾空格、合并连续空行、行内合并连续空格（保留表格 | 对齐）
+        lines = text.split("\n")
         cleaned_lines = [line.rstrip() for line in lines]
-        # 合并连续空行为单个空行，保留段落结构
         deduped_lines = []
         prev_empty = False
         for line in cleaned_lines:
@@ -492,8 +570,12 @@ async def _process_image_to_md(file_path):
                     deduped_lines.append("")
                 prev_empty = True
             else:
-                # 行内合并连续空格，但保留缩进和表格 | 对齐
-                deduped_lines.append(" ".join(line.split()))
+                # 表格行（以 | 开头或包含多个 |）保留原始对齐，不合并空格
+                # 非表格行合并连续空格
+                if line.lstrip().startswith("|") or line.count("|") >= 2:
+                    deduped_lines.append(line)
+                else:
+                    deduped_lines.append(" ".join(line.split()))
                 prev_empty = False
         cleaned_text = "\n".join(deduped_lines).strip()
 
@@ -501,8 +583,16 @@ async def _process_image_to_md(file_path):
             logger.warning(f"cleaned description is empty for image: {file_path}")
             return None
 
+        # 5. 截断检测：若结果以 "..." / "......" / "等等" 结尾，记录 warning 便于运维定位
+        stripped_tail = cleaned_text.rstrip()
+        if stripped_tail.endswith(("......", "...", "等等", "等")):
+            logger.warning(
+                f"image description may be truncated for: {file_path}, "
+                f"tail={stripped_tail[-20:]}"
+            )
+
         # 写入 .md 文件：
-        # - 若提取结果含 Markdown 表格语法（|），直接写入结构化内容，保留表格便于检索
+        # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
         # - 否则用 ![](描述) 格式以兼容 image_caption 切分保护逻辑
         md_path = os.path.splitext(file_path)[0] + ".md"
         with open(md_path, "w", encoding="utf-8") as f:

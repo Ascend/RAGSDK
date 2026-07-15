@@ -45,6 +45,11 @@ class VLMInferenceEngine:
         self._SERVERS: List[List[str]] = []
         # _llm_pool[round] = 与 _SERVERS[round] 一一对应的 Img2TextLLM 客户端
         self._llm_pool: List[List[Img2TextLLM]] = []
+        # 表格/票据类图片完整还原需要较大 token 预算（默认 512 会截断多行表格）
+        # 此处提升至 4096，覆盖 10+ 行 6 列表格的完整输出需求
+        self._max_tokens = 4096
+        # 表格识别为确定性任务，低温可提高数字/文字识别稳定性
+        self._temperature = 0.1
         if config.vlm_servers:
             self._use_service = True
             self._init_service(config)
@@ -105,11 +110,16 @@ class VLMInferenceEngine:
         responses = await asyncio.gather(*tasks)
         return [r if isinstance(r, str) else "" for r in responses]
 
-    @staticmethod
-    def _call_service(llm: Img2TextLLM, prompt: str, image_path: str) -> str:
+    def _call_service(self, llm: Img2TextLLM, prompt: str, image_path: str) -> str:
         try:
             image_url = {"url": OpenAIEmbedding.encode_image_to_base64(image_path)}
-            return llm.chat(image_url=image_url, prompt=prompt)
+            # 传入自定义 llm_config：提升 max_tokens 避免表格被截断，低温提高识别稳定性
+            from mx_rag.llm.llm_parameter import LLMParameterConfig
+            llm_config = LLMParameterConfig(
+                max_tokens=self._max_tokens,
+                temperature=self._temperature,
+            )
+            return llm.chat(image_url=image_url, prompt=prompt, llm_config=llm_config)
         except Exception as e:
             logger.error("VLM service call failed for {}: {}", image_path, e)
             return ""
@@ -144,7 +154,7 @@ class VLMInferenceEngine:
                 text=[text], images=[image], return_tensors="pt"
             ).to(self._device)
             with torch.no_grad():
-                output_ids = self._model.generate(**inputs, max_new_tokens=512)
+                output_ids = self._model.generate(**inputs, max_new_tokens=self._max_tokens)
             generated = output_ids[:, inputs.input_ids.shape[1]:]
             return self._processor.batch_decode(generated, skip_special_tokens=True)[0]
         except Exception as e:
