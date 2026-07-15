@@ -559,107 +559,97 @@ with tab_upload:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
                         total = len(supported_files)
-                        # 初始进度设为5%，避免0%时的纯白空白状态
-                        progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件...")
-                        # 状态详情容器，展示每个文件的处理步骤
-                        status_container = st.status("上传任务进行中...", expanded=True)
-                        all_details = []
-                        success_count = 0
+                        total_size_mb = sum(f.size for f in supported_files) / 1024 / 1024
+                        # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
+                        progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
+                        status_container = st.status("批量上传任务进行中...", expanded=True)
                         time.sleep(0.2)  # 让初始状态渲染
 
-                        for idx, f in enumerate(supported_files):
-                            file_size_mb = f.size / 1024 / 1024
-                            # 阶段1：上传中 —— 显示当前文件名和序号
-                            upload_pct = 0.05 + (idx / total) * 0.90
-                            progress_bar.progress(
-                                upload_pct,
-                                text=f"正在上传 [{idx + 1}/{total}]: {f.name} ({file_size_mb:.2f} MB)"
-                            )
-                            status_container.update(
-                                label=f"正在处理第 {idx + 1}/{total} 个文件: {f.name}"
-                            )
-                            time.sleep(0.1)  # 让Streamlit有机会重绘进度条
+                        # ===== 阶段1：一次性上传所有文件到后端 =====
+                        status_container.update(label=f"正在上传 {total} 个文件到服务器...")
+                        progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
+                        time.sleep(0.1)
 
-                            # 逐文件上传
-                            files = [("files", (f.name, f.getvalue()))]
-                            resp = request(
-                                "POST", "/upload_file", files=files,
-                                params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
-                            )
-                            if resp is not None and resp.status_code < 300:
-                                try:
-                                    data = resp.json()
-                                    details = data.get("details", [])
-                                    all_details.extend(details)
-                                    file_ok = sum(
-                                        1 for d in details if d.get("error_info") is None
-                                    )
-                                    success_count += file_ok
-                                    status_container.write(
-                                        f"✓ {f.name} 上传成功"
-                                    )
-                                except ValueError:
-                                    all_details.append({
-                                        "file": f.name, "info": resp.text, "error_info": None
-                                    })
-                                    success_count += 1
-                                    status_container.write(
-                                        f"✓ {f.name} 上传成功"
-                                    )
-                            else:
-                                err_msg = "连接失败"
-                                if resp is not None:
-                                    try:
-                                        resp_json = resp.json()
-                                        # 后端 /upload_file 返回 {info, details}，
-                                        # 逐文件错误在 details[i].error_info 中
-                                        details = resp_json.get("details", [])
-                                        if details:
-                                            # 取第一个 detail 的 error_info
-                                            err_msg = details[0].get("error_info") or \
-                                                     resp_json.get("error_info") or \
-                                                     resp_json.get("error") or \
-                                                     resp_json.get("detail") or \
-                                                     resp.text
-                                        else:
-                                            err_msg = resp_json.get("error_info") or \
-                                                     resp_json.get("error") or \
-                                                     resp_json.get("detail") or \
-                                                     resp.text
-                                    except (ValueError, AttributeError):
-                                        err_msg = resp.text
-                                all_details.append({
-                                    "file": f.name, "info": None,
-                                    "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
-                                                  f"[后端地址: {api_base()}]: {err_msg}"
-                                })
+                        # 构造多文件 payload，一次 POST 上传
+                        files_payload = [("files", (f.name, f.getvalue())) for f in supported_files]
+                        resp = request(
+                            "POST", "/upload_file", files=files_payload,
+                            params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
+                        )
+
+                        # 上传完成，进入解析入库等待阶段
+                        progress_bar.progress(0.50, text=f"服务器正在并行解析 {total} 个文件，请耐心等待...")
+                        status_container.update(label=f"服务器正在并行解析 {total} 个文件（解析阶段并行，入库阶段顺序执行）...")
+
+                        all_details = []
+                        success_count = 0
+                        fail_count = 0
+
+                        if resp is not None and resp.status_code < 300:
+                            try:
+                                data = resp.json()
+                                all_details = data.get("details", [])
+                                success_count = sum(1 for d in all_details if d.get("error_info") is None)
+                                fail_count = len(all_details) - success_count
                                 status_container.write(
-                                    f"✗ {f.name} 上传失败: {err_msg[:80]}"
+                                    f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
                                 )
+                            except ValueError:
+                                all_details.append({
+                                    "file": "批量上传", "info": resp.text, "error_info": None
+                                })
+                                success_count = 1
+                                status_container.write("批量上传完成")
+                        else:
+                            err_msg = "连接失败"
+                            if resp is not None:
+                                try:
+                                    resp_json = resp.json()
+                                    details = resp_json.get("details", [])
+                                    if details:
+                                        err_msg = details[0].get("error_info") or \
+                                                 resp_json.get("error_info") or \
+                                                 resp_json.get("error") or \
+                                                 resp_json.get("detail") or \
+                                                 resp.text
+                                    else:
+                                        err_msg = resp_json.get("error_info") or \
+                                                 resp_json.get("error") or \
+                                                 resp_json.get("detail") or \
+                                                 resp.text
+                                except (ValueError, AttributeError):
+                                    err_msg = resp.text
+                            all_details.append({
+                                "file": "批量上传", "info": None,
+                                "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
+                                              f"[后端地址: {api_base()}]: {err_msg}"
+                            })
+                            fail_count = total
+                            status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
 
-                            # 阶段2：当前文件完成 —— 进度推进
-                            done_pct = 0.05 + ((idx + 1) / total) * 0.90
-                            progress_bar.progress(
-                                done_pct,
-                                text=f"已完成 [{idx + 1}/{total}]: {f.name}"
-                            )
-                            time.sleep(0.15)  # 让完成状态短暂显示，提供节奏感
-
-                        # 阶段3：全部完成 —— 进度条到100%，平滑过渡
+                        # ===== 阶段2：全部完成 =====
                         progress_bar.progress(
                             1.0,
-                            text=f"全部完成：{success_count}/{total} 个文件成功"
+                            text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
                         )
                         status_container.update(
-                            label=f"上传任务完成：{success_count}/{total} 成功",
+                            label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
                             state="complete"
                         )
-                        time.sleep(0.4)  # 让100%状态短暂展示，再清除
+                        time.sleep(0.4)
 
                         progress_bar.empty()
-                        st.success(f"批量上传完成：{success_count}/{total} 成功")
 
-                        # 展示各文件结果
+                        # ===== 结果汇总展示 =====
+                        if fail_count > 0:
+                            st.warning(
+                                f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
+                                f"请在下方查看失败文件的详细原因。"
+                            )
+                        else:
+                            st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
+
+                        # 展示各文件结果（含失败文字说明）
                         st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
                         for item in all_details:
                             fname = item.get("file", "")
@@ -669,6 +659,7 @@ with tab_upload:
                             if err is None:
                                 st.success(f'`{fname}`：{info}')
                             else:
+                                # 失败文件给出明确的文字说明
                                 st.error(f'`{fname}`：{err}')
                             if has_archive:
                                 st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
