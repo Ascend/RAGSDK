@@ -524,6 +524,136 @@ def _strip_chain_of_thought(text: str) -> str:
     return "\n".join(result_lines)
 
 
+async def _extract_image_table_batched(engine, file_path, loop_count):
+    """对表格类图片执行分批行提取，解决7B模型对复杂大表格识别不全的问题。
+
+    采用锚定行策略：
+      - 第一轮：提取表头 + 前 N 行数据
+      - 后续轮次：以"上一批最后一行"为锚，提取紧接着的下 N 行
+      - 模型输出"无"时自动结束，无需预知总行数
+
+    自适应 token 预算：根据每轮输出长度动态调整 batch_size（2~8行）。
+    若分批提取失败，返回 None，调用方回退到整体提取结果。
+
+    Args:
+        engine: VLMInferenceEngine 实例
+        file_path: 图片路径
+        loop_count: 服务器组数（用于轮询负载均衡）
+    Returns:
+        完整的 Markdown 表格文本，或 None（失败时）
+    """
+    import re
+    from mx_rag.graphrag.prompts.multimodal_prompt import (
+        IMAGE_TABLE_FIRST_BATCH_PROMPT_CN,
+        IMAGE_TABLE_NEXT_BATCH_PROMPT_CN,
+    )
+
+    MAX_ROUNDS = 20  # 最大轮次，覆盖约80行表格
+    INITIAL_BATCH_SIZE = 4
+    # 分隔行正则：|---|---| 或 | --- | --- |
+    SEPARATOR_PATTERN = re.compile(r"^\|[\s\-:|]+\|?$")
+
+    batch_size = INITIAL_BATCH_SIZE
+    header_line = ""  # 表头行
+    separator_line = ""  # |---|---| 分隔行
+    all_data_rows = []  # 所有数据行
+    last_data_row = ""  # 上一批最后一行（锚点）
+    consecutive_empty = 0  # 连续空结果计数
+
+    for round_idx in range(MAX_ROUNDS):
+        # 构建 prompt
+        if round_idx == 0:
+            prompt = IMAGE_TABLE_FIRST_BATCH_PROMPT_CN.format(batch_size=batch_size)
+        else:
+            if not last_data_row:
+                logger.warning("batched extract: no anchor row, stopping")
+                break
+            prompt = IMAGE_TABLE_NEXT_BATCH_PROMPT_CN.format(
+                last_row=last_data_row,
+                batch_size=batch_size,
+            )
+
+        # 调用 VLM
+        batch = [[prompt, file_path]]
+        server_idx = round_idx % loop_count if loop_count > 0 else 0
+        results = await engine.run(batch, idx=server_idx)
+        result = results[0] if results else ""
+
+        if not result or not result.strip():
+            consecutive_empty += 1
+            if consecutive_empty >= 2:
+                logger.info(f"batched extract: stopping after {consecutive_empty} empty rounds at round {round_idx}")
+                break
+            continue
+
+        # 检测结束信号
+        if result.strip() == "无":
+            logger.info(f"batched extract: model signaled end at round {round_idx}")
+            break
+
+        # 清洗：HTML转Markdown
+        result = _html_table_to_markdown(result)
+
+        # 解析表格行
+        lines = result.strip().split("\n")
+        current_data_rows = []
+        for line in lines:
+            s = line.strip()
+            if not s or not s.startswith("|"):
+                continue
+            # 分隔行
+            if SEPARATOR_PATTERN.match(s):
+                if round_idx == 0 and not separator_line:
+                    separator_line = s
+                continue
+            # 第一轮的第一个表格行是表头
+            if round_idx == 0 and not header_line:
+                header_line = s
+                continue
+            current_data_rows.append(s)
+
+        if not current_data_rows:
+            consecutive_empty += 1
+            if consecutive_empty >= 2:
+                logger.info(f"batched extract: no data rows at round {round_idx}, stopping")
+                break
+            continue
+        consecutive_empty = 0
+
+        all_data_rows.extend(current_data_rows)
+        last_data_row = current_data_rows[-1]
+
+        # 自适应 batch_size：根据平均行长度调整
+        avg_len = sum(len(r) for r in current_data_rows) / len(current_data_rows)
+        if avg_len > 400:
+            batch_size = max(2, batch_size // 2)
+        elif avg_len < 100 and len(current_data_rows) >= batch_size:
+            batch_size = min(8, batch_size * 2)
+
+        logger.info(
+            f"batched extract round {round_idx}: {len(current_data_rows)} rows extracted, "
+            f"total={len(all_data_rows)}, batch_size={batch_size}"
+        )
+
+    if not header_line or not all_data_rows:
+        logger.warning(f"batched extract: incomplete result for {file_path} "
+                       f"(header={bool(header_line)}, rows={len(all_data_rows)})")
+        return None
+
+    # 补全分隔行
+    if not separator_line:
+        col_count = header_line.count("|") - 1
+        if col_count > 0:
+            separator_line = "| " + " | ".join(["---"] * col_count) + " |"
+        else:
+            logger.warning(f"batched extract: cannot determine column count for {file_path}")
+            return None
+
+    result_text = "\n".join([header_line, separator_line] + all_data_rows)
+    logger.info(f"batched extract completed: {len(all_data_rows)} data rows for {file_path}")
+    return result_text
+
+
 async def _process_image_to_md(file_path):
     """对单张图片执行 VLM 多轮推理生成精确描述，并写入 .md 文件供后续切分入库流程使用。
 
@@ -612,6 +742,41 @@ async def _process_image_to_md(file_path):
                 f"forcing second conversion"
             )
             cleaned_text = _html_table_to_markdown(cleaned_text)
+
+        # ===== 分批提取优化（针对7B模型对复杂大表格识别不全的问题） =====
+        # 检测是否为表格，且数据行数较多（>=8行），启用分批提取以提升完整性和准确度
+        import re as _re
+        table_data_rows = [
+            line for line in cleaned_text.split("\n")
+            if line.strip().startswith("|") and not _re.match(r"^\|[\s\-:|]+\|?$", line.strip())
+        ]
+        # 减去表头行（第一行）
+        if len(table_data_rows) > 0:
+            table_row_count = len(table_data_rows) - 1
+        else:
+            table_row_count = 0
+
+        if table_row_count >= 8:
+            logger.info(
+                f"complex table detected ({table_row_count} data rows), "
+                f"trying batched extraction for: {file_path}"
+            )
+            try:
+                batched_result = await _extract_image_table_batched(engine, file_path, loop_count)
+                if batched_result:
+                    # 分批提取成功，用结果替换整体提取
+                    logger.info(
+                        f"batched extraction succeeded, replacing overall result for: {file_path}"
+                    )
+                    cleaned_text = batched_result
+                else:
+                    logger.info(
+                        f"batched extraction returned None, keeping overall result for: {file_path}"
+                    )
+            except Exception as e:
+                logger.warning(
+                    f"batched extraction failed, fallback to overall result: {e}"
+                )
 
         # 写入 .md 文件：
         # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
