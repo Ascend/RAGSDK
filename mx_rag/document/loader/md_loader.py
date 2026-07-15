@@ -40,6 +40,60 @@ from mx_rag.utils.common import (
 from mx_rag.utils.file_check import SecFileCheck
 
 
+# HTML 表格标签正则（模块级编译，避免每次调用重复编译）
+_TABLE_PATTERN = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
+_TABLE_ROW_PATTERN = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
+_TABLE_CELL_PATTERN = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+_TABLE_SELF_CLOSING_PATTERN = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
+_TAG_STRIP_PATTERN = re.compile(r"<[^>]+>")
+
+
+def _html_table_to_markdown(html: str) -> str:
+    """将 HTML 表格转换为 Markdown 表格。
+
+    unstructured.partition_md 将 Markdown 表格解析后以 HTML 格式存储在
+    element.metadata.text_as_html 中。此函数将其转回 Markdown 表格语法，
+    避免 <table>/<tr>/<td> 等标签成为检索噪声。
+
+    支持自闭合标签 <td/> 和列数补齐。
+    若转换失败（非表格 HTML），返回原始 HTML。
+    """
+    def _convert_table(match):
+        inner = match.group(1)
+        rows = _TABLE_ROW_PATTERN.findall(inner)
+        if not rows:
+            return match.group(0)
+        md_rows = []
+        max_cols = 0
+        for row in rows:
+            # 自闭合标签 <td/> → <td></td>
+            row_normalized = _TABLE_SELF_CLOSING_PATTERN.sub(
+                lambda m: m.group(0).replace("/>", "></t" + m.group(0)[2] + ">"), row
+            )
+            cells = _TABLE_CELL_PATTERN.findall(row_normalized)
+            cells = [_TAG_STRIP_PATTERN.sub("", c).strip() for c in cells]
+            if cells:
+                md_rows.append(cells)
+                max_cols = max(max_cols, len(cells))
+        if not md_rows:
+            return match.group(0)
+        # 列数补齐
+        for cells in md_rows:
+            while len(cells) < max_cols:
+                cells.append("")
+        md_lines = ["| " + " | ".join(cells) + " |" for cells in md_rows]
+        separator = "| " + " | ".join(["---"] * max_cols) + " |"
+        md_lines.insert(1, separator)
+        return "\n".join(md_lines)
+
+    result = _TABLE_PATTERN.sub(_convert_table, html)
+    # 若转换后仍含 <table，说明匹配失败，返回原始 HTML
+    if "<table" in result.lower():
+        logger.warning("HTML table to markdown conversion may have failed, returning original")
+        return html
+    return result
+
+
 class MarkdownLoader(BaseLoader, mxBaseLoader):
     """Loader for loading and processing Markdown documents."""
 
@@ -110,13 +164,18 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
             )
 
     def _handle_table(self, element: Element) -> str:
-        """Process table element and return original HTML table format."""
+        """Process table element and return Markdown table format.
+
+        unstructured.partition_md 会将 Markdown 表格解析为 TABLE 元素，
+        并将 HTML 格式存储在 element.metadata.text_as_html 中。
+        此处将 HTML 表格转换为 Markdown 格式，避免 HTML 标签成为检索噪声。
+        """
         logger.info(f"Processing markdown table {self.table_index}")
         self.table_index += 1
 
         table_html = element.metadata.text_as_html
         if table_html:
-            return table_html.strip()
+            return _html_table_to_markdown(table_html.strip())
 
         return ""
 
