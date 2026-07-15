@@ -1250,8 +1250,9 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         file_obj = Path(file_path)
 
         # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
+        #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
         if docs is None:
-            docs = _load_and_split_documents(file_obj)
+            docs = await asyncio.to_thread(_load_and_split_documents, file_obj)
 
         # 5. 验证埋点
         _log_split_chunks(docs)
@@ -1288,6 +1289,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
     """入库阶段：存储向量 + 构建知识图谱。
 
     存在共享资源竞争（pipeline.docs/self.graph），用 _ingest_lock 保护串行执行。
+    add_file 和 build_graph 是同步阻塞操作，用 asyncio.to_thread 包装避免阻塞事件循环。
     返回 {filename, info, error_info}。
     """
     filename = parse_result["filename"]
@@ -1299,13 +1301,13 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
         return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
 
     async with _ingest_lock:
-        try:
-            file_obj = parse_result["file_obj"]
-            texts = parse_result["texts"]
-            meta_data = parse_result["meta_data"]
-            docs = parse_result["docs"]
+        file_obj = parse_result["file_obj"]
+        texts = parse_result["texts"]
+        meta_data = parse_result["meta_data"]
+        docs = parse_result["docs"]
 
-            # 8. 存储并构建图谱
+        def _do_ingest():
+            """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
             knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
@@ -1313,6 +1315,8 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             pipeline.docs = docs
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
 
+        try:
+            await asyncio.to_thread(_do_ingest)
             logger.info(f"ingest file {filename} to knowledge successfully")
             return {"file": filename, "info": f"upload file:{filename} successfully", "error_info": None}
         except Exception as e:
@@ -1423,10 +1427,11 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
         return file_path, None
 
     # 文档分支：Mineru 解析 + VLM caption
+    #    multimodal_prepare.extract 是同步阻塞操作，用 to_thread 避免阻塞事件循环
     try:
         multimodal_config = _get_multimodal_config()
         multimodal_prepare = MultimodalPrepare(multimodal_config)
-        multimodal_prepare.extract([file_path])
+        await asyncio.to_thread(multimodal_prepare.extract, [file_path])
         output_folder = multimodal_config.output_folder
         md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
         if md_files:
