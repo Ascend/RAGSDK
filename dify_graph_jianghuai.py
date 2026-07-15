@@ -527,12 +527,13 @@ def _strip_chain_of_thought(text: str) -> str:
 async def _extract_image_table_batched(engine, file_path, loop_count):
     """对表格类图片执行分批行提取，解决7B模型对复杂大表格识别不全的问题。
 
-    采用锚定行策略：
-      - 第一轮：提取表头 + 前 N 行数据
-      - 后续轮次：以"上一批最后一行"为锚，提取紧接着的下 N 行
-      - 模型输出"无"时自动结束，无需预知总行数
+    采用行号区间策略：
+      - 第一轮：提取表头 + 第1~N行
+      - 后续轮次：提取第(N+1)~(N+M)行
+      - 通过精确行号区间，强制模型只关注指定范围，避免一次性提取所有行
+      - 不信任"无"信号（7B模型常误判），改用重复行检测判断是否结束
 
-    自适应 token 预算：根据每轮输出长度动态调整 batch_size（2~8行）。
+    自适应 token 预算：根据每轮输出长度动态调整 batch_size（2~6行）。
     若分批提取失败，返回 None，调用方回退到整体提取结果。
 
     Args:
@@ -548,8 +549,10 @@ async def _extract_image_table_batched(engine, file_path, loop_count):
         IMAGE_TABLE_NEXT_BATCH_PROMPT_CN,
     )
 
-    MAX_ROUNDS = 20  # 最大轮次，覆盖约80行表格
+    MAX_ROUNDS = 25  # 最大轮次，覆盖约100行表格
     INITIAL_BATCH_SIZE = 4
+    MAX_BATCH_SIZE = 6
+    MIN_BATCH_SIZE = 2
     # 分隔行正则：|---|---| 或 | --- | --- |
     SEPARATOR_PATTERN = re.compile(r"^\|[\s\-:|]+\|?$")
 
@@ -557,20 +560,24 @@ async def _extract_image_table_batched(engine, file_path, loop_count):
     header_line = ""  # 表头行
     separator_line = ""  # |---|---| 分隔行
     all_data_rows = []  # 所有数据行
-    last_data_row = ""  # 上一批最后一行（锚点）
     consecutive_empty = 0  # 连续空结果计数
+    consecutive_duplicate = 0  # 连续重复结果计数
+
+    # 当前行号指针（已提取到的最大行号）
+    current_row_end = 0
 
     for round_idx in range(MAX_ROUNDS):
+        # 计算本轮行号区间
+        start_row = current_row_end + 1
+        end_row = current_row_end + batch_size
+
         # 构建 prompt
         if round_idx == 0:
-            prompt = IMAGE_TABLE_FIRST_BATCH_PROMPT_CN.format(batch_size=batch_size)
+            prompt = IMAGE_TABLE_FIRST_BATCH_PROMPT_CN.format(end_row=end_row)
         else:
-            if not last_data_row:
-                logger.warning("batched extract: no anchor row, stopping")
-                break
             prompt = IMAGE_TABLE_NEXT_BATCH_PROMPT_CN.format(
-                last_row=last_data_row,
-                batch_size=batch_size,
+                start_row=start_row,
+                end_row=end_row,
             )
 
         # 调用 VLM
@@ -586,10 +593,15 @@ async def _extract_image_table_batched(engine, file_path, loop_count):
                 break
             continue
 
-        # 检测结束信号
+        # 检测结束信号（不立即信任，记录后继续尝试一轮确认）
         if result.strip() == "无":
-            logger.info(f"batched extract: model signaled end at round {round_idx}")
-            break
+            consecutive_empty += 1
+            if consecutive_empty >= 2:
+                logger.info(f"batched extract: model signaled '无' twice, stopping at round {round_idx}")
+                break
+            # 第一次"无"，缩小batch_size再试一次
+            batch_size = MIN_BATCH_SIZE
+            continue
 
         # 清洗：HTML转Markdown
         result = _html_table_to_markdown(result)
@@ -618,20 +630,49 @@ async def _extract_image_table_batched(engine, file_path, loop_count):
                 logger.info(f"batched extract: no data rows at round {round_idx}, stopping")
                 break
             continue
-        consecutive_empty = 0
 
-        all_data_rows.extend(current_data_rows)
-        last_data_row = current_data_rows[-1]
+        # 重复检测：如果本轮提取的行与上一轮完全相同，说明模型在重复输出
+        # 这种情况下，手动跳过重复行，继续提取后续行
+        if all_data_rows and current_data_rows[0] == all_data_rows[-1]:
+            consecutive_duplicate += 1
+            if consecutive_duplicate >= 2:
+                logger.info(f"batched extract: duplicate rows detected twice at round {round_idx}, skipping {batch_size} rows")
+                # 强制推进行号指针，跳过这批
+                current_row_end += batch_size
+                consecutive_duplicate = 0
+                consecutive_empty = 0
+                continue
+            else:
+                # 第一次重复，减小batch_size
+                batch_size = max(MIN_BATCH_SIZE, batch_size - 1)
+                continue
+
+        consecutive_empty = 0
+        consecutive_duplicate = 0
+
+        # 去重：移除与已提取行重复的行（模型可能重复提取前几行）
+        new_rows = []
+        for row in current_data_rows:
+            if row not in all_data_rows:
+                new_rows.append(row)
+        if not new_rows:
+            # 本轮所有行都重复，推进指针
+            current_row_end += len(current_data_rows)
+            logger.info(f"batched extract round {round_idx}: all {len(current_data_rows)} rows duplicate, advancing pointer to {current_row_end}")
+            continue
+
+        all_data_rows.extend(new_rows)
+        current_row_end += len(new_rows)
 
         # 自适应 batch_size：根据平均行长度调整
-        avg_len = sum(len(r) for r in current_data_rows) / len(current_data_rows)
+        avg_len = sum(len(r) for r in new_rows) / len(new_rows)
         if avg_len > 400:
-            batch_size = max(2, batch_size // 2)
-        elif avg_len < 100 and len(current_data_rows) >= batch_size:
-            batch_size = min(8, batch_size * 2)
+            batch_size = max(MIN_BATCH_SIZE, batch_size - 1)
+        elif avg_len < 100 and len(new_rows) >= batch_size:
+            batch_size = min(MAX_BATCH_SIZE, batch_size + 1)
 
         logger.info(
-            f"batched extract round {round_idx}: {len(current_data_rows)} rows extracted, "
+            f"batched extract round {round_idx}: {len(new_rows)} new rows (rows {start_row}-{current_row_end}), "
             f"total={len(all_data_rows)}, batch_size={batch_size}"
         )
 
