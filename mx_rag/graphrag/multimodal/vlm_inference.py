@@ -46,8 +46,10 @@ class VLMInferenceEngine:
         # _llm_pool[round] = 与 _SERVERS[round] 一一对应的 Img2TextLLM 客户端
         self._llm_pool: List[List[Img2TextLLM]] = []
         # 表格/票据类图片完整还原需要较大 token 预算（默认 512 会截断多行表格）
-        # 此处提升至 4096，覆盖 10+ 行 6 列表格的完整输出需求
-        self._max_tokens = 4096
+        # 提升至 8192，覆盖大表格（30+ 行）的完整输出需求
+        # 注：服务端 max-model-len 通常 ≥32768，图片输入约消耗 2000~4000 token，
+        #     输出 8192 token 在总预算内安全
+        self._max_tokens = 8192
         # 表格识别为确定性任务，低温可提高数字/文字识别稳定性
         self._temperature = 0.1
         if config.vlm_servers:

@@ -447,12 +447,15 @@ def _html_table_to_markdown(text: str) -> str:
 
     用于清洗 VLM 输出——部分 VLM 会无视 prompt 中"禁止 HTML"的要求输出 HTML 表格。
     采用字符串扫描实现，不引入 BeautifulSoup 等重度依赖。
+    支持自闭合标签 <td/> 和列数补齐（空单元格用空字符串填充）。
     """
     import re
     # 匹配 <table ...>...</table>（非贪婪，允许属性）
     table_pattern = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
     row_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
     cell_pattern = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+    # 自闭合标签 <td/> <td /> <th/>
+    self_closing_pattern = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
 
     def _convert_table(match):
         inner = match.group(1)
@@ -460,20 +463,30 @@ def _html_table_to_markdown(text: str) -> str:
         if not rows:
             return match.group(0)
         md_rows = []
+        max_cols = 0
         for row in rows:
-            cells = cell_pattern.findall(row)
+            # 先把自闭合标签 <td/> 替换为 <td></td>，确保正则能匹配到空单元格
+            row_normalized = self_closing_pattern.sub(
+                lambda m: m.group(0).replace("/>", "></t" + m.group(0)[2] + ">"), row
+            )
+            cells = cell_pattern.findall(row_normalized)
             # 清理单元格内 HTML 标签和首尾空白
             cells = [re.sub(r"<[^>]+>", "", c).strip() for c in cells]
             if cells:
-                md_rows.append("| " + " | ".join(cells) + " |")
+                md_rows.append(cells)
+                max_cols = max(max_cols, len(cells))
         if not md_rows:
             return match.group(0)
+        # 补齐列数：所有行对齐到最大列数，缺失的单元格用空字符串填充
+        for cells in md_rows:
+            while len(cells) < max_cols:
+                cells.append("")
+        # 转为 Markdown 表格行
+        md_lines = ["| " + " | ".join(cells) + " |" for cells in md_rows]
         # 在第一行（表头）后插入分隔行 |---|---|...
-        if len(md_rows) >= 1:
-            col_count = md_rows[0].count("|") - 1
-            separator = "| " + " | ".join(["---"] * col_count) + " |"
-            md_rows.insert(1, separator)
-        return "\n".join(md_rows)
+        separator = "| " + " | ".join(["---"] * max_cols) + " |"
+        md_lines.insert(1, separator)
+        return "\n".join(md_lines)
 
     return table_pattern.sub(_convert_table, text)
 
@@ -590,6 +603,15 @@ async def _process_image_to_md(file_path):
                 f"image description may be truncated for: {file_path}, "
                 f"tail={stripped_tail[-20:]}"
             )
+
+        # 6. 保底检查：若清洗后仍含 HTML 表格标签，强制再转换一次
+        #    防止多轮推理中后续轮次把已转换的 Markdown 又变回 HTML
+        if "<table" in cleaned_text.lower():
+            logger.warning(
+                f"HTML table residue detected after cleaning for: {file_path}, "
+                f"forcing second conversion"
+            )
+            cleaned_text = _html_table_to_markdown(cleaned_text)
 
         # 写入 .md 文件：
         # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
