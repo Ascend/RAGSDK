@@ -2253,5 +2253,66 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
     return JSONResponse(content={"message": "merge completed", "stats": stats})
 
 
+class ReprocessFileParam(BaseModel):
+    """重新处理已入库文件的参数。"""
+    knowledge_name: str = "test"
+    filename: str  # 已入库文件名（basename，如 "test.md"）
+
+
+@app.post("/reprocess_file")
+async def reprocess_file(param: ReprocessFileParam):
+    """对已入库文件重新执行解析+入库+build_graph（跳过上传）。
+
+    用于前端预检命中同名文件后的"再次构建"场景：
+      1. 校验文件名在 upload_file_dir 下存在（磁盘文件还在）
+      2. 调用 knowledge_db.delete_file(filename) 删除旧入库记录
+         （向量+图谱节点+document记录），避免 check_document_exist 跳过
+      3. 复用现有 _parse_file_from_disk + _ingest_file 对磁盘文件重新处理
+
+    返回与 /upload_file 单文件结果一致的 {file, info, error_info} 结构。
+    """
+    logger.info(f"reprocess file: {param.filename}, knowledge_name: {param.knowledge_name}")
+    try:
+        # 1. 定位磁盘文件（路径穿越防护）
+        dest_path = os.path.abspath(os.path.normpath(
+            os.path.join(upload_file_dir, param.filename)))
+        upload_dir_abs = os.path.abspath(upload_file_dir)
+        if not dest_path.startswith(upload_dir_abs):
+            return JSONResponse(
+                status_code=HTTPStatus.BAD_REQUEST,
+                content={"error_info": "Invalid file path"},
+            )
+        if not os.path.exists(dest_path):
+            return JSONResponse(
+                status_code=HTTPStatus.NOT_FOUND,
+                content={"error_info": f"磁盘文件不存在: {param.filename}，请重新上传"},
+            )
+        file_size = os.path.getsize(dest_path)
+
+        # 2. 删除旧入库记录（向量+图谱节点+document）
+        #    复用 SDK 已暴露的 delete_file 方法，不改动 mx_rag/ 模块
+        knowledge_db = get_knowledge_db(param.knowledge_name)
+        if knowledge_db.check_document_exist(param.filename):
+            knowledge_db.delete_file(param.filename)
+            logger.info(f"deleted old record for {param.filename}, ready to reprocess")
+
+        # 3. 复用现有流程重新解析入库（_parse_file_from_disk 内部含 _parse_semaphore 限流；
+        #    _ingest_file 内部含 _ingest_lock 串行保护 + build_graph rollback 约定）
+        parse_result = await _parse_file_from_disk(
+            dest_path, file_size, param.knowledge_name, param.filename)
+        ingest_result = await _ingest_file(parse_result, param.knowledge_name)
+        return JSONResponse(content={
+            "file": ingest_result.get("file", param.filename),
+            "info": ingest_result.get("info"),
+            "error_info": ingest_result.get("error_info"),
+        })
+    except Exception as e:
+        logger.exception(f"reprocess failed for {param.filename}: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error_info": f"重新处理失败: {e}"},
+        )
+
+
 if __name__ == '__main__':
     uvicorn.run(app, host="0.0.0.0", port=8039)

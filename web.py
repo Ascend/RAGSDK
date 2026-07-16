@@ -2,6 +2,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 import requests
 import time
+import os
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -150,6 +151,70 @@ def _format_tooltip(node_name: str, attrs: dict) -> str:
         rows.append(f"{k}: {v}")
     attrs_text = "<br>".join(rows)
     return f"{header}<hr>{attrs_text}"
+
+
+# tooltip 美化样式：深色背景、圆角阴影、字号层级
+# 注入到 vis.js 容器内，覆盖默认白底黑字 tooltip
+_TOOLTIP_CSS = """
+<style>
+.vis-tooltip {
+    background: rgba(15, 23, 42, 0.95) !important;
+    color: #e2e8f0 !important;
+    border: 1px solid rgba(148, 163, 184, 0.3) !important;
+    border-radius: 8px !important;
+    padding: 10px 14px !important;
+    font-size: 13px !important;
+    line-height: 1.6 !important;
+    max-width: 320px !important;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.3) !important;
+}
+.vis-tooltip b { color: #60a5fa; font-weight: 600; }
+.vis-tooltip hr { border: none; border-top: 1px solid rgba(148, 163, 184, 0.3); margin: 6px 0; }
+</style>
+"""
+
+
+def _fix_tooltip_html(raw_html: str) -> str:
+    """修复 pyvis generate_html 对节点/边 title 的 HTML 转义。
+
+    pyvis 在将 nodes/edges 序列化为 JSON 时，可能将 <b>/<hr>/<br> 等
+    HTML 标签转义为 &lt;b&gt; 等实体，导致 vis.js tooltip 以纯文本形式
+    显示原始标签字符。此处仅在 "title": "..." 字段值中将白名单标签的
+    HTML 实体还原为原始标签，不影响其他 JSON 内容。
+
+    白名单仅包含无属性的 b/strong/hr/br，避免 XSS 风险。
+    若 pyvis 版本未发生转义，本函数为幂等空操作（无副作用）。
+    """
+    import re
+
+    # 匹配 "title": "..."，正确处理转义引号
+    _TITLE_PATTERN = re.compile(r'("title"\s*:\s*")((?:[^"\\]|\\.)*)(")')
+
+    def _unescape_title(m):
+        prefix, title_val, suffix = m.group(1), m.group(2), m.group(3)
+        # 仅还原白名单标签，避免 XSS
+        unescaped = (title_val
+                     .replace("&lt;b&gt;", "<b>")
+                     .replace("&lt;/b&gt;", "</b>")
+                     .replace("&lt;strong&gt;", "<strong>")
+                     .replace("&lt;/strong&gt;", "</strong>")
+                     .replace("&lt;hr&gt;", "<hr>")
+                     .replace("&lt;hr/&gt;", "<hr/>")
+                     .replace("&lt;br&gt;", "<br>")
+                     .replace("&lt;br/&gt;", "<br/>"))
+        return f"{prefix}{unescaped}{suffix}"
+
+    return _TITLE_PATTERN.sub(_unescape_title, raw_html)
+
+
+def _inject_tooltip_css(raw_html: str) -> str:
+    """在 pyvis 生成的 HTML 的 </head> 前注入 tooltip 美化样式。
+
+    若找不到 </head>，则前置注入（兜底）。
+    """
+    if "</head>" in raw_html:
+        return raw_html.replace("</head>", f"{_TOOLTIP_CSS}</head>", 1)
+    return _TOOLTIP_CSS + raw_html
 
 
 def _classify_relation(relation: str) -> str:
@@ -438,6 +503,124 @@ def _filter_supported_files(files):
     return supported, skipped
 
 
+# ==================== 上传辅助：流式传输 + 进度回调 ====================
+# MIME 类型映射（用于 multipart 上传的 Content-Type）
+_MIME_MAP = {
+    "txt": "text/plain", "md": "text/markdown",
+    "pdf": "application/pdf",
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png",
+    "mp4": "video/mp4", "avi": "video/x-msvideo", "mov": "video/quicktime",
+    "mkv": "video/x-matroska", "flv": "video/x-flv",
+    "wmv": "video/x-ms-wmv", "webm": "video/webm",
+    "zip": "application/zip", "tar": "application/x-tar",
+    "gz": "application/gzip", "tgz": "application/gzip",
+}
+
+
+def _guess_mime(filename: str) -> str:
+    """根据扩展名猜测 MIME 类型，未知类型返回 application/octet-stream。"""
+    ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    return _MIME_MAP.get(ext, "application/octet-stream")
+
+
+class _ProgressFileWrapper:
+    """包装 Streamlit UploadedFile，在 read() 时回调进度。
+
+    requests 构造 multipart body 时会通过 seek(0,2)/tell() 获取总大小，
+    再 seek(0) 回退，然后分块 read() 发送。包装器在 read() 时累加
+    已读字节数并通过回调上报，实现上传进度反馈。
+
+    使用普通 dict 作为线程间共享状态（非 session_state），避免与
+    Streamlit rerun 冲突；主线程负责所有 st.* 调用。
+    """
+
+    def __init__(self, file, progress_cb=None):
+        self._file = file
+        self._progress_cb = progress_cb
+        self._read_bytes = 0
+        # Streamlit UploadedFile 有 size 属性；BytesIO 无则 seek 末尾获取
+        try:
+            self._total = file.size
+        except AttributeError:
+            pos = file.tell()
+            file.seek(0, 2)
+            self._total = file.tell()
+            file.seek(pos)
+
+    def read(self, size=-1):
+        data = self._file.read(size)
+        if data:
+            self._read_bytes += len(data)
+            if self._progress_cb:
+                self._progress_cb(self._read_bytes, self._total)
+        return data
+
+    def seek(self, *args):
+        pos = self._file.seek(*args)
+        # 同步内部计数：seek(offset, whence)
+        #   whence=2 → 到末尾，read_bytes = total
+        #   whence=0 → 从开头计算，read_bytes = offset
+        #   whence=1 → 从当前位置计算，read_bytes 相应增减（不精确但够用）
+        whence = args[1] if len(args) >= 2 else 0
+        offset = args[0] if len(args) >= 1 else 0
+        if whence == 2:
+            self._read_bytes = self._total
+        elif whence == 0:
+            self._read_bytes = max(offset, 0)
+        # whence == 1 不调整，依赖 read() 累加
+        return pos
+
+    def tell(self):
+        return self._file.tell()
+
+
+# 服务器处理阶段的轮换文案（无真实进度时的友好提示）
+_PROCESSING_MESSAGES = [
+    "服务器正在解析文件（VLM/MinerU/切分）...",
+    "服务器正在提取实体与关系...",
+    "服务器正在构建知识图谱...",
+    "服务器正在写入向量数据库...",
+]
+
+
+def _do_upload_in_thread(to_upload_files, kn, upload_state):
+    """后台线程：执行流式上传请求，通过 upload_state 上报进度。
+
+    upload_state 为普通 dict，包含：
+      - uploaded_bytes: 已上传字节数（多文件聚合）
+      - total_bytes: 待上传总字节数
+      - done: 是否完成
+      - resp: requests.Response 或 None
+      - error: 异常信息字符串
+    """
+    try:
+        # 为每个文件构造带进度回调的包装器
+        wrapped_files = []
+        per_file_progress = [0] * len(to_upload_files)
+
+        def _make_cb(idx):
+            def _cb(read_bytes, total):
+                per_file_progress[idx] = read_bytes
+                upload_state["uploaded_bytes"] = sum(per_file_progress)
+            return _cb
+
+        for idx, f in enumerate(to_upload_files):
+            wrapped = _ProgressFileWrapper(f, _make_cb(idx))
+            wrapped_files.append(("files", (f.name, wrapped, _guess_mime(f.name))))
+
+        upload_state["resp"] = request(
+            "POST", "/upload_file", files=wrapped_files,
+            params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
+        )
+    except Exception as e:
+        upload_state["error"] = str(e)
+    finally:
+        upload_state["done"] = True
+
+
 def _render_graph(nodes: list, links: list, key_suffix: str = ""):
     """使用 pyvis 渲染交互式知识图谱。
 
@@ -498,6 +681,10 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
 
     try:
         html = net.generate_html(notebook=False)
+        # 修复 pyvis 对 tooltip title 的 HTML 转义，让 <b>/<hr>/<br> 正确渲染
+        html = _fix_tooltip_html(html)
+        # 注入 tooltip 美化样式（深色背景、圆角阴影）
+        html = _inject_tooltip_css(html)
         # 注入唯一标记触发 iframe 刷新
         import uuid
         unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
@@ -561,80 +748,231 @@ with tab_upload:
                         total = len(supported_files)
                         total_size_mb = sum(f.size for f in supported_files) / 1024 / 1024
                         # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
-                        progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
+                        progress_bar = st.progress(0.02, text="正在检查服务器已存在文件...")
                         status_container = st.status("批量上传任务进行中...", expanded=True)
                         time.sleep(0.2)  # 让初始状态渲染
 
-                        # ===== 阶段1：一次性上传所有文件到后端 =====
-                        status_container.update(label=f"正在上传 {total} 个文件到服务器...")
-                        progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
-                        time.sleep(0.1)
-
-                        # 构造多文件 payload，一次 POST 上传
-                        files_payload = [("files", (f.name, f.getvalue())) for f in supported_files]
-                        resp = request(
-                            "POST", "/upload_file", files=files_payload,
-                            params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
+                        # ===== 阶段0：预检——查询当前知识库已入库文件名 =====
+                        # 复用现有 /list_files 端点，不改动后端
+                        status_container.update(label="正在检查服务器已存在文件...")
+                        existing_resp = request(
+                            "POST", "/list_files",
+                            json={"knowledge_name": kn}, timeout=30,
                         )
-
-                        # 上传完成，进入解析入库等待阶段
-                        progress_bar.progress(0.50, text=f"服务器正在并行解析 {total} 个文件，请耐心等待...")
-                        status_container.update(label=f"服务器正在并行解析 {total} 个文件（解析阶段并行，入库阶段顺序执行）...")
-
-                        all_details = []
-                        success_count = 0
-                        fail_count = 0
-
-                        if resp is not None and resp.status_code < 300:
+                        existing_files = set()
+                        if existing_resp is not None and existing_resp.status_code < 300:
                             try:
-                                data = resp.json()
-                                all_details = data.get("details", [])
-                                success_count = sum(1 for d in all_details if d.get("error_info") is None)
-                                fail_count = len(all_details) - success_count
-                                status_container.write(
-                                    f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
-                                )
+                                existing_files = set(existing_resp.json())
                             except ValueError:
-                                all_details.append({
-                                    "file": "批量上传", "info": resp.text, "error_info": None
-                                })
-                                success_count = 1
-                                status_container.write("批量上传完成")
-                        else:
-                            err_msg = "连接失败"
-                            if resp is not None:
-                                try:
-                                    resp_json = resp.json()
-                                    details = resp_json.get("details", [])
-                                    if details:
-                                        err_msg = details[0].get("error_info") or \
-                                                 resp_json.get("error_info") or \
-                                                 resp_json.get("error") or \
-                                                 resp_json.get("detail") or \
-                                                 resp.text
-                                    else:
-                                        err_msg = resp_json.get("error_info") or \
-                                                 resp_json.get("error") or \
-                                                 resp_json.get("detail") or \
-                                                 resp.text
-                                except (ValueError, AttributeError):
-                                    err_msg = resp.text
-                            all_details.append({
-                                "file": "批量上传", "info": None,
-                                "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
-                                              f"[后端地址: {api_base()}]: {err_msg}"
-                            })
-                            fail_count = total
-                            status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+                                pass  # 预检失败，静默回退到全部上传
 
-                        # ===== 阶段2：全部完成 =====
+                        # 分类：已存在（走 /reprocess_file）vs 待上传（走 /upload_file）
+                        # 对 f.name 取 basename，与后端 check_document_exist 对齐
+                        to_reprocess_files = []  # 已存在文件名（basename）
+                        to_upload_files = []     # 未命中的 UploadedFile 对象
+                        for f in supported_files:
+                            fname_base = os.path.basename(f.name)
+                            if fname_base in existing_files:
+                                to_reprocess_files.append(fname_base)
+                            else:
+                                to_upload_files.append(f)
+
+                        reprocess_results = []
+                        # ===== 阶段1：对已存在文件触发重新构建（跳过上传） =====
+                        if to_reprocess_files:
+                            st.info(
+                                f"检测到 {len(to_reprocess_files)} 个文件已存在于服务器，跳过上传，直接重新构建：\n"
+                                + "\n".join(f"- `{n}`" for n in to_reprocess_files[:10])
+                                + (f"\n... 等共 {len(to_reprocess_files)} 个" if len(to_reprocess_files) > 10 else "")
+                            )
+                            progress_bar.progress(0.05, text=f"正在重新构建 {len(to_reprocess_files)} 个已存在文件...")
+                            for fname in to_reprocess_files:
+                                status_container.write(f"正在重新构建: `{fname}` ...")
+                                rep_resp = request(
+                                    "POST", "/reprocess_file",
+                                    json={"knowledge_name": kn, "filename": fname},
+                                    timeout=UPLOAD_TIMEOUT,
+                                )
+                                if rep_resp is not None and rep_resp.status_code < 300:
+                                    try:
+                                        r = rep_resp.json()
+                                        reprocess_results.append({
+                                            "file": r.get("file", fname),
+                                            "info": r.get("info"),
+                                            "error_info": r.get("error_info"),
+                                        })
+                                    except ValueError:
+                                        reprocess_results.append({
+                                            "file": fname, "info": None,
+                                            "error_info": "响应解析失败",
+                                        })
+                                else:
+                                    err = "连接失败"
+                                    if rep_resp is not None:
+                                        try:
+                                            err = rep_resp.json().get("error_info") or rep_resp.text
+                                        except (ValueError, AttributeError):
+                                            err = rep_resp.text
+                                    reprocess_results.append({
+                                        "file": fname, "info": None,
+                                        "error_info": f"重新构建失败: {err[:100]}",
+                                    })
+                                status_container.write(
+                                    f"  ✓ 完成: `{fname}`"
+                                    if reprocess_results[-1].get("error_info") is None
+                                    else f"  ✗ 失败: `{fname}` - {reprocess_results[-1]['error_info'][:60]}"
+                                )
+
+                        # ===== 阶段2：对未命中文件执行流式上传（后台线程 + 主线程轮询进度） =====
+                        upload_total = len(to_upload_files)
+                        upload_details = []
+                        upload_success_count = 0
+                        upload_fail_count = 0
+
+                        if upload_total == 0:
+                            # 所有文件均已存在，无需上传
+                            if to_reprocess_files:
+                                progress_bar.progress(
+                                    0.95,
+                                    text=f"所有文件已存在，已完成 {len(to_reprocess_files)} 个重新构建",
+                                )
+                        else:
+                            import threading
+                            upload_size_bytes = sum(f.size for f in to_upload_files)
+                            upload_size_mb = upload_size_bytes / 1024 / 1024
+                            status_container.update(
+                                label=f"正在上传 {upload_total} 个新文件到服务器（共 {upload_size_mb:.2f} MB）..."
+                            )
+                            progress_bar.progress(
+                                0.10,
+                                text=f"正在上传 {upload_total} 个文件（共 {upload_size_mb:.2f} MB）...",
+                            )
+                            time.sleep(0.1)
+
+                            # 启动后台线程执行流式上传（避免阻塞 UI）
+                            upload_state = {
+                                "uploaded_bytes": 0,
+                                "total_bytes": upload_size_bytes,
+                                "done": False,
+                                "resp": None,
+                                "error": None,
+                            }
+                            thread = threading.Thread(
+                                target=_do_upload_in_thread,
+                                args=(to_upload_files, kn, upload_state),
+                                daemon=True,
+                            )
+                            thread.start()
+
+                            # 主线程轮询更新进度条（上传阶段 0.10→0.45，处理阶段 0.55→0.90）
+                            processing_start_time = None
+                            msg_idx = 0
+                            while not upload_state["done"]:
+                                uploaded = upload_state["uploaded_bytes"]
+                                total_b = upload_state["total_bytes"]
+                                if total_b > 0 and uploaded < total_b:
+                                    # 上传阶段：按实际字节数推进 0.10→0.45
+                                    pct = 0.10 + 0.35 * (uploaded / total_b)
+                                    progress_bar.progress(
+                                        min(pct, 0.45),
+                                        text=(f"正在上传 {uploaded/1048576:.1f}/"
+                                              f"{total_b/1048576:.1f} MB..."),
+                                    )
+                                    time.sleep(0.3)
+                                else:
+                                    # 服务器处理阶段：无真实进度，轮换文案缓慢推进 0.55→0.90
+                                    if processing_start_time is None:
+                                        processing_start_time = time.time()
+                                        status_container.update(
+                                            label=f"服务器正在并行解析 {upload_total} 个文件（解析阶段并行，入库阶段顺序执行）...",
+                                        )
+                                    elapsed = time.time() - processing_start_time
+                                    # 缓慢推进，30 秒到 0.90（假进度，仅作友好提示）
+                                    pct = min(0.55 + 0.35 * (elapsed / 30.0), 0.90)
+                                    msg = _PROCESSING_MESSAGES[msg_idx % len(_PROCESSING_MESSAGES)]
+                                    progress_bar.progress(pct, text=msg)
+                                    msg_idx += 1
+                                    time.sleep(3)
+
+                            thread.join(timeout=5)
+
+                            # 上传完成，处理响应
+                            resp = upload_state.get("resp")
+                            upload_error = upload_state.get("error")
+                            progress_bar.progress(
+                                0.50,
+                                text=f"服务器正在并行解析 {upload_total} 个文件，请耐心等待...",
+                            )
+                            status_container.update(
+                                label=f"服务器正在并行解析 {upload_total} 个文件（解析阶段并行，入库阶段顺序执行）...",
+                            )
+
+                            if upload_error is not None:
+                                upload_details.append({
+                                    "file": "批量上传", "info": None,
+                                    "error_info": f"上传异常: {upload_error}",
+                                })
+                                upload_fail_count = upload_total
+                                status_container.write(f"✗ 批量上传异常: {upload_error[:80]}")
+                            elif resp is not None and resp.status_code < 300:
+                                try:
+                                    data = resp.json()
+                                    upload_details = data.get("details", [])
+                                    upload_success_count = sum(
+                                        1 for d in upload_details if d.get("error_info") is None
+                                    )
+                                    upload_fail_count = len(upload_details) - upload_success_count
+                                    status_container.write(
+                                        f"服务器处理完成：{upload_success_count}/{len(upload_details)} 个文件成功"
+                                    )
+                                except ValueError:
+                                    upload_details.append({
+                                        "file": "批量上传", "info": resp.text, "error_info": None
+                                    })
+                                    upload_success_count = 1
+                                    status_container.write("批量上传完成")
+                            else:
+                                err_msg = "连接失败"
+                                if resp is not None:
+                                    try:
+                                        resp_json = resp.json()
+                                        details = resp_json.get("details", [])
+                                        if details:
+                                            err_msg = (details[0].get("error_info")
+                                                       or resp_json.get("error_info")
+                                                       or resp_json.get("error")
+                                                       or resp_json.get("detail")
+                                                       or resp.text)
+                                        else:
+                                            err_msg = (resp_json.get("error_info")
+                                                       or resp_json.get("error")
+                                                       or resp_json.get("detail")
+                                                       or resp.text)
+                                    except (ValueError, AttributeError):
+                                        err_msg = resp.text
+                                upload_details.append({
+                                    "file": "批量上传", "info": None,
+                                    "error_info": (f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
+                                                   f"[后端地址: {api_base()}]: {err_msg}"),
+                                })
+                                upload_fail_count = upload_total
+                                status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+
+                        # ===== 阶段3：聚合结果 =====
+                        all_details = upload_details + reprocess_results
+                        success_count = sum(1 for d in all_details if d.get("error_info") is None)
+                        fail_count = len(all_details) - success_count
+                        reprocess_count = len(reprocess_results)
+
                         progress_bar.progress(
                             1.0,
-                            text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
+                            text=(f"全部完成：{success_count}/{len(all_details)} 成功 / "
+                                  f"{fail_count} 失败 / {reprocess_count} 重新构建"),
                         )
                         status_container.update(
-                            label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
-                            state="complete"
+                            label=(f"任务完成：{success_count}/{len(all_details)} 成功 / "
+                                   f"{fail_count} 失败 / {reprocess_count} 重新构建"),
+                            state="complete",
                         )
                         time.sleep(0.4)
 
@@ -643,11 +981,14 @@ with tab_upload:
                         # ===== 结果汇总展示 =====
                         if fail_count > 0:
                             st.warning(
-                                f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
-                                f"请在下方查看失败文件的详细原因。"
+                                f"任务完成：{success_count} 成功，{fail_count} 失败，"
+                                f"{reprocess_count} 重新构建。请在下方查看详情。"
                             )
                         else:
-                            st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
+                            st.success(
+                                f"任务完成：{success_count}/{len(all_details)} 全部成功"
+                                + (f"，{reprocess_count} 个重新构建" if reprocess_count else "")
+                            )
 
                         # 展示各文件结果（含失败文字说明）
                         st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
@@ -656,11 +997,14 @@ with tab_upload:
                             info = item.get("info")
                             err = item.get("error_info")
                             has_archive = item.get("archive_details", False)
+                            # 标记重新构建的条目
+                            is_reprocessed = fname in to_reprocess_files
+                            tag = "（重新构建）" if is_reprocessed else ""
                             if err is None:
-                                st.success(f'`{fname}`：{info}')
+                                st.success(f'`{fname}`{tag}：{info}')
                             else:
                                 # 失败文件给出明确的文字说明
-                                st.error(f'`{fname}`：{err}')
+                                st.error(f'`{fname}`{tag}：{err}')
                             if has_archive:
                                 st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
         else:
