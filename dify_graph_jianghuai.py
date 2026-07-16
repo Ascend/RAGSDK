@@ -106,15 +106,15 @@ CONFIG = {
     # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
     "video": {
         "enabled": True,
-        "service_url": "http://192.168.9.146:8001",
-        # "base_timeout": 300,
-        # "per_mb_timeout": 0.5,
-        # "max_timeout": 3600,
-        # "max_retries": 2,
-        # "retry_delay": 5.0,
-        # "segment_interval": 2.0,
-        # "sample_fps": 1.0,
-        # "concurrency": 3,
+        "service_url": "http://192.168.9.144:8001",
+        "base_timeout": 300,
+        "per_mb_timeout": 0.5,
+        "max_timeout": 3600,
+        "max_retries": 2,
+        "retry_delay": 5.0,
+        "segment_interval": 2.0,
+        "sample_fps": 1.0,
+        "concurrency": 3,
         # 路径映射：本地上传路径 → 视频服务可访问路径
         # 部署现状：ragsdk 在 146，上传目录 /home/data/files；视频服务在 144，
         # 同一共享存储在 144 侧挂载为 /home/yym（与 curl 实测一致）。
@@ -123,7 +123,7 @@ CONFIG = {
         # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
         "path_mapping": {
             "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/yym/VideoRAG/data",
+            "remote_prefix": "/home/yym",
         },
     },
 }
@@ -1768,12 +1768,10 @@ class ListFileParam(BaseModel):
 
 @app.post("/list_files")
 async def list_files(param: ListFileParam):
-    logger.info(f"[DIAG:list_files] received request, knowledge_name='{param.knowledge_name}'")
+    logger.info("start to list all file")
     knowledge_db = get_knowledge_db(param.knowledge_name)
     docs = knowledge_db.get_all_documents()
     files = [doc.document_name for doc in docs]
-    logger.info(f"[DIAG:list_files] returning {len(files)} files: {files[:10]}"
-                + ("..." if len(files) > 10 else ""))
     return JSONResponse(content=files)
 
 
@@ -2253,109 +2251,6 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
     }
     logger.info(f"merge completed: {stats}")
     return JSONResponse(content={"message": "merge completed", "stats": stats})
-
-
-class ReprocessFileParam(BaseModel):
-    """重新处理已入库文件的参数。"""
-    knowledge_name: str = "test"
-    filename: str  # 已入库文件名（basename，如 "test.md"）
-
-
-@app.post("/reprocess_file")
-async def reprocess_file(param: ReprocessFileParam):
-    """对已入库文件重新执行解析+入库+build_graph（跳过上传）。
-
-    用于前端预检命中同名文件后的"再次构建"场景：
-      1. 校验文件名在 upload_file_dir 下存在（磁盘文件还在）
-      2. 按 stem 匹配删除旧入库记录（向量+图谱节点+document记录），
-         避免 check_document_exist 跳过。
-         不同文件类型入库时 document_name 可能与原始名不同：
-           - 图片 yui.jpg → 入库 yui.md
-           - PDF  doc.pdf → 入库 doc.md
-           - 视频 video.mp4 → 入库 video.mp4
-         用 stem 匹配可统一覆盖所有情况。
-      3. 复用现有 _parse_file_from_disk + _ingest_file 对磁盘文件重新处理
-
-    返回与 /upload_file 单文件结果一致的 {file, info, error_info} 结构。
-    """
-    logger.info(f"[DIAG:reprocess_file] received: knowledge_name='{param.knowledge_name}', "
-                f"filename='{param.filename}'")
-    try:
-        # 1. 定位磁盘文件（路径穿越防护）
-        dest_path = os.path.abspath(os.path.normpath(
-            os.path.join(upload_file_dir, param.filename)))
-        upload_dir_abs = os.path.abspath(upload_file_dir)
-        logger.info(f"[DIAG:reprocess_file] dest_path='{dest_path}', "
-                    f"upload_dir_abs='{upload_dir_abs}', "
-                    f"exists={os.path.exists(dest_path)}")
-        if not dest_path.startswith(upload_dir_abs):
-            logger.warning(f"[DIAG:reprocess_file] path traversal blocked: {param.filename}")
-            return JSONResponse(
-                status_code=HTTPStatus.BAD_REQUEST,
-                content={"error_info": "Invalid file path"},
-            )
-        if not os.path.exists(dest_path):
-            logger.warning(f"[DIAG:reprocess_file] disk file not found: {dest_path}")
-            return JSONResponse(
-                status_code=HTTPStatus.NOT_FOUND,
-                content={"error_info": f"磁盘文件不存在: {param.filename}，请重新上传"},
-            )
-        file_size = os.path.getsize(dest_path)
-        logger.info(f"[DIAG:reprocess_file] file_size={file_size} bytes")
-
-        # 2. 删除旧入库记录（向量+图谱节点+document）
-        #    不同文件类型入库时 document_name 可能与原始名不同：
-        #      - 图片 yui.jpg → 入库 yui.md
-        #      - PDF  doc.pdf → 入库 doc.md
-        #      - 视频 video.mp4 → 入库 video.mp4
-        #    用 stem 匹配：删除所有 stem 与传入文件名 stem 相同的 document
-        knowledge_db = get_knowledge_db(param.knowledge_name)
-        input_stem = os.path.splitext(param.filename)[0]
-        # 获取所有已入库文档，找出 stem 匹配的
-        all_docs = knowledge_db.get_all_documents()
-        doc_names_to_delete = [
-            doc.document_name for doc in all_docs
-            if os.path.splitext(doc.document_name)[0] == input_stem
-        ]
-        logger.info(f"[DIAG:reprocess_file] input_stem='{input_stem}', "
-                    f"doc_names_to_delete={doc_names_to_delete}")
-
-        deleted_any = False
-        for doc_name in doc_names_to_delete:
-            exist_before = knowledge_db.check_document_exist(doc_name)
-            logger.info(f"[DIAG:reprocess_file] check_document_exist('{doc_name}') before delete: {exist_before}")
-            if exist_before:
-                knowledge_db.delete_file(doc_name)
-                deleted_any = True
-                logger.info(f"[DIAG:reprocess_file] deleted old record for '{doc_name}'")
-                exist_after = knowledge_db.check_document_exist(doc_name)
-                logger.info(f"[DIAG:reprocess_file] check_document_exist('{doc_name}') after delete: {exist_after}")
-        if not deleted_any:
-            logger.warning(f"[DIAG:reprocess_file] no existing record found to delete for {param.filename}")
-
-        # 3. 复用现有流程重新解析入库（_parse_file_from_disk 内部含 _parse_semaphore 限流；
-        #    _ingest_file 内部含 _ingest_lock 串行保护 + build_graph rollback 约定）
-        #    传入原始 filename（如 yui.jpg），_parse_file_from_disk 内部会再次走图片→md 流程
-        logger.info(f"[DIAG:reprocess_file] calling _parse_file_from_disk...")
-        parse_result = await _parse_file_from_disk(
-            dest_path, file_size, param.knowledge_name, param.filename)
-        logger.info(f"[DIAG:reprocess_file] parse_result: skipped={parse_result.get('skipped')}, "
-                    f"error={parse_result.get('error_info')}")
-        logger.info(f"[DIAG:reprocess_file] calling _ingest_file...")
-        ingest_result = await _ingest_file(parse_result, param.knowledge_name)
-        logger.info(f"[DIAG:reprocess_file] ingest_result: file={ingest_result.get('file')}, "
-                    f"error={ingest_result.get('error_info')}")
-        return JSONResponse(content={
-            "file": ingest_result.get("file", param.filename),
-            "info": ingest_result.get("info"),
-            "error_info": ingest_result.get("error_info"),
-        })
-    except Exception as e:
-        logger.exception(f"[DIAG:reprocess_file] failed for {param.filename}: {e}")
-        return JSONResponse(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content={"error_info": f"重新处理失败: {e}"},
-        )
 
 
 if __name__ == '__main__':
