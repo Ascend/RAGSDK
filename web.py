@@ -175,33 +175,36 @@ _TOOLTIP_CSS = """
 
 
 def _fix_tooltip_html(raw_html: str) -> str:
-    """修复 pyvis generate_html 对节点/边 title 的 HTML 转义。
+    """修复 pyvis generate_html 对节点/边 title 的转义，让 HTML 标签正确渲染。
 
-    pyvis 在将 nodes/edges 序列化为 JSON 时，可能将 <b>/<hr>/<br> 等
-    HTML 标签转义为 &lt;b&gt; 等实体，导致 vis.js tooltip 以纯文本形式
-    显示原始标签字符。此处仅在 "title": "..." 字段值中将白名单标签的
-    HTML 实体还原为原始标签，不影响其他 JSON 内容。
+    pyvis 0.3.2 实测行为：generate_html() 将 nodes/edges 序列化为 JSON 时，
+    通过 json.dumps(ensure_ascii=True) 把 < > 等字符转为 \\u003c \\u003e
+    Unicode 转义（而非 &lt; &gt; HTML 实体），同时中文字符也被转为 \\uXXXX。
+    vis.js 读取 JSON 后以 innerHTML 渲染 title，\\u003c 会被浏览器解析为 <，
+    但因整体是 JSON 字符串赋值，标签仍以纯文本显示。
 
-    白名单仅包含无属性的 b/strong/hr/br，避免 XSS 风险。
+    修复策略：定位 "title": "..." 字段值，将白名单标签的 Unicode 转义
+    (\\u003cb\\u003e 等) 还原为原始 <b> 标签。仅处理白名单标签避免 XSS。
     若 pyvis 版本未发生转义，本函数为幂等空操作（无副作用）。
     """
     import re
 
-    # 匹配 "title": "..."，正确处理转义引号
+    # 匹配 "title": "..."，正确处理 JSON 转义引号
     _TITLE_PATTERN = re.compile(r'("title"\s*:\s*")((?:[^"\\]|\\.)*)(")')
 
     def _unescape_title(m):
         prefix, title_val, suffix = m.group(1), m.group(2), m.group(3)
+        # 还原 pyvis 的 Unicode 转义：< = \u003c, > = \u003e
         # 仅还原白名单标签，避免 XSS
         unescaped = (title_val
-                     .replace("&lt;b&gt;", "<b>")
-                     .replace("&lt;/b&gt;", "</b>")
-                     .replace("&lt;strong&gt;", "<strong>")
-                     .replace("&lt;/strong&gt;", "</strong>")
-                     .replace("&lt;hr&gt;", "<hr>")
-                     .replace("&lt;hr/&gt;", "<hr/>")
-                     .replace("&lt;br&gt;", "<br>")
-                     .replace("&lt;br/&gt;", "<br/>"))
+                     .replace(r"\u003cb\u003e", "<b>")
+                     .replace(r"\u003c/b\u003e", "</b>")
+                     .replace(r"\u003cstrong\u003e", "<strong>")
+                     .replace(r"\u003c/strong\u003e", "</strong>")
+                     .replace(r"\u003chr\u003e", "<hr>")
+                     .replace(r"\u003chr/\u003e", "<hr/>")
+                     .replace(r"\u003cbr\u003e", "<br>")
+                     .replace(r"\u003cbr/\u003e", "<br/>"))
         return f"{prefix}{unescaped}{suffix}"
 
     return _TITLE_PATTERN.sub(_unescape_title, raw_html)
@@ -760,11 +763,35 @@ with tab_upload:
                             json={"knowledge_name": kn}, timeout=30,
                         )
                         existing_files = set()
+                        precheck_ok = False
                         if existing_resp is not None and existing_resp.status_code < 300:
                             try:
-                                existing_files = set(existing_resp.json())
-                            except ValueError:
-                                pass  # 预检失败，静默回退到全部上传
+                                resp_data = existing_resp.json()
+                                # /list_files 返回文件名列表 ["a.md", "b.pdf", ...]
+                                if isinstance(resp_data, list):
+                                    existing_files = set(resp_data)
+                                    precheck_ok = True
+                                else:
+                                    # 异常结构，记录但不阻塞
+                                    status_container.write(
+                                        f"⚠ 预检响应结构异常: {str(resp_data)[:80]}"
+                                    )
+                            except ValueError as e:
+                                status_container.write(f"⚠ 预检响应解析失败: {e}")
+                        else:
+                            # 预检请求失败，显示原因（不静默，便于排查）
+                            err_detail = "连接失败"
+                            if existing_resp is not None:
+                                err_detail = f"HTTP {existing_resp.status_code}: {existing_resp.text[:80]}"
+                            status_container.write(f"⚠ 预检失败，回退到全部上传: {err_detail}")
+
+                        # 诊断输出：显示已入库文件名，便于排查比对
+                        if precheck_ok:
+                            status_container.write(
+                                f"服务器已入库 {len(existing_files)} 个文件: "
+                                + (", ".join(sorted(existing_files)[:5]) if existing_files else "(空)")
+                                + ("..." if len(existing_files) > 5 else "")
+                            )
 
                         # 分类：已存在（走 /reprocess_file）vs 待上传（走 /upload_file）
                         # 对 f.name 取 basename，与后端 check_document_exist 对齐
@@ -772,7 +799,7 @@ with tab_upload:
                         to_upload_files = []     # 未命中的 UploadedFile 对象
                         for f in supported_files:
                             fname_base = os.path.basename(f.name)
-                            if fname_base in existing_files:
+                            if precheck_ok and fname_base in existing_files:
                                 to_reprocess_files.append(fname_base)
                             else:
                                 to_upload_files.append(f)
