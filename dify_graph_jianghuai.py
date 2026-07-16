@@ -106,15 +106,15 @@ CONFIG = {
     # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
     "video": {
         "enabled": True,
-        "service_url": "http://192.168.9.144:8001",
-        "base_timeout": 300,
-        "per_mb_timeout": 0.5,
-        "max_timeout": 3600,
-        "max_retries": 2,
-        "retry_delay": 5.0,
-        "segment_interval": 2.0,
-        "sample_fps": 1.0,
-        "concurrency": 3,
+        "service_url": "http://192.168.9.146:8001",
+        # "base_timeout": 300,
+        # "per_mb_timeout": 0.5,
+        # "max_timeout": 3600,
+        # "max_retries": 2,
+        # "retry_delay": 5.0,
+        # "segment_interval": 2.0,
+        # "sample_fps": 1.0,
+        # "concurrency": 3,
         # 路径映射：本地上传路径 → 视频服务可访问路径
         # 部署现状：ragsdk 在 146，上传目录 /home/data/files；视频服务在 144，
         # 同一共享存储在 144 侧挂载为 /home/yym（与 curl 实测一致）。
@@ -123,7 +123,7 @@ CONFIG = {
         # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
         "path_mapping": {
             "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/yym",
+            "remote_prefix": "/home/yym/VideoRAG/data",
         },
     },
 }
