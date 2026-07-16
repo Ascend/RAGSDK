@@ -1768,10 +1768,12 @@ class ListFileParam(BaseModel):
 
 @app.post("/list_files")
 async def list_files(param: ListFileParam):
-    logger.info("start to list all file")
+    logger.info(f"[DIAG:list_files] received request, knowledge_name='{param.knowledge_name}'")
     knowledge_db = get_knowledge_db(param.knowledge_name)
     docs = knowledge_db.get_all_documents()
     files = [doc.document_name for doc in docs]
+    logger.info(f"[DIAG:list_files] returning {len(files)} files: {files[:10]}"
+                + ("..." if len(files) > 10 else ""))
     return JSONResponse(content=files)
 
 
@@ -2271,43 +2273,61 @@ async def reprocess_file(param: ReprocessFileParam):
 
     返回与 /upload_file 单文件结果一致的 {file, info, error_info} 结构。
     """
-    logger.info(f"reprocess file: {param.filename}, knowledge_name: {param.knowledge_name}")
+    logger.info(f"[DIAG:reprocess_file] received: knowledge_name='{param.knowledge_name}', "
+                f"filename='{param.filename}'")
     try:
         # 1. 定位磁盘文件（路径穿越防护）
         dest_path = os.path.abspath(os.path.normpath(
             os.path.join(upload_file_dir, param.filename)))
         upload_dir_abs = os.path.abspath(upload_file_dir)
+        logger.info(f"[DIAG:reprocess_file] dest_path='{dest_path}', "
+                    f"upload_dir_abs='{upload_dir_abs}', "
+                    f"exists={os.path.exists(dest_path)}")
         if not dest_path.startswith(upload_dir_abs):
+            logger.warning(f"[DIAG:reprocess_file] path traversal blocked: {param.filename}")
             return JSONResponse(
                 status_code=HTTPStatus.BAD_REQUEST,
                 content={"error_info": "Invalid file path"},
             )
         if not os.path.exists(dest_path):
+            logger.warning(f"[DIAG:reprocess_file] disk file not found: {dest_path}")
             return JSONResponse(
                 status_code=HTTPStatus.NOT_FOUND,
                 content={"error_info": f"磁盘文件不存在: {param.filename}，请重新上传"},
             )
         file_size = os.path.getsize(dest_path)
+        logger.info(f"[DIAG:reprocess_file] file_size={file_size} bytes")
 
         # 2. 删除旧入库记录（向量+图谱节点+document）
         #    复用 SDK 已暴露的 delete_file 方法，不改动 mx_rag/ 模块
         knowledge_db = get_knowledge_db(param.knowledge_name)
-        if knowledge_db.check_document_exist(param.filename):
+        exist_before = knowledge_db.check_document_exist(param.filename)
+        logger.info(f"[DIAG:reprocess_file] check_document_exist before delete: {exist_before}")
+        if exist_before:
             knowledge_db.delete_file(param.filename)
-            logger.info(f"deleted old record for {param.filename}, ready to reprocess")
+            logger.info(f"[DIAG:reprocess_file] deleted old record for {param.filename}, ready to reprocess")
+            # 验证删除是否生效
+            exist_after = knowledge_db.check_document_exist(param.filename)
+            logger.info(f"[DIAG:reprocess_file] check_document_exist after delete: {exist_after}")
 
         # 3. 复用现有流程重新解析入库（_parse_file_from_disk 内部含 _parse_semaphore 限流；
         #    _ingest_file 内部含 _ingest_lock 串行保护 + build_graph rollback 约定）
+        logger.info(f"[DIAG:reprocess_file] calling _parse_file_from_disk...")
         parse_result = await _parse_file_from_disk(
             dest_path, file_size, param.knowledge_name, param.filename)
+        logger.info(f"[DIAG:reprocess_file] parse_result: skipped={parse_result.get('skipped')}, "
+                    f"error={parse_result.get('error_info')}")
+        logger.info(f"[DIAG:reprocess_file] calling _ingest_file...")
         ingest_result = await _ingest_file(parse_result, param.knowledge_name)
+        logger.info(f"[DIAG:reprocess_file] ingest_result: file={ingest_result.get('file')}, "
+                    f"error={ingest_result.get('error_info')}")
         return JSONResponse(content={
             "file": ingest_result.get("file", param.filename),
             "info": ingest_result.get("info"),
             "error_info": ingest_result.get("error_info"),
         })
     except Exception as e:
-        logger.exception(f"reprocess failed for {param.filename}: {e}")
+        logger.exception(f"[DIAG:reprocess_file] failed for {param.filename}: {e}")
         return JSONResponse(
             status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             content={"error_info": f"重新处理失败: {e}"},

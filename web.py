@@ -758,15 +758,22 @@ with tab_upload:
                         # ===== 阶段0：预检——查询当前知识库已入库文件名 =====
                         # 复用现有 /list_files 端点，不改动后端
                         status_container.update(label="正在检查服务器已存在文件...")
+                        print(f"[DIAG:upload] 预检开始: knowledge_name='{kn}'", flush=True)
                         existing_resp = request(
                             "POST", "/list_files",
                             json={"knowledge_name": kn}, timeout=30,
                         )
+                        print(f"[DIAG:upload] /list_files 响应: "
+                              f"resp is None={existing_resp is None}, "
+                              f"status={existing_resp.status_code if existing_resp else 'N/A'}",
+                              flush=True)
                         existing_files = set()
                         precheck_ok = False
                         if existing_resp is not None and existing_resp.status_code < 300:
                             try:
                                 resp_data = existing_resp.json()
+                                print(f"[DIAG:upload] /list_files 响应数据类型={type(resp_data).__name__}, "
+                                      f"内容前100字符={str(resp_data)[:100]}", flush=True)
                                 # /list_files 返回文件名列表 ["a.md", "b.pdf", ...]
                                 if isinstance(resp_data, list):
                                     existing_files = set(resp_data)
@@ -778,12 +785,14 @@ with tab_upload:
                                     )
                             except ValueError as e:
                                 status_container.write(f"⚠ 预检响应解析失败: {e}")
+                                print(f"[DIAG:upload] /list_files JSON 解析失败: {e}", flush=True)
                         else:
                             # 预检请求失败，显示原因（不静默，便于排查）
                             err_detail = "连接失败"
                             if existing_resp is not None:
                                 err_detail = f"HTTP {existing_resp.status_code}: {existing_resp.text[:80]}"
                             status_container.write(f"⚠ 预检失败，回退到全部上传: {err_detail}")
+                            print(f"[DIAG:upload] 预检失败: {err_detail}", flush=True)
 
                         # 诊断输出：显示已入库文件名，便于排查比对
                         if precheck_ok:
@@ -792,6 +801,8 @@ with tab_upload:
                                 + (", ".join(sorted(existing_files)[:5]) if existing_files else "(空)")
                                 + ("..." if len(existing_files) > 5 else "")
                             )
+                            print(f"[DIAG:upload] 预检成功: 已入库 {len(existing_files)} 个文件 = {sorted(existing_files)}",
+                                  flush=True)
 
                         # 分类：已存在（走 /reprocess_file）vs 待上传（走 /upload_file）
                         # 对 f.name 取 basename，与后端 check_document_exist 对齐
@@ -799,10 +810,17 @@ with tab_upload:
                         to_upload_files = []     # 未命中的 UploadedFile 对象
                         for f in supported_files:
                             fname_base = os.path.basename(f.name)
-                            if precheck_ok and fname_base in existing_files:
+                            hit = precheck_ok and fname_base in existing_files
+                            print(f"[DIAG:upload] 文件比对: f.name='{f.name}', "
+                                  f"basename='{fname_base}', hit={hit}", flush=True)
+                            if hit:
                                 to_reprocess_files.append(fname_base)
                             else:
                                 to_upload_files.append(f)
+
+                        print(f"[DIAG:upload] 分类结果: "
+                              f"to_reprocess={to_reprocess_files}, "
+                              f"to_upload={[f.name for f in to_upload_files]}", flush=True)
 
                         reprocess_results = []
                         # ===== 阶段1：对已存在文件触发重新构建（跳过上传） =====
