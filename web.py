@@ -805,14 +805,27 @@ with tab_upload:
                                   flush=True)
 
                         # 分类：已存在（走 /reprocess_file）vs 待上传（走 /upload_file）
-                        # 对 f.name 取 basename，与后端 check_document_exist 对齐
-                        to_reprocess_files = []  # 已存在文件名（basename）
+                        # 比对策略：按文件名 stem（去扩展名）匹配
+                        #   原因：后端对不同文件类型会做转换，入库的 document_name 可能与原始名不同：
+                        #     - 图片 yui.jpg → _process_image_to_md → 入库 yui.md
+                        #     - PDF  doc.pdf → MinerU 解析      → 入库 doc.md
+                        #     - 视频 video.mp4 → 不转换          → 入库 video.mp4
+                        #     - 文档 test.md → 不转换            → 入库 test.md
+                        #   用 stem 匹配可统一覆盖所有情况：
+                        #     yui.jpg(stem=yui) ↔ yui.md(stem=yui) ✓
+                        #     doc.pdf(stem=doc) ↔ doc.md(stem=doc) ✓
+                        #     video.mp4(stem=video) ↔ video.mp4(stem=video) ✓
+                        from pathlib import Path as _Path
+                        existing_stems = {_Path(f).stem for f in existing_files}
+                        to_reprocess_files = []  # 原始上传文件名（basename）
                         to_upload_files = []     # 未命中的 UploadedFile 对象
                         for f in supported_files:
                             fname_base = os.path.basename(f.name)
-                            hit = precheck_ok and fname_base in existing_files
+                            f_stem = _Path(fname_base).stem
+                            hit = precheck_ok and f_stem in existing_stems
                             print(f"[DIAG:upload] 文件比对: f.name='{f.name}', "
-                                  f"basename='{fname_base}', hit={hit}", flush=True)
+                                  f"basename='{fname_base}', stem='{f_stem}', "
+                                  f"existing_stems={sorted(existing_stems)}, hit={hit}", flush=True)
                             if hit:
                                 to_reprocess_files.append(fname_base)
                             else:
