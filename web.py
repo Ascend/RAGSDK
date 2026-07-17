@@ -534,6 +534,13 @@ def _do_upload(files_to_upload, knowledge_name: str,
     status_container = st.status("批量上传任务进行中...", expanded=True)
     time.sleep(0.2)  # 让初始状态渲染
 
+    # 诊断日志：显示上传阶段参数
+    status_container.write(
+        f"[DEBUG] _do_upload 开始: 文件数={total}, "
+        f"force_reprocess_set={force_reprocess_set}, "
+        f"skipped_files={skipped_files}"
+    )
+
     # ===== 阶段1：一次性上传所有文件到后端 =====
     status_container.update(label=f"正在上传 {total} 个文件到服务器...")
     progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
@@ -545,6 +552,8 @@ def _do_upload(files_to_upload, knowledge_name: str,
     params = {"knowledge_name": knowledge_name}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
+    # 诊断日志：显示实际请求参数
+    status_container.write(f"[DEBUG] POST /upload_file params={params}")
 
     resp = request(
         "POST", "/upload_file", files=files_payload,
@@ -696,15 +705,37 @@ with tab_upload:
                             "knowledge_name": kn,
                             "files": [{"filename": f.name, "size": f.size} for f in supported_files],
                         }
+                        # 诊断日志：明确显示预检查阶段开始
+                        _diag = st.container()
+                        with _diag:
+                            st.caption(f"[DEBUG] 预检查阶段开始: 调用 POST /check_files_exist, "
+                                       f"目标后端={api_base()}, 文件数={len(supported_files)}")
                         with st.spinner("正在检查文件重复性..."):
                             check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
 
-                        dup_files = []
-                        if check_resp is not None and check_resp.status_code < 300:
+                        # 诊断日志：显示响应状态
+                        if check_resp is None:
+                            st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
+                                     "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。"
+                                     "已降级为直接上传（无重复检查）。")
+                            dup_files = []
+                        elif check_resp.status_code >= 300:
+                            st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
+                                     f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}. "
+                                     f"已降级为直接上传（无重复检查）。")
+                            dup_files = []
+                        else:
                             try:
                                 check_data = check_resp.json()
-                                dup_files = [item for item in check_data.get("files", []) if item.get("is_duplicate")]
-                            except (ValueError, AttributeError):
+                                all_check_results = check_data.get("files", [])
+                                dup_files = [item for item in all_check_results if item.get("is_duplicate")]
+                                with _diag:
+                                    st.caption(f"[DEBUG] /check_files_exist 成功: "
+                                               f"总文件数={len(all_check_results)}, "
+                                               f"重复文件数={len(dup_files)}")
+                            except (ValueError, AttributeError) as e:
+                                st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
+                                         f"原始内容={check_resp.text[:500]}")
                                 dup_files = []
 
                         if dup_files:

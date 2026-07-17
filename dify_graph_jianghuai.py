@@ -1271,11 +1271,22 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         # 7. 检查文件是否已入库（force_reprocess=True 时跳过检查，强制重处理）
         if not force_reprocess:
             knowledge_db = get_knowledge_db(knowledge_name)
-            if knowledge_db.check_document_exist(os.path.basename(file_path)):
-                logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
+            db_exists = knowledge_db.check_document_exist(os.path.basename(file_path))
+            logger.info(f"[_parse_file_from_disk] check_document_exist: "
+                        f"file={os.path.basename(file_path)}, "
+                        f"db_exists={db_exists}, "
+                        f"force_reprocess={force_reprocess}")
+            if db_exists:
+                logger.warning(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                               f"exists in knowledge db, skip ingest")
                 result["skipped"] = True
                 result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
                 return result
+            logger.info(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                        f"not in knowledge db, proceed to ingest")
+        else:
+            logger.info(f"[_parse_file_from_disk] force_reprocess=True, "
+                        f"skip check_document_exist for {os.path.basename(file_path)}")
 
         result["file_obj"] = file_obj
         result["texts"] = texts
@@ -1539,8 +1550,10 @@ async def upload_file(files: List[UploadFile]= File(...),
             check_document_exist 检查，强制重新执行 add_file + build_graph。
             用于前端检测到重复文件后用户确认重新处理的场景。
     """
-    logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}, "
-                f"force_reprocess={force_reprocess}")
+    logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
+                f"knowledge_name={knowledge_name}, "
+                f"force_reprocess_raw={force_reprocess!r}")
+    logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
 
     if not files:
         return JSONResponse(
@@ -1556,7 +1569,7 @@ async def upload_file(files: List[UploadFile]= File(...),
             for name in force_reprocess.split(",")
             if name.strip()
         }
-        logger.info(f"force_reprocess files: {force_reprocess_set}")
+    logger.info(f"[/upload_file] force_reprocess_set={force_reprocess_set}")
 
     total = len(files)
     results = []
@@ -1587,15 +1600,18 @@ async def upload_file(files: List[UploadFile]= File(...),
             # ===== 磁盘复用判断：避免重复文件重复写盘 =====
             disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
             upload_dir_abs = os.path.abspath(upload_file_dir)
-            reuse_disk = (
-                disk_path.startswith(upload_dir_abs)
-                and os.path.exists(disk_path)
-                and os.path.getsize(disk_path) == file.size
-            )
+            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
+            reuse_disk = disk_exists and disk_size_match
+
+            logger.info(f"[_save_and_parse] file={filename}, upload_size={file.size}, "
+                        f"disk_exists={disk_exists}, "
+                        f"disk_size_actual={os.path.getsize(disk_path) if disk_exists else -1}, "
+                        f"disk_size_match={disk_size_match}, reuse_disk={reuse_disk}")
 
             if reuse_disk:
                 # 磁盘已存在相同文件（同名同大小），跳过写盘直接复用
-                logger.info(f"reuse existing disk file, skip write: {disk_path}")
+                logger.info(f"[_save_and_parse] reuse existing disk file, skip write: {disk_path}")
                 file_path, file_size = disk_path, os.path.getsize(disk_path)
                 file.file.close()
             else:
@@ -1612,6 +1628,9 @@ async def upload_file(files: List[UploadFile]= File(...),
             async with _parse_semaphore:
                 # force 透传：用户确认重新处理的文件跳过 check_document_exist
                 force = os.path.basename(filename) in force_reprocess_set
+                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
+                            f"force_reprocess={force}, "
+                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}")
                 return await _parse_file_from_disk(
                     file_path, file_size, knowledge_name, filename,
                     force_reprocess=force,
@@ -1845,10 +1864,14 @@ async def check_files_exist(param: CheckFilesExistParam):
       - 知识库维度: check_document_exist(filename) 为 True
       - is_duplicate = (disk_exists and disk_size_match) or db_exists
     """
-    logger.info(f"check_files_exist: knowledge_name={param.knowledge_name}, "
-                f"file_count={len(param.files)}")
+    logger.info(f"[/check_files_exist] 收到请求: knowledge_name={param.knowledge_name}, "
+                f"file_count={len(param.files)}, "
+                f"files={[(f.filename, f.size) for f in param.files]}")
     knowledge_db = get_knowledge_db(param.knowledge_name)
     upload_dir_abs = os.path.abspath(upload_file_dir)
+    logger.info(f"[/check_files_exist] upload_file_dir={upload_file_dir}, "
+                f"upload_dir_abs={upload_dir_abs}, "
+                f"dir_exists={os.path.exists(upload_dir_abs)}")
     results = []
     for item in param.files:
         # 防路径穿越：规范化为 basename
@@ -1857,14 +1880,24 @@ async def check_files_exist(param: CheckFilesExistParam):
 
         disk_exists = False
         disk_size_match = False
+        disk_size_actual = -1
         if disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path):
             disk_exists = True
-            disk_size_match = (os.path.getsize(disk_path) == item.size)
+            disk_size_actual = os.path.getsize(disk_path)
+            disk_size_match = (disk_size_actual == item.size)
 
         db_exists = knowledge_db.check_document_exist(filename)
 
         # 「相同文件」最终判定：磁盘同名同大小 或 知识库已入库
         is_duplicate = (disk_exists and disk_size_match) or db_exists
+
+        logger.info(f"[/check_files_exist] file={filename}, "
+                    f"upload_size={item.size}, "
+                    f"disk_exists={disk_exists}, "
+                    f"disk_size_actual={disk_size_actual}, "
+                    f"disk_size_match={disk_size_match}, "
+                    f"db_exists={db_exists}, "
+                    f"is_duplicate={is_duplicate}")
 
         results.append({
             "filename": filename,
