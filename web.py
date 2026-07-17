@@ -511,6 +511,139 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
 
 
 # ===================== Tab 1: 文件上传 =====================
+
+
+def _do_upload(files_to_upload, knowledge_name: str,
+               force_reprocess_set: Optional[set] = None,
+               skipped_files: Optional[list] = None):
+    """执行实际上传流程（从原上传按钮分支抽取，供无重复/确认后两条路径复用）。
+
+    Args:
+        files_to_upload: 实际要上传的文件列表（streamlit UploadedFile）
+        knowledge_name: 知识库名
+        force_reprocess_set: 需要强制重处理的文件名集合（对应后端 force_reprocess 参数）
+        skipped_files: 因重复被用户跳过的文件名列表（用于结果汇总展示）
+    """
+    force_reprocess_set = force_reprocess_set or set()
+    skipped_files = skipped_files or []
+
+    total = len(files_to_upload)
+    total_size_mb = sum(f.size for f in files_to_upload) / 1024 / 1024
+    # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
+    progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
+    status_container = st.status("批量上传任务进行中...", expanded=True)
+    time.sleep(0.2)  # 让初始状态渲染
+
+    # ===== 阶段1：一次性上传所有文件到后端 =====
+    status_container.update(label=f"正在上传 {total} 个文件到服务器...")
+    progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
+    time.sleep(0.1)
+
+    # 构造多文件 payload，一次 POST 上传
+    files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
+    # 构造查询参数：knowledge_name + force_reprocess（逗号分隔）
+    params = {"knowledge_name": knowledge_name}
+    if force_reprocess_set:
+        params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
+
+    resp = request(
+        "POST", "/upload_file", files=files_payload,
+        params=params, timeout=UPLOAD_TIMEOUT,
+    )
+
+    # 上传完成，进入解析入库等待阶段
+    progress_bar.progress(0.50, text=f"服务器正在并行解析 {total} 个文件，请耐心等待...")
+    status_container.update(label=f"服务器正在并行解析 {total} 个文件（解析阶段并行，入库阶段顺序执行）...")
+
+    all_details = []
+    success_count = 0
+    fail_count = 0
+
+    if resp is not None and resp.status_code < 300:
+        try:
+            data = resp.json()
+            all_details = data.get("details", [])
+            success_count = sum(1 for d in all_details if d.get("error_info") is None)
+            fail_count = len(all_details) - success_count
+            status_container.write(
+                f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
+            )
+        except ValueError:
+            all_details.append({
+                "file": "批量上传", "info": resp.text, "error_info": None
+            })
+            success_count = 1
+            status_container.write("批量上传完成")
+    else:
+        err_msg = "连接失败"
+        if resp is not None:
+            try:
+                resp_json = resp.json()
+                details = resp_json.get("details", [])
+                if details:
+                    err_msg = details[0].get("error_info") or \
+                             resp_json.get("error_info") or \
+                             resp_json.get("error") or \
+                             resp_json.get("detail") or \
+                             resp.text
+                else:
+                    err_msg = resp_json.get("error_info") or \
+                             resp_json.get("error") or \
+                             resp_json.get("detail") or \
+                             resp.text
+            except (ValueError, AttributeError):
+                err_msg = resp.text
+        all_details.append({
+            "file": "批量上传", "info": None,
+            "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
+                          f"[后端地址: {api_base()}]: {err_msg}"
+        })
+        fail_count = total
+        status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+
+    # ===== 阶段2：全部完成 =====
+    progress_bar.progress(
+        1.0,
+        text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
+    )
+    status_container.update(
+        label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
+        state="complete"
+    )
+    time.sleep(0.4)
+
+    progress_bar.empty()
+
+    # ===== 结果汇总展示 =====
+    # 先展示被跳过的重复文件
+    if skipped_files:
+        for fname in skipped_files:
+            st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
+
+    if fail_count > 0:
+        st.warning(
+            f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
+            f"请在下方查看失败文件的详细原因。"
+        )
+    else:
+        st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
+
+    # 展示各文件结果（含失败文字说明）
+    st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
+    for item in all_details:
+        fname = item.get("file", "")
+        info = item.get("info")
+        err = item.get("error_info")
+        has_archive = item.get("archive_details", False)
+        if err is None:
+            st.success(f'`{fname}`：{info}')
+        else:
+            # 失败文件给出明确的文字说明
+            st.error(f'`{fname}`：{err}')
+        if has_archive:
+            st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
+
+
 with tab_upload:
     st.markdown(f'{icon_md("upload", 20, THEME["primary"])}**上传文件到知识库**', unsafe_allow_html=True)
     st.caption(
@@ -558,111 +691,87 @@ with tab_upload:
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
-                        total = len(supported_files)
-                        total_size_mb = sum(f.size for f in supported_files) / 1024 / 1024
-                        # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
-                        progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
-                        status_container = st.status("批量上传任务进行中...", expanded=True)
-                        time.sleep(0.2)  # 让初始状态渲染
+                        # ===== 阶段0：预检查重复文件 =====
+                        check_payload = {
+                            "knowledge_name": kn,
+                            "files": [{"filename": f.name, "size": f.size} for f in supported_files],
+                        }
+                        with st.spinner("正在检查文件重复性..."):
+                            check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
 
-                        # ===== 阶段1：一次性上传所有文件到后端 =====
-                        status_container.update(label=f"正在上传 {total} 个文件到服务器...")
-                        progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
-                        time.sleep(0.1)
-
-                        # 构造多文件 payload，一次 POST 上传
-                        files_payload = [("files", (f.name, f.getvalue())) for f in supported_files]
-                        resp = request(
-                            "POST", "/upload_file", files=files_payload,
-                            params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
-                        )
-
-                        # 上传完成，进入解析入库等待阶段
-                        progress_bar.progress(0.50, text=f"服务器正在并行解析 {total} 个文件，请耐心等待...")
-                        status_container.update(label=f"服务器正在并行解析 {total} 个文件（解析阶段并行，入库阶段顺序执行）...")
-
-                        all_details = []
-                        success_count = 0
-                        fail_count = 0
-
-                        if resp is not None and resp.status_code < 300:
+                        dup_files = []
+                        if check_resp is not None and check_resp.status_code < 300:
                             try:
-                                data = resp.json()
-                                all_details = data.get("details", [])
-                                success_count = sum(1 for d in all_details if d.get("error_info") is None)
-                                fail_count = len(all_details) - success_count
-                                status_container.write(
-                                    f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
-                                )
-                            except ValueError:
-                                all_details.append({
-                                    "file": "批量上传", "info": resp.text, "error_info": None
-                                })
-                                success_count = 1
-                                status_container.write("批量上传完成")
+                                check_data = check_resp.json()
+                                dup_files = [item for item in check_data.get("files", []) if item.get("is_duplicate")]
+                            except (ValueError, AttributeError):
+                                dup_files = []
+
+                        if dup_files:
+                            # 有重复文件，进入用户确认分支（rerun 后由下方确认 UI 渲染）
+                            st.session_state["_dup_check_result"] = dup_files
+                            st.session_state["_dup_check_done"] = True
+                            st.rerun()
                         else:
-                            err_msg = "连接失败"
-                            if resp is not None:
-                                try:
-                                    resp_json = resp.json()
-                                    details = resp_json.get("details", [])
-                                    if details:
-                                        err_msg = details[0].get("error_info") or \
-                                                 resp_json.get("error_info") or \
-                                                 resp_json.get("error") or \
-                                                 resp_json.get("detail") or \
-                                                 resp.text
-                                    else:
-                                        err_msg = resp_json.get("error_info") or \
-                                                 resp_json.get("error") or \
-                                                 resp_json.get("detail") or \
-                                                 resp.text
-                                except (ValueError, AttributeError):
-                                    err_msg = resp.text
-                            all_details.append({
-                                "file": "批量上传", "info": None,
-                                "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
-                                              f"[后端地址: {api_base()}]: {err_msg}"
-                            })
-                            fail_count = total
-                            status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+                            # 无重复文件，直接走原上传流程
+                            _do_upload(supported_files, kn)
 
-                        # ===== 阶段2：全部完成 =====
-                        progress_bar.progress(
-                            1.0,
-                            text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
-                        )
-                        status_container.update(
-                            label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
-                            state="complete"
-                        )
-                        time.sleep(0.4)
+                # 重复文件确认 UI（检测到重复文件后条件渲染）
+                if st.session_state.get("_dup_check_done") and st.session_state.get("_dup_check_result"):
+                    dup_files = st.session_state["_dup_check_result"]
+                    kn = get_knowledge_name()
+                    st.warning(f"检测到 {len(dup_files)} 个文件在服务器侧已存在，请确认是否重新处理：")
 
-                        progress_bar.empty()
+                    force_reprocess_set = set()
+                    with st.container(border=True):
+                        st.markdown(f'##### {icon("clipboard-list", 16, THEME["warning"])} 重复文件清单', unsafe_allow_html=True)
+                        for dup in dup_files:
+                            status_tags = []
+                            if dup.get("disk_exists") and dup.get("disk_size_match"):
+                                status_tags.append("磁盘已存在相同文件")
+                            elif dup.get("disk_exists"):
+                                status_tags.append("磁盘同名但大小不同")
+                            if dup.get("db_exists"):
+                                status_tags.append("知识库已入库")
+                            tag_text = " · ".join(status_tags) if status_tags else "未知状态"
+                            size_mb = dup.get("size", 0) / 1024 / 1024
+                            col_a, col_b = st.columns([4, 1])
+                            with col_a:
+                                st.write(f"`{dup['filename']}`  ({size_mb:.2f} MB)  ·  {tag_text}")
+                            with col_b:
+                                if st.checkbox("重新处理", key=f"_force_{dup['filename']}"):
+                                    force_reprocess_set.add(dup["filename"])
 
-                        # ===== 结果汇总展示 =====
-                        if fail_count > 0:
-                            st.warning(
-                                f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
-                                f"请在下方查看失败文件的详细原因。"
-                            )
-                        else:
-                            st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
+                        st.session_state["_force_reprocess_set"] = force_reprocess_set
 
-                        # 展示各文件结果（含失败文字说明）
-                        st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
-                        for item in all_details:
-                            fname = item.get("file", "")
-                            info = item.get("info")
-                            err = item.get("error_info")
-                            has_archive = item.get("archive_details", False)
-                            if err is None:
-                                st.success(f'`{fname}`：{info}')
-                            else:
-                                # 失败文件给出明确的文字说明
-                                st.error(f'`{fname}`：{err}')
-                            if has_archive:
-                                st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
+                        col_btn1, col_btn2 = st.columns(2)
+                        with col_btn1:
+                            if st.button('确认并上传', type="primary", use_container_width=True):
+                                force_set = st.session_state.get("_force_reprocess_set", set())
+                                dup_filenames = {d["filename"] for d in dup_files}
+                                # 仅上传：未重复的文件 + 用户勾选重新处理的文件
+                                files_to_upload = [
+                                    f for f in supported_files
+                                    if f.name not in dup_filenames or f.name in force_set
+                                ]
+                                skipped = [d["filename"] for d in dup_files if d["filename"] not in force_set]
+                                # 清理预检查状态
+                                st.session_state.pop("_dup_check_done", None)
+                                st.session_state.pop("_dup_check_result", None)
+                                st.session_state.pop("_force_reprocess_set", None)
+                                if files_to_upload:
+                                    _do_upload(files_to_upload, kn, force_set, skipped)
+                                    st.rerun()
+                                else:
+                                    st.info("没有需要上传的文件（所有重复文件均未勾选重新处理）。")
+                                    st.rerun()
+                        with col_btn2:
+                            if st.button('取消上传', use_container_width=True):
+                                st.session_state.pop("_dup_check_done", None)
+                                st.session_state.pop("_dup_check_result", None)
+                                st.session_state.pop("_force_reprocess_set", None)
+                                st.info("已取消本次上传。")
+                                st.rerun()
         else:
             st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
 

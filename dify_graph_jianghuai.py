@@ -1233,7 +1233,8 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
 
 
 async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
-                                 original_name: str = None) -> dict:
+                                 original_name: str = None,
+                                 force_reprocess: bool = False) -> dict:
     """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
 
     纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
@@ -1241,6 +1242,10 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         - 成功: {filename, file_obj, texts, meta_data, docs, skipped, error_info=None}
         - 跳过(已入库): {filename, ..., skipped=True, error_info=None}
         - 失败: {filename, error_info="解析失败: ..."}
+
+    Args:
+        force_reprocess: True 时跳过 check_document_exist 检查，强制重新处理。
+            用于用户在前端确认对重复文件重新执行构建流程的场景。
     """
     filename = original_name or os.path.basename(file_path)
     result = {"filename": filename, "error_info": None, "skipped": False}
@@ -1263,13 +1268,14 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
             result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
             return result
 
-        # 7. 检查文件是否已入库
-        knowledge_db = get_knowledge_db(knowledge_name)
-        if knowledge_db.check_document_exist(os.path.basename(file_path)):
-            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
-            result["skipped"] = True
-            result["info"] = "file already exists in knowledge db"
-            return result
+        # 7. 检查文件是否已入库（force_reprocess=True 时跳过检查，强制重处理）
+        if not force_reprocess:
+            knowledge_db = get_knowledge_db(knowledge_name)
+            if knowledge_db.check_document_exist(os.path.basename(file_path)):
+                logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
+                result["skipped"] = True
+                result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
+                return result
 
         result["file_obj"] = file_obj
         result["texts"] = texts
@@ -1516,7 +1522,9 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
 
 
 @app.post("/upload_file")
-async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = "test"):
+async def upload_file(files: List[UploadFile]= File(...),
+                      knowledge_name: str = "test",
+                      force_reprocess: Optional[str] = None):
     """批量上传文件入库并构建图谱。
 
     采用分阶段并行策略提升解析效率：
@@ -1525,14 +1533,30 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
 
     单个文件失败不影响其余文件；压缩包自动解压后对包内文件同样并行解析。
     返回每个文件的处理结果。
+
+    Args:
+        force_reprocess: 可选，逗号分隔的文件名列表。对这些文件跳过
+            check_document_exist 检查，强制重新执行 add_file + build_graph。
+            用于前端检测到重复文件后用户确认重新处理的场景。
     """
-    logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}")
+    logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}, "
+                f"force_reprocess={force_reprocess}")
 
     if not files:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
             content={"error_info": "No files provided"},
         )
+
+    # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
+    force_reprocess_set = set()
+    if force_reprocess:
+        force_reprocess_set = {
+            os.path.basename(name.strip())
+            for name in force_reprocess.split(",")
+            if name.strip()
+        }
+        logger.info(f"force_reprocess files: {force_reprocess_set}")
 
     total = len(files)
     results = []
@@ -1551,21 +1575,47 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
     # ===== 阶段1A：普通文件并行解析 =====
     # 先保存到磁盘，再并行解析
     async def _save_and_parse(file: UploadFile) -> dict:
-        """保存文件到磁盘 + 解析阶段（受 _parse_semaphore 限流）。"""
+        """保存文件到磁盘 + 解析阶段（受 _parse_semaphore 限流）。
+
+        磁盘复用：若 /home/data/files/{filename} 已存在且大小一致，跳过写盘直接复用。
+        force 透传：force_reprocess_set 中的文件跳过 check_document_exist。
+        """
         try:
             file_ext = _validate_upload_extension(file.filename)
-            try:
-                file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
-            except UploadError:
-                raise
-            except Exception as e:
-                logger.error(f"write file {file.filename} failed: {e}")
-                raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
-            finally:
+            filename = file.filename
+
+            # ===== 磁盘复用判断：避免重复文件重复写盘 =====
+            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+            upload_dir_abs = os.path.abspath(upload_file_dir)
+            reuse_disk = (
+                disk_path.startswith(upload_dir_abs)
+                and os.path.exists(disk_path)
+                and os.path.getsize(disk_path) == file.size
+            )
+
+            if reuse_disk:
+                # 磁盘已存在相同文件（同名同大小），跳过写盘直接复用
+                logger.info(f"reuse existing disk file, skip write: {disk_path}")
+                file_path, file_size = disk_path, os.path.getsize(disk_path)
                 file.file.close()
+            else:
+                try:
+                    file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+                except UploadError:
+                    raise
+                except Exception as e:
+                    logger.error(f"write file {filename} failed: {e}")
+                    raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
+                finally:
+                    file.file.close()
 
             async with _parse_semaphore:
-                return await _parse_file_from_disk(file_path, file_size, knowledge_name, file.filename)
+                # force 透传：用户确认重新处理的文件跳过 check_document_exist
+                force = os.path.basename(filename) in force_reprocess_set
+                return await _parse_file_from_disk(
+                    file_path, file_size, knowledge_name, filename,
+                    force_reprocess=force,
+                )
         except UploadError as e:
             return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
@@ -1773,6 +1823,58 @@ async def list_files(param: ListFileParam):
     docs = knowledge_db.get_all_documents()
     files = [doc.document_name for doc in docs]
     return JSONResponse(content=files)
+
+
+class CheckFilesExistItem(BaseModel):
+    filename: str
+    size: int  # 字节数
+
+
+class CheckFilesExistParam(BaseModel):
+    knowledge_name: str = "test"
+    files: List[CheckFilesExistItem]
+
+
+@app.post("/check_files_exist")
+async def check_files_exist(param: CheckFilesExistParam):
+    """检查待上传文件在服务器侧的重复状态（磁盘 + 知识库双维度）。
+
+    供前端在上传前调用，用于展示重复文件提示并让用户确认是否重新处理。
+    判定标准：
+      - 磁盘维度: /home/data/files/{filename} 存在 且 大小一致
+      - 知识库维度: check_document_exist(filename) 为 True
+      - is_duplicate = (disk_exists and disk_size_match) or db_exists
+    """
+    logger.info(f"check_files_exist: knowledge_name={param.knowledge_name}, "
+                f"file_count={len(param.files)}")
+    knowledge_db = get_knowledge_db(param.knowledge_name)
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    results = []
+    for item in param.files:
+        # 防路径穿越：规范化为 basename
+        filename = os.path.basename(item.filename)
+        disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+
+        disk_exists = False
+        disk_size_match = False
+        if disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path):
+            disk_exists = True
+            disk_size_match = (os.path.getsize(disk_path) == item.size)
+
+        db_exists = knowledge_db.check_document_exist(filename)
+
+        # 「相同文件」最终判定：磁盘同名同大小 或 知识库已入库
+        is_duplicate = (disk_exists and disk_size_match) or db_exists
+
+        results.append({
+            "filename": filename,
+            "size": item.size,
+            "disk_exists": disk_exists,
+            "disk_size_match": disk_size_match,
+            "db_exists": db_exists,
+            "is_duplicate": is_duplicate,
+        })
+    return JSONResponse(content={"files": results})
 
 
 
