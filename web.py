@@ -695,62 +695,66 @@ with tab_upload:
                 # 诊断提示：显示当前后端地址
                 st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or "(未选择)"}`')
 
-                if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
-                    kn = get_knowledge_name()
+                # ===== 文件选择后立即触发重复校验（不等点击上传按钮）=====
+                # 用文件指纹（文件名+大小）判断是否需要重新校验，避免每次 rerun 重复请求
+                file_fingerprint = tuple(sorted((f.name, f.size) for f in supported_files))
+                kn = get_knowledge_name()
+                need_recheck = (
+                    st.session_state.get("_dup_check_fingerprint") != file_fingerprint
+                    or not st.session_state.get("_dup_check_done")
+                )
+
+                if need_recheck:
+                    # 文件列表变化，清除旧状态并重新校验
+                    st.session_state.pop("_dup_check_done", None)
+                    st.session_state.pop("_dup_check_result", None)
+                    st.session_state.pop("_force_reprocess_set", None)
+                    st.session_state.pop("_dup_check_all_results", None)
+
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
-                        # ===== 阶段0：预检查重复文件 =====
+                        # 立即触发 /check_files_exist 校验
                         check_payload = {
                             "knowledge_name": kn,
                             "files": [{"filename": f.name, "size": f.size} for f in supported_files],
                         }
-                        # 诊断日志：明确显示预检查阶段开始
-                        _diag = st.container()
-                        with _diag:
-                            st.caption(f"[DEBUG] 预检查阶段开始: 调用 POST /check_files_exist, "
-                                       f"目标后端={api_base()}, 文件数={len(supported_files)}")
+                        st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
+                                   f"目标后端={api_base()}, 文件数={len(supported_files)}")
                         with st.spinner("正在检查文件重复性..."):
                             check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
 
-                        # 诊断日志：显示响应状态
+                        dup_files = []
+                        all_check_results = []
                         if check_resp is None:
                             st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
-                                     "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。"
-                                     "已降级为直接上传（无重复检查）。")
-                            dup_files = []
+                                     "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
                         elif check_resp.status_code >= 300:
                             st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
-                                     f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}. "
-                                     f"已降级为直接上传（无重复检查）。")
-                            dup_files = []
+                                     f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
                         else:
                             try:
                                 check_data = check_resp.json()
                                 all_check_results = check_data.get("files", [])
                                 dup_files = [item for item in all_check_results if item.get("is_duplicate")]
-                                with _diag:
-                                    st.caption(f"[DEBUG] /check_files_exist 成功: "
-                                               f"总文件数={len(all_check_results)}, "
-                                               f"重复文件数={len(dup_files)}")
+                                st.caption(f"[DEBUG] /check_files_exist 成功: "
+                                           f"总文件数={len(all_check_results)}, "
+                                           f"重复文件数={len(dup_files)}")
                             except (ValueError, AttributeError) as e:
                                 st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
                                          f"原始内容={check_resp.text[:500]}")
-                                dup_files = []
 
-                        if dup_files:
-                            # 有重复文件，进入用户确认分支（rerun 后由下方确认 UI 渲染）
-                            st.session_state["_dup_check_result"] = dup_files
-                            st.session_state["_dup_check_done"] = True
-                            st.rerun()
-                        else:
-                            # 无重复文件，直接走原上传流程
-                            _do_upload(supported_files, kn)
+                        # 缓存校验结果（避免 rerun 时重复请求）
+                        st.session_state["_dup_check_fingerprint"] = file_fingerprint
+                        st.session_state["_dup_check_done"] = True
+                        st.session_state["_dup_check_result"] = dup_files
+                        st.session_state["_dup_check_all_results"] = all_check_results
 
-                # 重复文件确认 UI（检测到重复文件后条件渲染）
-                if st.session_state.get("_dup_check_done") and st.session_state.get("_dup_check_result"):
-                    dup_files = st.session_state["_dup_check_result"]
-                    kn = get_knowledge_name()
+                # ===== 根据校验结果显示对应 UI =====
+                dup_files = st.session_state.get("_dup_check_result", [])
+
+                if dup_files:
+                    # 有重复文件：显示确认 UI（不显示上传按钮，等用户确认）
                     st.warning(f"检测到 {len(dup_files)} 个文件在服务器侧已存在，请确认是否重新处理：")
 
                     force_reprocess_set = set()
@@ -790,6 +794,7 @@ with tab_upload:
                                 st.session_state.pop("_dup_check_done", None)
                                 st.session_state.pop("_dup_check_result", None)
                                 st.session_state.pop("_force_reprocess_set", None)
+                                st.session_state.pop("_dup_check_fingerprint", None)
                                 if files_to_upload:
                                     _do_upload(files_to_upload, kn, force_set, skipped)
                                     st.rerun()
@@ -801,8 +806,20 @@ with tab_upload:
                                 st.session_state.pop("_dup_check_done", None)
                                 st.session_state.pop("_dup_check_result", None)
                                 st.session_state.pop("_force_reprocess_set", None)
+                                st.session_state.pop("_dup_check_fingerprint", None)
                                 st.info("已取消本次上传。")
                                 st.rerun()
+                else:
+                    # 无重复文件：显示上传按钮，点击后直接上传
+                    if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
+                        if not kn:
+                            st.error("请先在左侧边栏选择或创建知识库。")
+                        else:
+                            # 清理预检查状态
+                            st.session_state.pop("_dup_check_done", None)
+                            st.session_state.pop("_dup_check_result", None)
+                            st.session_state.pop("_dup_check_fingerprint", None)
+                            _do_upload(supported_files, kn)
         else:
             st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
 
