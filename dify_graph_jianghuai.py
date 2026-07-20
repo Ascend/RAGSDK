@@ -684,9 +684,26 @@ async def _process_image_via_mineru(file_path: str):
             logger.warning(f"MinerU produced no markdown for image: {file_path}")
             return None
 
+        # 按 basename 精确匹配本次图片对应的 .md，避免取到 image_output_folder 中
+        # 上一次解析遗留的历史 .md 文件（image_output_folder 为共享目录，不会自动清理）
+        expected_md_name = Path(file_path).stem + ".md"
+        matched = [m for m in md_files if Path(m).name == expected_md_name]
+        if matched:
+            source_md = matched[0]
+            logger.info(f"MinerU image md matched by filename: {source_md} "
+                        f"(total candidates: {len(md_files)})")
+        else:
+            # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+            # 取 image_output_folder 下最新修改的 .md（按 mtime 排序）
+            md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+            source_md = md_files_by_mtime[0]
+            logger.warning(
+                f"MinerU image md no match for '{expected_md_name}', "
+                f"using latest by mtime: {source_md}, all candidates: {md_files}"
+            )
+
         # MinerU 输出的 .md 文件名可能与原图片名不一致，统一重命名为 {图片名}.md
         # 以兼容下游 md_splitter 的 image_caption 保护逻辑（与 VLM 路径行为一致）
-        source_md = md_files[0]
         target_md = os.path.splitext(file_path)[0] + ".md"
 
         # 读取 MinerU 输出，复用现有清洗逻辑（HTML→Markdown、剥离思维链）
@@ -1547,8 +1564,24 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
         output_folder = multimodal_config.output_folder
         md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
         if md_files:
-            logger.info(f"multimodal parsing completed, using markdown: {md_files[0]}")
-            return md_files[0], None
+            # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
+            # 上一次解析遗留的历史 .md 文件（output_folder 为共享目录，不会自动清理）
+            expected_md_name = Path(file_path).stem + ".md"
+            matched = [m for m in md_files if Path(m).name == expected_md_name]
+            if matched:
+                selected_md = matched[0]
+                logger.info(f"multimodal parsing completed, using markdown: {selected_md} "
+                            f"(matched by filename, total candidates: {len(md_files)})")
+            else:
+                # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+                # 取 output_folder 下最新修改的 .md（按 mtime 排序）
+                md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+                selected_md = md_files_by_mtime[0]
+                logger.warning(
+                    f"multimodal parsing completed but no md matched '{expected_md_name}', "
+                    f"using latest by mtime: {selected_md}, all candidates: {md_files}"
+                )
+            return selected_md, None
         logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
     except Exception as e:
         logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
