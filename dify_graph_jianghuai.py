@@ -102,6 +102,12 @@ CONFIG = {
         "vlm_model_name": "qwen2.5-vl-7b-instruct",
         "output_folder": "./multimodal_output",
         "merge_type": "replace",
+        # ── 图片解析引擎切换（开闭原则：默认 vlm 保持现有行为，可切 mineru）──
+        # "vlm"    : 使用原有 Qwen2.5-VL 多轮推理（默认，兜底）
+        # "mineru" : 复用 MinerU 8382 服务解析图片（推荐，精度更高）
+        "image_parser": "mineru",
+        # ── MinerU 图片解析专用输出子目录（与文档解析输出隔离）──
+        "image_output_folder": "./multimodal_output/images",
     },
     # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
     "video": {
@@ -632,6 +638,78 @@ async def _process_image_to_md(file_path):
         return md_path
     except Exception as e:
         logger.error(f"image to markdown conversion failed: {e}")
+        return None
+
+
+async def _process_image_via_mineru(file_path: str):
+    """使用 MinerU 服务解析图片为 Markdown（复用 8382 端口的 DocumentParser）。
+
+    与 _process_image_to_md 并列，由 _process_multimodal_upload 根据
+    CONFIG["multimodal"]["image_parser"] 分流调用。
+
+    流程：
+      1. 复用 mx_rag.graphrag.multimodal.parser.DocumentParser 提交 MinerU 任务
+         （POST /tasks → 轮询 GET /tasks/{id} → 下载 ZIP → 解压）
+      2. 读取 MinerU 输出的 .md，复用 _html_table_to_markdown + _strip_chain_of_thought 清洗
+      3. 重命名为 {图片名}.md，与 VLM 路径产出格式一致，下游 MarkdownLoader 无感知
+
+    Args:
+        file_path: 图片文件绝对路径
+
+    Returns:
+        成功时返回生成的 .md 文件绝对路径；失败时返回 None（由调用方降级到 VLM）
+    """
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 图片解析专用输出目录，与文档解析输出隔离，避免文件污染
+        image_output_folder = CONFIG["multimodal"].get(
+            "image_output_folder",
+            os.path.join(multimodal_config.output_folder, "images"),
+        )
+        image_output_folder = os.path.abspath(image_output_folder)
+        os.makedirs(image_output_folder, exist_ok=True)
+
+        # 构造图片解析专用 config（仅覆盖 output_folder，其余参数复用）
+        from copy import deepcopy
+        image_config = deepcopy(multimodal_config)
+        image_config.output_folder = image_output_folder
+
+        # 复用 DocumentParser（MinerU 客户端，已封装任务提交/轮询/下载/解压）
+        # 注：parse 是同步阻塞操作（含 HTTP 轮询），用 asyncio.to_thread 包装避免阻塞事件循环
+        from mx_rag.graphrag.multimodal.parser import DocumentParser
+        parser = DocumentParser(image_config)
+        md_files, _image_files = await asyncio.to_thread(parser.parse, [file_path])
+
+        if not md_files:
+            logger.warning(f"MinerU produced no markdown for image: {file_path}")
+            return None
+
+        # MinerU 输出的 .md 文件名可能与原图片名不一致，统一重命名为 {图片名}.md
+        # 以兼容下游 md_splitter 的 image_caption 保护逻辑（与 VLM 路径行为一致）
+        source_md = md_files[0]
+        target_md = os.path.splitext(file_path)[0] + ".md"
+
+        # 读取 MinerU 输出，复用现有清洗逻辑（HTML→Markdown、剥离思维链）
+        with open(source_md, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+
+        # 清洗：HTML 表格转 Markdown（MinerU 输出表格为 HTML 格式嵌入 Markdown）
+        cleaned_content = _html_table_to_markdown(raw_content)
+        # 保底剥离思维链（MinerU 一般不输出，保底防御）
+        cleaned_content = _strip_chain_of_thought(cleaned_content)
+
+        if not cleaned_content.strip():
+            logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
+            return None
+
+        # 写入与图片同名的 .md 文件，下游链路零感知
+        with open(target_md, "w", encoding="utf-8") as f:
+            f.write(cleaned_content.strip() + "\n")
+
+        logger.info(f"MinerU image description generated, markdown file: {target_md}")
+        return target_md
+    except Exception as e:
+        logger.error(f"MinerU image parsing failed for {file_path}: {e}")
         return None
 
 
@@ -1435,11 +1513,28 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
         return file_path, docs
 
     if _is_image_file(file_path):
-        # 图片分支：VLM 推理生成 Markdown
-        md_path = await _process_image_to_md(file_path)
-        if md_path:
-            logger.info(f"image-to-markdown completed, using: {md_path}")
-            return md_path, None
+        # 图片分支：根据 image_parser 配置分流（默认 mineru，可回滚为 vlm）
+        image_parser = CONFIG.get("multimodal", {}).get("image_parser", "vlm")
+        md_path = None
+        if image_parser == "mineru":
+            # 新链路：MinerU 解析（复用 8382 服务）
+            md_path = await _process_image_via_mineru(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (MinerU) completed, using: {md_path}")
+                return md_path, None
+            # MinerU 失败 → 降级到 VLM 兜底
+            logger.warning("MinerU image parsing failed, fallback to VLM")
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (VLM fallback) completed, using: {md_path}")
+                return md_path, None
+        else:
+            # 原链路：VLM 多轮推理（保持现有行为）
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown completed, using: {md_path}")
+                return md_path, None
+        # 终极兜底：ImageLoader base64 入库
         logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
         return file_path, None
 
