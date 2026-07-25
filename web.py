@@ -1,9 +1,240 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import requests
+import time
 from typing import Optional
 
-st.set_page_config(page_title="江淮 GraphRAG 知识库", page_icon="📚", layout="wide")
+# ==================== 设计令牌（Design Tokens） ====================
+# 全站统一设计规范：色彩、间距、圆角、阴影、字体层级
+THEME = {
+    # 语义色
+    "primary": "#2563eb",
+    "primary_hover": "#1d4ed8",
+    "secondary": "#64748b",
+    "success": "#16a34a",
+    "warning": "#d97706",
+    "danger": "#dc2626",
+    "info": "#0891b2",
+    # 中性色（表面层）
+    "bg_page": "#f8fafc",
+    "bg_surface": "#ffffff",
+    "bg_subtle": "#f1f5f9",
+    "border": "#e2e8f0",
+    "border_strong": "#cbd5e1",
+    # 文本色
+    "text_primary": "#0f172a",
+    "text_secondary": "#475569",
+    "text_disabled": "#94a3b8",
+    # 图谱专用（深色画布）
+    "graph_bg": "#0f172a",
+    "graph_font": "#e2e8f0",
+    # 间距（8dp 栅格）
+    "space_xs": "8px",
+    "space_sm": "16px",
+    "space_md": "24px",
+    "space_lg": "32px",
+    "space_xl": "48px",
+    # 圆角
+    "radius_sm": "6px",
+    "radius_md": "8px",
+    "radius_lg": "12px",
+}
+
+# 图谱配色规范（按节点类型 / 关系语义区分）
+GRAPH_THEME = {
+    # 节点配色：按 type 属性区分颜色 + 形状
+    "node_colors": {
+        "entity":   {"background": "#3b82f6", "border": "#1d4ed8",
+                     "shape": "dot",     "size": 18},
+        "event":    {"background": "#f59e0b", "border": "#b45309",
+                     "shape": "diamond", "size": 16},
+        "raw_text": {"background": "#94a3b8", "border": "#64748b",
+                     "shape": "box",     "size": 12},
+        "default":  {"background": "#64748b", "border": "#475569",
+                     "shape": "dot",     "size": 16},
+    },
+    # 边配色：按 relation 语义分类
+    "edge_colors": {
+        "spatial":  "#10b981",
+        "temporal": "#8b5cf6",
+        "belong":   "#06b6d4",
+        "event":    "#f59e0b",
+        "text":     "#94a3b8",
+        "default":  "#64748b",
+    },
+    # 关系类型→分类映射（关键词匹配）
+    "relation_keywords": {
+        "spatial":  ["位于", "坐落", "地处", "地址", "所在"],
+        "temporal": ["成立", "发生", "创建", "before", "after", "同时", "时间"],
+        "belong":   ["隶属", "属于", "子公司", "控股", "下属", "包含"],
+        "event":    ["participate", "导致", "because", "结果", "参与"],
+        "text":     ["text_conclude"],
+    },
+}
+
+# Lucide 图标 SVG path 数据（线性风格，stroke-width=1.5，圆角线帽）
+_ICONS = {
+    "book-open": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>',
+    "settings": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>',
+    "plug-zap": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12.56 6.08 9 9.6l-3.5-3.5L2 9.6"/><path d="m6 15 6-6"/><path d="M18 9V3"/><path d="M6 18h12"/><path d="m15 6 3 3-3 3"/></svg>',
+    "upload": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>',
+    "message-circle": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>',
+    "folder-open": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.55 6a2 2 0 0 1-1.94 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
+    "git-merge": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>',
+    "git-fork": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>',
+    "refresh-cw": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M3 21v-5h5"/></svg>',
+    "plus": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+    "play": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg>',
+    "file-text": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>',
+    "list": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></svg>',
+    "clipboard-list": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>',
+    "trash-2": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/><line x1="10" x2="10" y1="11" y2="17"/><line x1="14" x2="14" y1="11" y2="17"/></svg>',
+    "eye": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    "eye-off": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>',
+    "network": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/></svg>',
+    "shuffle": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m18 14 4 4-4 4"/><path d="m18 2 4 4-4 4"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22"/><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2"/><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45"/></svg>',
+    "lightbulb": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>',
+    "pin": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+    "check-circle": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg>',
+    "x-circle": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+}
+
+
+def icon(name: str, size: int = 18, color: str = "currentColor") -> str:
+    """返回内联 SVG 图标 HTML 字符串，用于 st.markdown(unsafe_allow_html=True)。
+
+    Args:
+        name: 图标名称（见 _ICONS 字典键）
+        size: 图标尺寸（px）
+        color: 描边颜色（CSS 颜色值或 currentColor）
+    """
+    svg_template = _ICONS.get(name, "")
+    if not svg_template:
+        return ""
+    return svg_template.replace("{size}", str(size)).replace("{color}", color)
+
+
+def icon_md(name: str, size: int = 18, color: str = THEME["primary"]) -> str:
+    """返回可用于 Markdown 文本的图标 HTML（带 inline-block 对齐）。"""
+    svg = icon(name, size, color)
+    if not svg:
+        return ""
+    return f'<span style="display:inline-block;vertical-align:middle;margin-right:6px;">{svg}</span>'
+
+
+# ==================== 图谱渲染辅助函数 ====================
+def _truncate_label(text: str, max_len: int = 10) -> str:
+    """截断文本，超长加省略号。"""
+    text = str(text).strip()
+    if len(text) <= max_len:
+        return text
+    return text[:max_len] + "…"
+
+
+def _format_tooltip(node_name: str, attrs: dict) -> str:
+    """格式化节点 tooltip HTML，完整信息分层展示。
+
+    注意：pyvis 将 title 传入 vis.js 时会进行 JSON 序列化，
+    HTML 中的双引号(style="...")会与 JSON 字符串边界冲突，
+    导致标签以纯文本形式显示。因此只使用无属性的基础 HTML 标签。
+    """
+    if not attrs:
+        return f"<b>{node_name}</b>"
+    node_type = attrs.get("type", "")
+    header = f"<b>[{node_type}]</b> <b>{node_name}</b>" if node_type else f"<b>{node_name}</b>"
+    rows = []
+    for k, v in attrs.items():
+        # file_id 可能很长，截断显示
+        if k == "file_id" and len(str(v)) > 80:
+            v = str(v)[:80] + "…"
+        rows.append(f"{k}: {v}")
+    attrs_text = "<br>".join(rows)
+    return f"{header}<hr>{attrs_text}"
+
+
+def _classify_relation(relation: str) -> str:
+    """根据关系名称匹配语义分类。"""
+    relation_lower = str(relation).lower()
+    for category, keywords in GRAPH_THEME["relation_keywords"].items():
+        if any(kw.lower() in relation_lower for kw in keywords):
+            return category
+    return "default"
+
+
+def _get_node_style(node_type: str) -> dict:
+    """获取节点类型的样式配置。"""
+    return GRAPH_THEME["node_colors"].get(node_type,
+                                           GRAPH_THEME["node_colors"]["default"])
+
+
+def _build_graph_legend() -> str:
+    """生成图谱图例 HTML。"""
+    # 节点类型图例
+    node_items = []
+    for ntype, style in GRAPH_THEME["node_colors"].items():
+        if ntype == "default":
+            continue
+        shape = style["shape"]
+        color = style["background"]
+        label_map = {"entity": "实体", "event": "事件", "raw_text": "文本块"}
+        label = label_map.get(ntype, ntype)
+        node_items.append(
+            f'<span style="display:inline-flex;align-items:center;margin-right:16px;'
+            f'font-size:12px;color:{THEME["text_secondary"]};">'
+            f'<span style="display:inline-block;width:12px;height:12px;background:{color};'
+            f'margin-right:4px;'
+            f'{"border-radius:50%;" if shape == "dot" else "transform:rotate(45deg);" if shape == "diamond" else ""}'
+            f'"></span>{label}</span>'
+        )
+    # 关系类型图例
+    edge_items = []
+    edge_label_map = {"spatial": "空间关系", "temporal": "时间关系", "belong": "归属关系",
+                      "event": "事件关系", "text": "文本关系"}
+    for cat, color in GRAPH_THEME["edge_colors"].items():
+        if cat == "default":
+            continue
+        label = edge_label_map.get(cat, cat)
+        edge_items.append(
+            f'<span style="display:inline-flex;align-items:center;margin-right:16px;'
+            f'font-size:12px;color:{THEME["text_secondary"]};">'
+            f'<span style="display:inline-block;width:16px;height:2px;background:{color};'
+            f'margin-right:4px;"></span>{label}</span>'
+        )
+    return (f'<div style="padding:8px 12px;background:{THEME["bg_subtle"]};'
+            f'border-radius:{THEME["radius_sm"]};margin-top:8px;">'
+            f'<div style="margin-bottom:4px;">{"".join(node_items)}</div>'
+            f'<div>{"".join(edge_items)}</div></div>')
+
+
+# ==================== 全局样式注入 ====================
+_GLOBAL_CSS = f"""
+<style>
+    /* 字体栈 */
+    .stApp {{
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+                     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }}
+    /* 主标题层级 */
+    .stApp h1 {{ font-size: 28px; font-weight: 700; color: {THEME["text_primary"]}; }}
+    .stApp h2 {{ font-size: 22px; font-weight: 600; color: {THEME["text_primary"]}; }}
+    .stApp h3 {{ font-size: 18px; font-weight: 600; color: {THEME["text_primary"]}; }}
+    /* 卡片容器边框 */
+    .stApp .stContainer > div {{
+        border: 1px solid {THEME["border"]};
+        border-radius: {THEME["radius_md"]};
+        padding: 12px;
+    }}
+    /* 危险按钮红色 */
+    .stApp button[kind="primary"][data-baseweb="button"]:hover {{
+        border-color: {THEME["primary_hover"]};
+    }}
+</style>
+"""
+
+st.set_page_config(page_title="江淮 GraphRAG 知识库", layout="wide")
+
+# 注入全局样式
+st.markdown(_GLOBAL_CSS, unsafe_allow_html=True)
 
 API_BASE_DEFAULT = "http://localhost:8039"
 UPLOAD_TIMEOUT = 3600
@@ -59,19 +290,19 @@ def get_knowledge_name() -> str:
 
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
-    st.title("⚙️ 服务配置")
+    st.markdown(f'{icon_md("settings", 22, THEME["text_primary"])}**服务配置**', unsafe_allow_html=True)
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
     )
 
     # 连接测试按钮
-    if st.button("🔗 测试后端连接", use_container_width=True):
+    if st.button('测试后端连接', use_container_width=True):
         test_url = f"{api_base()}/list_knowledge_bases"
         st.info(f"正在测试: {test_url}")
         try:
             resp = get_session().post(test_url, json={}, timeout=10)
             if resp.status_code < 300:
-                st.success(f"✅ 连接成功！后端响应正常 (HTTP {resp.status_code})")
+                st.success(f"连接成功！后端响应正常 (HTTP {resp.status_code})")
                 try:
                     data = resp.json()
                     kb_count = len(data.get("knowledge_bases", []))
@@ -79,20 +310,20 @@ with st.sidebar:
                 except ValueError:
                     st.caption(f"后端响应: {resp.text[:200]}")
             else:
-                st.error(f"❌ 连接成功但返回错误 (HTTP {resp.status_code}): {resp.text[:200]}")
+                st.error(f"连接成功但返回错误 (HTTP {resp.status_code}): {resp.text[:200]}")
         except requests.exceptions.ConnectionError:
-            st.error(f"❌ 无法连接到 {test_url}\n"
+            st.error(f"无法连接到 {test_url}\n"
                      f"请确认后端已启动且地址正确。")
         except Exception as e:
-            st.error(f"❌ 连接异常: {e}")
+            st.error(f"连接异常: {e}")
 
     st.divider()
-    st.header("📚 知识图谱数据库")
+    st.markdown(f'{icon_md("book-open", 22, THEME["text_primary"])}**知识图谱数据库**', unsafe_allow_html=True)
 
     # 加载知识库列表
     if "kb_list" not in st.session_state:
         st.session_state["kb_list"] = []
-    if st.button("🔄 刷新知识库列表", use_container_width=True) or not st.session_state["kb_list"]:
+    if st.button('刷新知识库列表', use_container_width=True) or not st.session_state["kb_list"]:
         _load_knowledge_list()
 
     kb_list = st.session_state.get("kb_list", [])
@@ -109,8 +340,8 @@ with st.sidebar:
         # 显示当前知识库信息
         for kb in kb_list:
             if kb["knowledge_name"] == selected:
-                st.caption(f"📄 文档数: {kb.get('document_count', 0)}  |  "
-                           f"ID: {kb.get('knowledge_id', '')}")
+                st.caption(f'文档数: {kb.get("document_count", 0)}  |  '
+                           f'ID: {kb.get("knowledge_id", "")}')
                 break
     else:
         st.session_state["knowledge_name"] = st.text_input(
@@ -128,7 +359,7 @@ with st.sidebar:
         else:
             st.error(msg_text)
 
-    with st.expander("➕ 新建数据库"):
+    with st.expander('新建数据库'):
         with st.form("create_kb_form"):
             new_name = st.text_input("数据库名称（字母/数字/下划线）", "")
             submitted = st.form_submit_button("确认创建")
@@ -137,7 +368,7 @@ with st.sidebar:
                                json={"knowledge_name": new_name}, timeout=30)
                 if resp is not None:
                     if resp.status_code < 300:
-                        st.session_state["kb_create_msg"] = ("success", f"✅ 数据库 '{new_name}' 创建成功！")
+                        st.session_state["kb_create_msg"] = ("success", f"数据库 '{new_name}' 创建成功！")
                         st.session_state["kb_list"] = []
                         st.rerun()
                     else:
@@ -145,38 +376,38 @@ with st.sidebar:
                             err = resp.json().get("error", resp.text)
                         except ValueError:
                             err = resp.text
-                        st.session_state["kb_create_msg"] = ("error", f"❌ 创建失败：{err}")
+                        st.session_state["kb_create_msg"] = ("error", f"创建失败：{err}")
                         st.rerun()
             elif submitted and not new_name:
                 st.session_state["kb_create_msg"] = ("error", "请输入数据库名称")
                 st.rerun()
 
     st.divider()
-    st.caption("接口说明")
-    st.markdown(
-        """
-        - `POST /upload_file` 上传文件/压缩包入库
-        - `POST /graph_query` 图谱检索问答
-        - `POST /normal_query` 向量+BM25 检索问答
-        - `POST /fusion_query` 图谱+向量融合问答
-        - `POST /list_files` 列出知识库文件
-        - `POST /query_file_content` 查询文件切分片段
-        - `POST /get_file_subgraph` 查看文件子图谱
-        - `POST /list_subgraphs` 列出所有子图谱
-        - `POST /merge_subgraphs` 合并子图谱
-        - `POST /create_knowledge_base` 创建知识库
-        - `POST /list_knowledge_bases` 列出知识库
-        - `DELETE /delete_graph` 清空知识库
-        """
-    )
+    with st.expander("接口说明"):
+        st.markdown(
+            """
+            - `POST /upload_file` 上传文件/压缩包入库
+            - `POST /graph_query` 图谱检索问答
+            - `POST /normal_query` 向量+BM25 检索问答
+            - `POST /fusion_query` 图谱+向量融合问答
+            - `POST /list_files` 列出知识库文件
+            - `POST /query_file_content` 查询文件切分片段
+            - `POST /get_file_subgraph` 查看文件子图谱
+            - `POST /list_subgraphs` 列出所有子图谱
+            - `POST /merge_subgraphs` 合并子图谱
+            - `POST /create_knowledge_base` 创建知识库
+            - `POST /list_knowledge_bases` 列出知识库
+            - `DELETE /delete_graph` 清空知识库
+            """
+        )
 
 
 # --------------------------- 主区域 ---------------------------
-st.title("📚 江淮 GraphRAG 知识库前端")
+st.markdown(f'{icon_md("book-open", 26, THEME["primary"])}**江淮 GraphRAG 知识库前端**', unsafe_allow_html=True)
 st.caption("基于 dify_graph_jianghuai.py FastAPI 接口构建 · 支持多模态解析、子图谱可视化与图谱合并")
 
 tab_upload, tab_query, tab_files, tab_manage = st.tabs(
-    ["📤 文件上传", "💬 知识问答", "📂 文件浏览与子图谱", "🔗 图谱合并与管理"]
+    ['文件上传', '知识问答', '文件浏览与子图谱', '图谱合并与管理']
 )
 
 
@@ -208,59 +439,229 @@ def _filter_supported_files(files):
 
 
 def _render_graph(nodes: list, links: list, key_suffix: str = ""):
-    """使用 pyvis 渲染交互式知识图谱。"""
+    """使用 pyvis 渲染交互式知识图谱。
+
+    优化点：
+    - 节点按 type 属性区分颜色与形状（entity/event/raw_text）
+    - 边按 relation 语义分类着色
+    - 节点/边 label 超长截断，完整信息在 tooltip 展示
+    - 图谱下方渲染图例
+    """
     try:
         from pyvis.network import Network as PyvisNetwork
     except ImportError:
         st.error("缺少 pyvis 依赖，请运行：pip install pyvis")
         return
 
-    net = PyvisNetwork(height="500px", width="100%", directed=True,
-                       bgcolor="#1a1a2e", font_color="white")
-
-    # 按来源文件着色
-    file_colors = {}
-    color_palette = ["#4fc3f7", "#81c784", "#ffb74d", "#e57373",
-                     "#ba68c8", "#4db6ac", "#fff176", "#90a4ae"]
+    net = PyvisNetwork(height="460px", width="100%", directed=True,
+                       bgcolor=THEME["graph_bg"], font_color=THEME["graph_font"])
+    # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
+    net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}}')
 
     for node in nodes:
         attrs = node.get("attributes", {})
-        file_id = attrs.get("file_id", "")
-        # 取第一个 file_id 作为着色依据
-        first_file = file_id.split(",")[0] if file_id else "default"
-        if first_file not in file_colors:
-            file_colors[first_file] = color_palette[len(file_colors) % len(color_palette)]
-        title_text = "<br>".join(f"{k}: {v}" for k, v in attrs.items())
-        net.add_node(node["name"], label=node["name"],
-                     color=file_colors[first_file], title=title_text)
+        node_type = attrs.get("type", "entity")
+        style = _get_node_style(node_type)
+        full_name = node["name"]
+
+        # raw_text 节点特殊处理：label 显示"文本块"前缀
+        if node_type == "raw_text":
+            label = "文本块: " + _truncate_label(full_name, 5)
+        else:
+            label = _truncate_label(full_name, 10)
+
+        tooltip = _format_tooltip(full_name, attrs)
+        net.add_node(
+            full_name,
+            label=label,
+            color={"border": style["border"],
+                   "background": style["background"],
+                   "highlight": {"background": style["background"],
+                                 "border": style["border"]}},
+            shape=style["shape"],
+            size=style["size"],
+            title=tooltip,
+        )
 
     for link in links:
-        net.add_edge(link["source"], link["target"],
-                     label=link.get("relation", ""),
-                     title=link.get("relation", ""))
+        relation = link.get("relation", "")
+        category = _classify_relation(relation)
+        edge_color = GRAPH_THEME["edge_colors"][category]
+        label = _truncate_label(relation, 6)
+        tooltip = f"<b>关系</b>: {relation}<br><b>分类</b>: {category}"
+        net.add_edge(
+            link["source"], link["target"],
+            label=label,
+            color={"color": edge_color, "highlight": edge_color},
+            title=tooltip,
+        )
 
     try:
         html = net.generate_html(notebook=False)
-        # 不使用 key 参数（部分 Streamlit 版本不支持 components.html(key=...)）
-        # 通过在 HTML 中注入唯一注释确保不同图谱内容不同，触发 iframe 刷新
+        # 注入唯一标记触发 iframe 刷新
         import uuid
         unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
-        components.html(html, height=550)
+        components.html(html, height=510)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
+    # 渲染图例
+    st.markdown(_build_graph_legend(), unsafe_allow_html=True)
+
 
 # ===================== Tab 1: 文件上传 =====================
+
+
+def _do_upload(files_to_upload, knowledge_name: str,
+               force_reprocess_set: Optional[set] = None,
+               skipped_files: Optional[list] = None):
+    """执行实际上传流程（从原上传按钮分支抽取，供无重复/确认后两条路径复用）。
+
+    Args:
+        files_to_upload: 实际要上传的文件列表（streamlit UploadedFile）
+        knowledge_name: 知识库名
+        force_reprocess_set: 需要强制重处理的文件名集合（对应后端 force_reprocess 参数）
+        skipped_files: 因重复被用户跳过的文件名列表（用于结果汇总展示）
+    """
+    force_reprocess_set = force_reprocess_set or set()
+    skipped_files = skipped_files or []
+
+    total = len(files_to_upload)
+    total_size_mb = sum(f.size for f in files_to_upload) / 1024 / 1024
+    # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
+    progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
+    status_container = st.status("批量上传任务进行中...", expanded=True)
+    time.sleep(0.2)  # 让初始状态渲染
+
+    # 诊断日志：显示上传阶段参数
+    status_container.write(
+        f"[DEBUG] _do_upload 开始: 文件数={total}, "
+        f"force_reprocess_set={force_reprocess_set}, "
+        f"skipped_files={skipped_files}"
+    )
+
+    # ===== 阶段1：一次性上传所有文件到后端 =====
+    status_container.update(label=f"正在上传 {total} 个文件到服务器...")
+    progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
+    time.sleep(0.1)
+
+    # 构造多文件 payload，一次 POST 上传
+    files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
+    # 构造查询参数：knowledge_name + force_reprocess（逗号分隔）
+    params = {"knowledge_name": knowledge_name}
+    if force_reprocess_set:
+        params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
+    # 诊断日志：显示实际请求参数
+    status_container.write(f"[DEBUG] POST /upload_file params={params}")
+
+    resp = request(
+        "POST", "/upload_file", files=files_payload,
+        params=params, timeout=UPLOAD_TIMEOUT,
+    )
+
+    # 上传完成，进入解析入库等待阶段
+    progress_bar.progress(0.50, text=f"服务器正在并行解析 {total} 个文件，请耐心等待...")
+    status_container.update(label=f"服务器正在并行解析 {total} 个文件（解析阶段并行，入库阶段顺序执行）...")
+
+    all_details = []
+    success_count = 0
+    fail_count = 0
+
+    if resp is not None and resp.status_code < 300:
+        try:
+            data = resp.json()
+            all_details = data.get("details", [])
+            success_count = sum(1 for d in all_details if d.get("error_info") is None)
+            fail_count = len(all_details) - success_count
+            status_container.write(
+                f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
+            )
+        except ValueError:
+            all_details.append({
+                "file": "批量上传", "info": resp.text, "error_info": None
+            })
+            success_count = 1
+            status_container.write("批量上传完成")
+    else:
+        err_msg = "连接失败"
+        if resp is not None:
+            try:
+                resp_json = resp.json()
+                details = resp_json.get("details", [])
+                if details:
+                    err_msg = details[0].get("error_info") or \
+                             resp_json.get("error_info") or \
+                             resp_json.get("error") or \
+                             resp_json.get("detail") or \
+                             resp.text
+                else:
+                    err_msg = resp_json.get("error_info") or \
+                             resp_json.get("error") or \
+                             resp_json.get("detail") or \
+                             resp.text
+            except (ValueError, AttributeError):
+                err_msg = resp.text
+        all_details.append({
+            "file": "批量上传", "info": None,
+            "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
+                          f"[后端地址: {api_base()}]: {err_msg}"
+        })
+        fail_count = total
+        status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+
+    # ===== 阶段2：全部完成 =====
+    progress_bar.progress(
+        1.0,
+        text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
+    )
+    status_container.update(
+        label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
+        state="complete"
+    )
+    time.sleep(0.4)
+
+    progress_bar.empty()
+
+    # ===== 结果汇总展示 =====
+    # 先展示被跳过的重复文件
+    if skipped_files:
+        for fname in skipped_files:
+            st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
+
+    if fail_count > 0:
+        st.warning(
+            f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
+            f"请在下方查看失败文件的详细原因。"
+        )
+    else:
+        st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
+
+    # 展示各文件结果（含失败文字说明）
+    st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
+    for item in all_details:
+        fname = item.get("file", "")
+        info = item.get("info")
+        err = item.get("error_info")
+        has_archive = item.get("archive_details", False)
+        if err is None:
+            st.success(f'`{fname}`：{info}')
+        else:
+            # 失败文件给出明确的文字说明
+            st.error(f'`{fname}`：{err}')
+        if has_archive:
+            st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
+
+
 with tab_upload:
-    st.subheader("上传文件到知识库")
+    st.markdown(f'{icon_md("upload", 20, THEME["primary"])}**上传文件到知识库**', unsafe_allow_html=True)
     st.caption(
         "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
         "mp4 / avi / mov / mkv / flv / wmv / webm / **zip / tar / gz / tgz**；"
         "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
     )
     st.info(
-        "💡 **多文件上传**：可混合上传不同类型文件；"
+        "**多文件上传**：可混合上传不同类型文件；"
         "**压缩包上传**：上传 zip/tar/gz，自动解压并对包内合规文件执行解析。"
     )
 
@@ -286,107 +687,146 @@ with tab_upload:
             else:
                 total_size = sum(f.size for f in supported_files) / 1024 / 1024
                 st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
-                with st.expander("文件清单", expanded=False):
+                with st.expander('文件清单', expanded=False):
                     for f in supported_files:
                         size_mb = f.size / 1024 / 1024
                         st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
 
                 # 诊断提示：显示当前后端地址
-                st.caption(f"📌 当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or '(未选择)'}`")
+                st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or "(未选择)"}`')
 
-                if st.button("🚀 开始上传并构建图谱", type="primary", use_container_width=True):
-                    kn = get_knowledge_name()
+                # ===== 文件选择后立即触发重复校验（不等点击上传按钮）=====
+                # 用文件指纹（文件名+大小）判断是否需要重新校验，避免每次 rerun 重复请求
+                file_fingerprint = tuple(sorted((f.name, f.size) for f in supported_files))
+                kn = get_knowledge_name()
+                need_recheck = (
+                    st.session_state.get("_dup_check_fingerprint") != file_fingerprint
+                    or not st.session_state.get("_dup_check_done")
+                )
+
+                if need_recheck:
+                    # 文件列表变化，清除旧状态并重新校验
+                    st.session_state.pop("_dup_check_done", None)
+                    st.session_state.pop("_dup_check_result", None)
+                    st.session_state.pop("_force_reprocess_set", None)
+                    st.session_state.pop("_dup_check_all_results", None)
+
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
-                        total = len(supported_files)
-                        progress_bar = st.progress(0, text=f"准备上传 {total} 个文件...")
-                        all_details = []
-                        success_count = 0
+                        # 立即触发 /check_files_exist 校验
+                        check_payload = {
+                            "knowledge_name": kn,
+                            "files": [{"filename": f.name, "size": f.size} for f in supported_files],
+                        }
+                        st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
+                                   f"目标后端={api_base()}, 文件数={len(supported_files)}")
+                        with st.spinner("正在检查文件重复性..."):
+                            check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
 
-                        for idx, f in enumerate(supported_files):
-                            pct = idx / total
-                            progress_bar.progress(
-                                pct,
-                                text=f"正在上传 [{idx + 1}/{total}]: {f.name} "
-                                     f"({f.size / 1024 / 1024:.2f} MB)"
-                            )
-                            # 逐文件上传，支持实时进度反馈
-                            files = [("files", (f.name, f.getvalue()))]
-                            resp = request(
-                                "POST", "/upload_file", files=files,
-                                params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
-                            )
-                            if resp is not None and resp.status_code < 300:
-                                try:
-                                    data = resp.json()
-                                    details = data.get("details", [])
-                                    all_details.extend(details)
-                                    file_ok = sum(
-                                        1 for d in details if d.get("error_info") is None
-                                    )
-                                    success_count += file_ok
-                                except ValueError:
-                                    all_details.append({
-                                        "file": f.name, "info": resp.text, "error_info": None
-                                    })
-                                    success_count += 1
-                            else:
-                                err_msg = "连接失败"
-                                if resp is not None:
-                                    try:
-                                        resp_json = resp.json()
-                                        # 后端 /upload_file 返回 {info, details}，
-                                        # 逐文件错误在 details[i].error_info 中
-                                        details = resp_json.get("details", [])
-                                        if details:
-                                            # 取第一个 detail 的 error_info
-                                            err_msg = details[0].get("error_info") or \
-                                                     resp_json.get("error_info") or \
-                                                     resp_json.get("error") or \
-                                                     resp_json.get("detail") or \
-                                                     resp.text
-                                        else:
-                                            err_msg = resp_json.get("error_info") or \
-                                                     resp_json.get("error") or \
-                                                     resp_json.get("detail") or \
-                                                     resp.text
-                                    except (ValueError, AttributeError):
-                                        err_msg = resp.text
-                                all_details.append({
-                                    "file": f.name, "info": None,
-                                    "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
-                                                  f"[后端地址: {api_base()}]: {err_msg}"
-                                })
+                        dup_files = []
+                        all_check_results = []
+                        if check_resp is None:
+                            st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
+                                     "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
+                        elif check_resp.status_code >= 300:
+                            st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
+                                     f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
+                        else:
+                            try:
+                                check_data = check_resp.json()
+                                all_check_results = check_data.get("files", [])
+                                dup_files = [item for item in all_check_results if item.get("is_duplicate")]
+                                st.caption(f"[DEBUG] /check_files_exist 成功: "
+                                           f"总文件数={len(all_check_results)}, "
+                                           f"重复文件数={len(dup_files)}")
+                            except (ValueError, AttributeError) as e:
+                                st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
+                                         f"原始内容={check_resp.text[:500]}")
 
-                            progress_bar.progress(
-                                (idx + 1) / total,
-                                text=f"已完成 [{idx + 1}/{total}]: {f.name}"
-                            )
+                        # 缓存校验结果（避免 rerun 时重复请求）
+                        st.session_state["_dup_check_fingerprint"] = file_fingerprint
+                        st.session_state["_dup_check_done"] = True
+                        st.session_state["_dup_check_result"] = dup_files
+                        st.session_state["_dup_check_all_results"] = all_check_results
 
-                        progress_bar.empty()
-                        st.success(f"批量上传完成：{success_count}/{total} 成功")
+                # ===== 根据校验结果显示对应 UI =====
+                dup_files = st.session_state.get("_dup_check_result", [])
 
-                        # 展示各文件结果
-                        st.markdown("#### 📋 各文件结果")
-                        for item in all_details:
-                            fname = item.get("file", "")
-                            info = item.get("info")
-                            err = item.get("error_info")
-                            has_archive = item.get("archive_details", False)
-                            if err is None:
-                                st.success(f"✅ `{fname}`：{info}")
-                            else:
-                                st.error(f"❌ `{fname}`：{err}")
-                            if has_archive:
-                                st.caption(f"📦 压缩包 `{fname}` 的解压结果见下方条目")
+                if dup_files:
+                    # 有重复文件：显示确认 UI（不显示上传按钮，等用户确认）
+                    st.warning(f"检测到 {len(dup_files)} 个文件在服务器侧已存在，请确认是否重新处理：")
+
+                    force_reprocess_set = set()
+                    with st.container(border=True):
+                        st.markdown(f'##### {icon("clipboard-list", 16, THEME["warning"])} 重复文件清单', unsafe_allow_html=True)
+                        for dup in dup_files:
+                            status_tags = []
+                            if dup.get("disk_exists") and dup.get("disk_size_match"):
+                                status_tags.append("磁盘已存在相同文件")
+                            elif dup.get("disk_exists"):
+                                status_tags.append("磁盘同名但大小不同")
+                            if dup.get("db_exists"):
+                                status_tags.append("知识库已入库")
+                            tag_text = " · ".join(status_tags) if status_tags else "未知状态"
+                            size_mb = dup.get("size", 0) / 1024 / 1024
+                            col_a, col_b = st.columns([4, 1])
+                            with col_a:
+                                st.write(f"`{dup['filename']}`  ({size_mb:.2f} MB)  ·  {tag_text}")
+                            with col_b:
+                                if st.checkbox("重新处理", key=f"_force_{dup['filename']}"):
+                                    force_reprocess_set.add(dup["filename"])
+
+                        st.session_state["_force_reprocess_set"] = force_reprocess_set
+
+                        col_btn1, col_btn2 = st.columns(2)
+                        with col_btn1:
+                            if st.button('确认并上传', type="primary", use_container_width=True):
+                                force_set = st.session_state.get("_force_reprocess_set", set())
+                                dup_filenames = {d["filename"] for d in dup_files}
+                                # 仅上传：未重复的文件 + 用户勾选重新处理的文件
+                                files_to_upload = [
+                                    f for f in supported_files
+                                    if f.name not in dup_filenames or f.name in force_set
+                                ]
+                                skipped = [d["filename"] for d in dup_files if d["filename"] not in force_set]
+                                # 清理预检查状态
+                                st.session_state.pop("_dup_check_done", None)
+                                st.session_state.pop("_dup_check_result", None)
+                                st.session_state.pop("_force_reprocess_set", None)
+                                st.session_state.pop("_dup_check_fingerprint", None)
+                                if files_to_upload:
+                                    _do_upload(files_to_upload, kn, force_set, skipped)
+                                    st.rerun()
+                                else:
+                                    st.info("没有需要上传的文件（所有重复文件均未勾选重新处理）。")
+                                    st.rerun()
+                        with col_btn2:
+                            if st.button('取消上传', use_container_width=True):
+                                st.session_state.pop("_dup_check_done", None)
+                                st.session_state.pop("_dup_check_result", None)
+                                st.session_state.pop("_force_reprocess_set", None)
+                                st.session_state.pop("_dup_check_fingerprint", None)
+                                st.info("已取消本次上传。")
+                                st.rerun()
+                else:
+                    # 无重复文件：显示上传按钮，点击后直接上传
+                    if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
+                        if not kn:
+                            st.error("请先在左侧边栏选择或创建知识库。")
+                        else:
+                            # 清理预检查状态
+                            st.session_state.pop("_dup_check_done", None)
+                            st.session_state.pop("_dup_check_result", None)
+                            st.session_state.pop("_dup_check_fingerprint", None)
+                            _do_upload(supported_files, kn)
         else:
             st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
 
 
 # ===================== Tab 2: 知识问答 =====================
 with tab_query:
-    st.subheader("检索增强问答")
+    st.markdown(f'{icon_md("message-circle", 20, THEME["primary"])}**检索增强问答**', unsafe_allow_html=True)
 
     qcol1, qcol2 = st.columns([3, 2])
     with qcol1:
@@ -396,14 +836,14 @@ with tab_query:
             "检索模式",
             options=["graph_query", "normal_query", "fusion_query"],
             format_func=lambda x: {
-                "graph_query": "🕸️ 图谱检索 (graph_query)",
-                "normal_query": "📄 普通检索 (normal_query)",
-                "fusion_query": "🔀 融合检索 (fusion_query)",
+                "graph_query": "图谱检索 (graph_query)",
+                "normal_query": "普通检索 (normal_query)",
+                "fusion_query": "融合检索 (fusion_query)",
             }[x],
             horizontal=False,
         )
 
-    with st.expander("高级检索参数", expanded=False):
+    with st.expander('高级检索参数', expanded=False):
         c1, c2, c3 = st.columns(3)
         with c1:
             top_k = st.slider("top_k（召回数量）", min_value=1, max_value=20, value=5)
@@ -416,7 +856,7 @@ with tab_query:
                 "subgraph_depth（子图深度，仅图谱/融合）", min_value=1, max_value=6, value=3
             )
 
-    if st.button("🔍 提问", type="primary", disabled=not query.strip()):
+    if st.button('提问', type="primary", disabled=not query.strip()):
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
@@ -444,13 +884,13 @@ with tab_query:
                 answer = data.get("answer", "")
                 chunks = data.get("chunks", [])
 
-                st.markdown("#### 📝 回答")
+                st.markdown(f'#### {icon("message-circle", 16, THEME["primary"])} 回答', unsafe_allow_html=True)
                 if answer.strip():
                     st.markdown(answer)
                 else:
                     st.warning("模型未返回有效回答。")
 
-                st.markdown("#### 📑 检索片段")
+                st.markdown(f'#### {icon("list", 16, THEME["primary"])} 检索片段', unsafe_allow_html=True)
                 if chunks:
                     st.caption(f"共 {len(chunks)} 个片段")
                     for i, item in enumerate(chunks, start=1):
@@ -461,7 +901,7 @@ with tab_query:
                             score = item.get("score", 0)
                         else:
                             text, score = str(item), 0
-                        with st.expander(f"片段 {i}　(score: {score:.4f})"):
+                        with st.expander(f'片段 {i}　(score: {score:.4f})'):
                             st.write(text)
                 else:
                     st.info("未检索到相关片段。")
@@ -475,11 +915,11 @@ with tab_query:
 
 # ===================== Tab 3: 文件浏览与子图谱 =====================
 with tab_files:
-    st.subheader("浏览知识库文件、切分片段与子知识图谱")
+    st.markdown(f'{icon_md("folder-open", 20, THEME["primary"])}**浏览知识库文件、切分片段与子知识图谱**', unsafe_allow_html=True)
 
     col_f1, col_f2 = st.columns([1, 1])
     with col_f1:
-        if st.button("🔄 刷新文件列表", use_container_width=True):
+        if st.button('刷新文件列表', use_container_width=True):
             st.session_state.pop("_files_cache", None)
     with col_f2:
         st.caption("点击按钮从后端拉取当前知识库的文件清单")
@@ -521,9 +961,9 @@ with tab_files:
 
             col_v1, col_v2 = st.columns([1, 1])
             with col_v1:
-                btn_view_content = st.button("📄 查看文件内容", type="primary", use_container_width=True)
+                btn_view_content = st.button('查看文件内容', type="primary", use_container_width=True)
             with col_v2:
-                btn_view_subgraph = st.button("🔗 查看子图谱", type="secondary", use_container_width=True)
+                btn_view_subgraph = st.button('查看子图谱', type="secondary", use_container_width=True)
 
             if btn_view_content:
                 if not selected_file:
@@ -545,7 +985,7 @@ with tab_files:
                             st.error(f"响应解析失败：{resp.text}")
 
                         if isinstance(chunks, list) and chunks:
-                            st.markdown(f"#### 📑 `{selected_file}` 切分片段")
+                            st.markdown(f'#### {icon("list", 16, THEME["primary"])} `{selected_file}` 切分片段', unsafe_allow_html=True)
                             st.caption(f"共 {len(chunks)} 个片段")
                             for i, chunk in enumerate(chunks, start=1):
                                 if isinstance(chunk, dict):
@@ -593,7 +1033,7 @@ with tab_files:
                         meta = data.get("meta", {})
 
                         if nodes:
-                            st.markdown(f"#### 🔗 子知识图谱：{meta.get('file_name', selected_file)}")
+                            st.markdown(f'#### {icon("git-fork", 16, THEME["primary"])} 子知识图谱：{meta.get("file_name", selected_file)}', unsafe_allow_html=True)
                             st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
                                       f"边数: {meta.get('edge_count', len(links))}")
                             _render_graph(nodes, links, key_suffix=selected_file)
@@ -610,10 +1050,10 @@ with tab_files:
 
 # ===================== Tab 4: 图谱合并与管理 =====================
 with tab_manage:
-    st.subheader("子图谱合并与知识库管理")
+    st.markdown(f'{icon_md("git-merge", 20, THEME["primary"])}**子图谱合并与知识库管理**', unsafe_allow_html=True)
 
     # ── 子图谱合并面板 ──
-    st.markdown("### 🔗 子图谱合并")
+    st.markdown(f'### {icon("git-merge", 16, THEME["primary"])} 子图谱合并', unsafe_allow_html=True)
     st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
 
     kb_list = st.session_state.get("kb_list", [])
@@ -636,7 +1076,7 @@ with tab_manage:
     # 加载子图谱列表（带错误反馈）
     col_load1, col_load2 = st.columns([1, 3])
     with col_load1:
-        if st.button("📋 加载子图谱列表", key="load_subgraphs", type="secondary"):
+        if st.button('加载子图谱列表', key="load_subgraphs", type="secondary"):
             with st.spinner("正在获取子图谱列表..."):
                 resp = request("POST", "/list_subgraphs",
                                json={"knowledge_name": source_kb}, timeout=60)
@@ -647,7 +1087,7 @@ with tab_manage:
                     st.session_state["subgraph_list"] = resp.json().get("subgraphs", [])
                     loaded = st.session_state["subgraph_list"]
                     if loaded:
-                        st.success(f"✅ 加载成功，共 {len(loaded)} 个子图谱")
+                        st.success(f"加载成功，共 {len(loaded)} 个子图谱")
                     else:
                         st.warning("知识库中暂无子图谱。请先上传文件并构建图谱。")
                 except ValueError:
@@ -681,7 +1121,7 @@ with tab_manage:
                 sg_fname = sg['file_name']
                 view_key = f"view_sg_{sg_fname}"
                 is_viewing = view_key in st.session_state
-                btn_label = "🔒 收起" if is_viewing else "👁️ 查看"
+                btn_label = '收起' if is_viewing else '查看'
                 if st.button(btn_label, key=f"view_btn_{sg_fname}"):
                     if is_viewing:
                         # 收起：清除查看状态并刷新
@@ -715,7 +1155,7 @@ with tab_manage:
                     nodes = data.get("nodes", [])
                     links = data.get("links", [])
                     if nodes:
-                        st.markdown(f"##### 🔗 {sg_fname} 子知识图谱")
+                        st.markdown(f'##### {icon("git-fork", 14, THEME["primary"])} {sg_fname} 子知识图谱', unsafe_allow_html=True)
                         st.caption(f"节点数: {len(nodes)}  |  边数: {len(links)}")
                         _render_graph(nodes, links, key_suffix=f"view_{sg_fname}")
                     else:
@@ -727,7 +1167,7 @@ with tab_manage:
         st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
 
     # 对齐策略与合并按钮（始终可见）
-    st.markdown("#### 合并设置")
+    st.markdown(f'#### {icon("settings", 16, THEME["primary"])} 合并设置', unsafe_allow_html=True)
     strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
     strategy_val = "exact" if strategy == "精确匹配" else "semantic"
 
@@ -735,7 +1175,7 @@ with tab_manage:
     st.caption(f"已选 {selected_count} 个子图谱" +
                ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
 
-    if st.button("🔗 合并选中子图谱", type="primary",
+    if st.button('合并选中子图谱', type="primary",
                  disabled=selected_count < 2, use_container_width=True):
         if not target_kb or target_kb == "（新建）":
             st.error("请指定目标知识库名称或选择已有库")
@@ -767,7 +1207,7 @@ with tab_manage:
                     data = resp.json()
                     stats = data.get("stats", {})
                     st.success(
-                        f"✅ 合并完成！  "
+                        f"合并完成！  "
                         f"节点数: {stats.get('merged_node_count', 0)}  |  "
                         f"边数: {stats.get('merged_edge_count', 0)}  |  "
                         f"去重实体: {stats.get('dedup_entities', 0)}  |  "
@@ -788,14 +1228,14 @@ with tab_manage:
     st.divider()
 
     # ── 知识库管理面板 ──
-    st.markdown("### 🗑️ 知识库管理")
+    st.markdown(f'### {icon("trash-2", 16, THEME["danger"])} 知识库管理', unsafe_allow_html=True)
     st.warning(
         "此操作将删除：图谱、所有向量库集合、文档片段库，以及已上传的文件目录。"
         "操作不可恢复，请谨慎执行！"
     )
 
     confirm = st.checkbox("我已确认风险，继续执行删除", value=False)
-    if st.button("🗑️ 删除图谱并清空知识库", type="primary", disabled=not confirm):
+    if st.button('删除图谱并清空知识库', type="primary", disabled=not confirm):
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")

@@ -111,19 +111,25 @@ CONFIG = {
         "vlm_model_name": "qwen2.5-vl-7b-instruct",
         "output_folder": "./multimodal_output",
         "merge_type": "replace",
+        # ── 图片解析引擎切换（开闭原则：默认 vlm 保持现有行为，可切 mineru）──
+        # "vlm"    : 使用原有 Qwen2.5-VL 多轮推理（默认，兜底）
+        # "mineru" : 复用 MinerU 8382 服务解析图片（推荐，精度更高）
+        "image_parser": "mineru",
+        # ── MinerU 图片解析专用输出子目录（与文档解析输出隔离）──
+        "image_output_folder": "./multimodal_output/images",
     },
     # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
     "video": {
         "enabled": True,
-        "service_url": "http://192.168.9.144:8001",
-        "base_timeout": 300,
-        "per_mb_timeout": 0.5,
-        "max_timeout": 3600,
-        "max_retries": 2,
-        "retry_delay": 5.0,
-        "segment_interval": 2.0,
-        "sample_fps": 1.0,
-        "concurrency": 3,
+        "service_url": "http://192.168.9.146:8001",
+        # "base_timeout": 300,
+        # "per_mb_timeout": 0.5,
+        # "max_timeout": 3600,
+        # "max_retries": 2,
+        # "retry_delay": 5.0,
+        # "segment_interval": 2.0,
+        # "sample_fps": 1.0,
+        # "concurrency": 3,
         # 路径映射：本地上传路径 → 视频服务可访问路径
         # 部署现状：ragsdk 在 146，上传目录 /home/data/files；视频服务在 144，
         # 同一共享存储在 144 侧挂载为 /home/yym（与 curl 实测一致）。
@@ -132,7 +138,7 @@ CONFIG = {
         # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
         "path_mapping": {
             "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/yym",
+            "remote_prefix": "/home/yym/VideoRAG/data",
         },
     },
 }
@@ -457,12 +463,94 @@ def _is_image_file(file_path):
     return file_ext in IMAGE_EXTENSIONS
 
 
+def _html_table_to_markdown(text: str) -> str:
+    """将文本中的 HTML 表格（<table>...<tr>...<td>...</td>...</tr>...</table>）转换为 Markdown 表格。
+
+    用于清洗 VLM 输出——部分 VLM 会无视 prompt 中"禁止 HTML"的要求输出 HTML 表格。
+    采用字符串扫描实现，不引入 BeautifulSoup 等重度依赖。
+    支持自闭合标签 <td/> 和列数补齐（空单元格用空字符串填充）。
+    """
+    import re
+    # 匹配 <table ...>...</table>（非贪婪，允许属性）
+    table_pattern = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
+    row_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
+    cell_pattern = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+    # 自闭合标签 <td/> <td /> <th/>
+    self_closing_pattern = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
+
+    def _convert_table(match):
+        inner = match.group(1)
+        rows = row_pattern.findall(inner)
+        if not rows:
+            return match.group(0)
+        md_rows = []
+        max_cols = 0
+        for row in rows:
+            # 先把自闭合标签 <td/> 替换为 <td></td>，确保正则能匹配到空单元格
+            row_normalized = self_closing_pattern.sub(
+                lambda m: m.group(0).replace("/>", "></t" + m.group(0)[2] + ">"), row
+            )
+            cells = cell_pattern.findall(row_normalized)
+            # 清理单元格内 HTML 标签和首尾空白
+            cells = [re.sub(r"<[^>]+>", "", c).strip() for c in cells]
+            if cells:
+                md_rows.append(cells)
+                max_cols = max(max_cols, len(cells))
+        if not md_rows:
+            return match.group(0)
+        # 补齐列数：所有行对齐到最大列数，缺失的单元格用空字符串填充
+        for cells in md_rows:
+            while len(cells) < max_cols:
+                cells.append("")
+        # 转为 Markdown 表格行
+        md_lines = ["| " + " | ".join(cells) + " |" for cells in md_rows]
+        # 在第一行（表头）后插入分隔行 |---|---|...
+        separator = "| " + " | ".join(["---"] * max_cols) + " |"
+        md_lines.insert(1, separator)
+        return "\n".join(md_lines)
+
+    return table_pattern.sub(_convert_table, text)
+
+
+def _strip_chain_of_thought(text: str) -> str:
+    """剥离 VLM 输出中的思维链过程文字。
+
+    部分模型会无视 prompt 输出"第一步：判断图片类型..."等过程性段落，
+    这些是检索噪声，需剔除。策略：删除以"第X步："开头的行及其后续说明段落，
+    保留 Markdown 表格（| 开头）和正常描述段落。
+    """
+    import re
+    lines = text.split("\n")
+    result_lines = []
+    skip_mode = False
+    for line in lines:
+        stripped = line.strip()
+        # 检测"第X步："引导行（中英文数字）
+        if re.match(r"^第[一二三四五六七八九十0-9]+步[：:]", stripped):
+            skip_mode = True
+            continue
+        # 检测其他常见过程性引导
+        if re.match(r"^(判断图片类型|按类型提取|提取与整理|校验|核查)[：:]", stripped):
+            skip_mode = True
+            continue
+        # 遇到表格行（| 开头）或非空非引导行时，结束跳过模式
+        if stripped.startswith("|") or (stripped and not skip_mode):
+            skip_mode = False
+            result_lines.append(line)
+        elif not stripped:
+            # 空行：若在跳过模式中则忽略，否则保留
+            if not skip_mode:
+                result_lines.append(line)
+        # 在 skip_mode 中的非空非表格行继续跳过
+    return "\n".join(result_lines)
+
+
 async def _process_image_to_md(file_path):
     """对单张图片执行 VLM 多轮推理生成精确描述，并写入 .md 文件供后续切分入库流程使用。
 
     流程：
       1. 调用 VLMInferenceEngine 对图片执行多轮推理（init_prompt → fine_prompt）
-      2. 清洗描述文本（合并换行为空格），确保 ![](描述) 格式在单行内
+      2. 清洗描述文本：剥离思维链过程、HTML表格转Markdown、截断检测
       3. 写入与图片同名的 .md 文件（md_splitter 已支持该格式作为 image_caption 受保护块）
     返回：生成的 .md 文件路径；失败时返回 None
     """
@@ -471,21 +559,21 @@ async def _process_image_to_md(file_path):
         # 延迟导入，避免服务启动时即加载多模态依赖
         from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
         from mx_rag.graphrag.prompts.multimodal_prompt import (
-            MULTIMODAL_INIT_PROMPT_CN,
-            MULTIMODAL_FINE_PROMPT_CN,
+            IMAGE_INIT_PROMPT_CN,
+            IMAGE_FINE_PROMPT_CN,
         )
 
         engine = VLMInferenceEngine(multimodal_config)
         loop_count = len(multimodal_config.vlm_servers)
 
         # 第1轮：init_prompt 生成初步描述
-        batch = [[MULTIMODAL_INIT_PROMPT_CN, file_path]]
+        batch = [[IMAGE_INIT_PROMPT_CN, file_path]]
         descriptions = await engine.run(batch, idx=0)
         text = descriptions[0] if descriptions else ""
 
         # 第2~N轮：基于上一轮结果用 fine_prompt 精炼
         for i in range(1, loop_count):
-            fine_batch = [[text + MULTIMODAL_FINE_PROMPT_CN, file_path]]
+            fine_batch = [[text + IMAGE_FINE_PROMPT_CN, file_path]]
             fine_results = await engine.run(fine_batch, idx=i)
             if fine_results and fine_results[0]:
                 text = fine_results[0]
@@ -494,25 +582,166 @@ async def _process_image_to_md(file_path):
             logger.warning(f"VLM produced empty description for image: {file_path}")
             return None
 
-        # 清洗描述文本：将换行符替换为空格，确保 ![](描述) 在单行内
-        # md_splitter 的 _try_image 已支持跨行匹配，但单行格式更可靠
-        cleaned_text = text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip()
-        # 合并连续空格
-        while "  " in cleaned_text:
-            cleaned_text = cleaned_text.replace("  ", " ")
+        # ===== 清洗阶段 =====
+        # 1. 统一换行符
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+        # 2. HTML 表格转 Markdown 表格（VLM 可能无视 prompt 要求输出 HTML）
+        text = _html_table_to_markdown(text)
+
+        # 3. 剥离思维链过程文字（"第一步："/"第二步："/"第X步："引导段落）
+        #    这些过程性说明是检索噪声，需剔除只保留最终数据
+        text = _strip_chain_of_thought(text)
+
+        # 4. 常规清洗：去每行首尾空格、合并连续空行、行内合并连续空格（保留表格 | 对齐）
+        lines = text.split("\n")
+        cleaned_lines = [line.rstrip() for line in lines]
+        deduped_lines = []
+        prev_empty = False
+        for line in cleaned_lines:
+            if not line.strip():
+                if not prev_empty:
+                    deduped_lines.append("")
+                prev_empty = True
+            else:
+                # 表格行（以 | 开头或包含多个 |）保留原始对齐，不合并空格
+                # 非表格行合并连续空格
+                if line.lstrip().startswith("|") or line.count("|") >= 2:
+                    deduped_lines.append(line)
+                else:
+                    deduped_lines.append(" ".join(line.split()))
+                prev_empty = False
+        cleaned_text = "\n".join(deduped_lines).strip()
 
         if not cleaned_text:
             logger.warning(f"cleaned description is empty for image: {file_path}")
             return None
 
-        # 将描述写入与图片同名的 .md 文件，使用 ![](描述) 格式以复用 image_caption 切分保护
+        # 5. 截断检测：若结果以 "..." / "......" / "等等" 结尾，记录 warning 便于运维定位
+        stripped_tail = cleaned_text.rstrip()
+        if stripped_tail.endswith(("......", "...", "等等", "等")):
+            logger.warning(
+                f"image description may be truncated for: {file_path}, "
+                f"tail={stripped_tail[-20:]}"
+            )
+
+        # 6. 保底检查：若清洗后仍含 HTML 表格标签，强制再转换一次
+        #    防止多轮推理中后续轮次把已转换的 Markdown 又变回 HTML
+        if "<table" in cleaned_text.lower():
+            logger.warning(
+                f"HTML table residue detected after cleaning for: {file_path}, "
+                f"forcing second conversion"
+            )
+            cleaned_text = _html_table_to_markdown(cleaned_text)
+
+        # 写入 .md 文件：
+        # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
+        # - 否则用 ![](描述) 格式以兼容 image_caption 切分保护逻辑
         md_path = os.path.splitext(file_path)[0] + ".md"
         with open(md_path, "w", encoding="utf-8") as f:
-            f.write(f"![]({cleaned_text})\n")
+            if "|" in cleaned_text and cleaned_text.count("|") >= 4:
+                # 表格类内容：直接写入结构化 Markdown
+                f.write(cleaned_text + "\n")
+            else:
+                # 非表格类内容：兼容原有 image_caption 格式
+                # 将换行替换为空格，因为 ![](描述) 需在单行内
+                single_line = cleaned_text.replace("\n", " ").strip()
+                while "  " in single_line:
+                    single_line = single_line.replace("  ", " ")
+                f.write(f"![]({single_line})\n")
         logger.info(f"image description generated, markdown file: {md_path}")
         return md_path
     except Exception as e:
         logger.error(f"image to markdown conversion failed: {e}")
+        return None
+
+
+async def _process_image_via_mineru(file_path: str):
+    """使用 MinerU 服务解析图片为 Markdown（复用 8382 端口的 DocumentParser）。
+
+    与 _process_image_to_md 并列，由 _process_multimodal_upload 根据
+    CONFIG["multimodal"]["image_parser"] 分流调用。
+
+    流程：
+      1. 复用 mx_rag.graphrag.multimodal.parser.DocumentParser 提交 MinerU 任务
+         （POST /tasks → 轮询 GET /tasks/{id} → 下载 ZIP → 解压）
+      2. 读取 MinerU 输出的 .md，复用 _html_table_to_markdown + _strip_chain_of_thought 清洗
+      3. 重命名为 {图片名}.md，与 VLM 路径产出格式一致，下游 MarkdownLoader 无感知
+
+    Args:
+        file_path: 图片文件绝对路径
+
+    Returns:
+        成功时返回生成的 .md 文件绝对路径；失败时返回 None（由调用方降级到 VLM）
+    """
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 图片解析专用输出目录，与文档解析输出隔离，避免文件污染
+        image_output_folder = CONFIG["multimodal"].get(
+            "image_output_folder",
+            os.path.join(multimodal_config.output_folder, "images"),
+        )
+        image_output_folder = os.path.abspath(image_output_folder)
+        os.makedirs(image_output_folder, exist_ok=True)
+
+        # 构造图片解析专用 config（仅覆盖 output_folder，其余参数复用）
+        from copy import deepcopy
+        image_config = deepcopy(multimodal_config)
+        image_config.output_folder = image_output_folder
+
+        # 复用 DocumentParser（MinerU 客户端，已封装任务提交/轮询/下载/解压）
+        # 注：parse 是同步阻塞操作（含 HTTP 轮询），用 asyncio.to_thread 包装避免阻塞事件循环
+        from mx_rag.graphrag.multimodal.parser import DocumentParser
+        parser = DocumentParser(image_config)
+        md_files, _image_files = await asyncio.to_thread(parser.parse, [file_path])
+
+        if not md_files:
+            logger.warning(f"MinerU produced no markdown for image: {file_path}")
+            return None
+
+        # 按 basename 精确匹配本次图片对应的 .md，避免取到 image_output_folder 中
+        # 上一次解析遗留的历史 .md 文件（image_output_folder 为共享目录，不会自动清理）
+        expected_md_name = Path(file_path).stem + ".md"
+        matched = [m for m in md_files if Path(m).name == expected_md_name]
+        if matched:
+            source_md = matched[0]
+            logger.info(f"MinerU image md matched by filename: {source_md} "
+                        f"(total candidates: {len(md_files)})")
+        else:
+            # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+            # 取 image_output_folder 下最新修改的 .md（按 mtime 排序）
+            md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+            source_md = md_files_by_mtime[0]
+            logger.warning(
+                f"MinerU image md no match for '{expected_md_name}', "
+                f"using latest by mtime: {source_md}, all candidates: {md_files}"
+            )
+
+        # MinerU 输出的 .md 文件名可能与原图片名不一致，统一重命名为 {图片名}.md
+        # 以兼容下游 md_splitter 的 image_caption 保护逻辑（与 VLM 路径行为一致）
+        target_md = os.path.splitext(file_path)[0] + ".md"
+
+        # 读取 MinerU 输出，复用现有清洗逻辑（HTML→Markdown、剥离思维链）
+        with open(source_md, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+
+        # 清洗：HTML 表格转 Markdown（MinerU 输出表格为 HTML 格式嵌入 Markdown）
+        cleaned_content = _html_table_to_markdown(raw_content)
+        # 保底剥离思维链（MinerU 一般不输出，保底防御）
+        cleaned_content = _strip_chain_of_thought(cleaned_content)
+
+        if not cleaned_content.strip():
+            logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
+            return None
+
+        # 写入与图片同名的 .md 文件，下游链路零感知
+        with open(target_md, "w", encoding="utf-8") as f:
+            f.write(cleaned_content.strip() + "\n")
+
+        logger.info(f"MinerU image description generated, markdown file: {target_md}")
+        return target_md
+    except Exception as e:
+        logger.error(f"MinerU image parsing failed for {file_path}: {e}")
         return None
 
 
@@ -525,6 +754,14 @@ VIDEO_MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
 # 视频上传并发控制（可通过环境变量 VIDEO_UPLOAD_CONCURRENCY 调整）
 VIDEO_UPLOAD_CONCURRENCY = int(os.environ.get("VIDEO_UPLOAD_CONCURRENCY", "3"))
 _video_upload_semaphore = asyncio.Semaphore(VIDEO_UPLOAD_CONCURRENCY)
+
+# ── 批量上传并行控制 ──
+# 解析阶段并行度：限制同时解析（VLM/MinerU/切分）的文件数，防止内存/VLM服务过载
+# 可通过环境变量 PARSE_CONCURRENCY 调整
+PARSE_CONCURRENCY = int(os.environ.get("PARSE_CONCURRENCY", "4"))
+_parse_semaphore = asyncio.Semaphore(PARSE_CONCURRENCY)
+# 入库阶段互斥锁：build_graph 共享 pipeline.docs/self.graph，必须串行
+_ingest_lock = asyncio.Lock()
 
 
 def _parse_duration(value: Any) -> float:
@@ -1037,23 +1274,52 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
             })
             return results
 
-        # 对每个解压文件执行解析
-        sub_succeeded = 0
+        # 对每个解压文件执行解析（并行解析阶段 + 串行入库阶段）
+        parse_tasks = []
+        skipped_files = []  # 扩展名不合规的文件
         for fpath in extracted_files:
             fname = os.path.basename(fpath)
             try:
                 _validate_upload_extension(fname)
             except UploadError as e:
-                results.append({
+                skipped_files.append({
                     "file": fname,
                     "info": None,
                     "error_info": f"压缩包内文件跳过: {e.error_info}",
                 })
                 continue
-            r_filename, r_info, r_err = await _upload_file_from_path(fpath, knowledge_name, fname)
-            results.append({"file": r_filename, "info": r_info, "error_info": r_err})
-            if r_info and not r_err:
+            # 解析阶段：并行执行（受 _parse_semaphore 限流）
+            async def _parse_one(fp=fpath, fn=fname):
+                async with _parse_semaphore:
+                    # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
+                    dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
+                    upload_dir_abs = os.path.abspath(upload_file_dir)
+                    if not dest_path.startswith(upload_dir_abs):
+                        return {"filename": fn, "error_info": "解析失败: Invalid file path"}
+                    dest_dir = os.path.dirname(dest_path)
+                    if dest_dir and not os.path.exists(dest_dir):
+                        os.makedirs(dest_dir, exist_ok=True)
+                    if os.path.abspath(fp) != os.path.abspath(dest_path):
+                        shutil.copy2(fp, dest_path)
+                    file_size = os.path.getsize(dest_path)
+                    return await _parse_file_from_disk(dest_path, file_size, knowledge_name, fn)
+
+            parse_tasks.append(_parse_one())
+
+        # 并行解析所有合规文件
+        parse_results = await asyncio.gather(*parse_tasks) if parse_tasks else []
+
+        # 串行入库（_ingest_lock 保护，防止 pipeline 共享资源竞争）
+        sub_succeeded = 0
+        ingest_results = []
+        for pr in parse_results:
+            ir = await _ingest_file(pr, knowledge_name)
+            ingest_results.append(ir)
+            if ir.get("info") and not ir.get("error_info"):
                 sub_succeeded += 1
+
+        results.extend(skipped_files)
+        results.extend(ingest_results)
 
         results.insert(0, {
             "file": file.filename,
@@ -1073,18 +1339,132 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
     return results
 
 
+# ── 分阶段并行：解析阶段（可并行）与入库阶段（需串行） ──
+
+
+async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
+                                 original_name: str = None,
+                                 force_reprocess: bool = False) -> dict:
+    """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
+
+    纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
+    返回 dict：
+        - 成功: {filename, file_obj, texts, meta_data, docs, skipped, error_info=None}
+        - 跳过(已入库): {filename, ..., skipped=True, error_info=None}
+        - 失败: {filename, error_info="解析失败: ..."}
+
+    Args:
+        force_reprocess: True 时跳过 check_document_exist 检查，强制重新处理。
+            用于用户在前端确认对重复文件重新执行构建流程的场景。
+    """
+    filename = original_name or os.path.basename(file_path)
+    result = {"filename": filename, "error_info": None, "skipped": False}
+    try:
+        # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
+        file_path, docs = await _process_multimodal_upload(file_path, file_size)
+        file_obj = Path(file_path)
+
+        # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
+        #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
+        if docs is None:
+            docs = await asyncio.to_thread(_load_and_split_documents, file_obj)
+
+        # 5. 验证埋点
+        _log_split_chunks(docs)
+
+        # 6. 准备文本与元数据
+        texts, meta_data = _prepare_texts_and_metadata(docs)
+        if not texts:
+            result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
+            return result
+
+        # 7. 检查文件是否已入库（force_reprocess=True 时跳过检查，强制重处理）
+        if not force_reprocess:
+            knowledge_db = get_knowledge_db(knowledge_name)
+            db_exists = knowledge_db.check_document_exist(os.path.basename(file_path))
+            logger.info(f"[_parse_file_from_disk] check_document_exist: "
+                        f"file={os.path.basename(file_path)}, "
+                        f"db_exists={db_exists}, "
+                        f"force_reprocess={force_reprocess}")
+            if db_exists:
+                logger.warning(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                               f"exists in knowledge db, skip ingest")
+                result["skipped"] = True
+                result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
+                return result
+            logger.info(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                        f"not in knowledge db, proceed to ingest")
+        else:
+            logger.info(f"[_parse_file_from_disk] force_reprocess=True, "
+                        f"skip check_document_exist for {os.path.basename(file_path)}")
+
+        result["file_obj"] = file_obj
+        result["texts"] = texts
+        result["meta_data"] = meta_data
+        result["docs"] = docs
+        return result
+    except UploadError as e:
+        result["error_info"] = f"解析失败: {e.error_info}"
+        return result
+    except Exception as e:
+        logger.exception(f"parse stage failed for {filename}: {e}")
+        result["error_info"] = f"解析失败: {e}"
+        return result
+
+
+async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
+    """入库阶段：存储向量 + 构建知识图谱。
+
+    存在共享资源竞争（pipeline.docs/self.graph），用 _ingest_lock 保护串行执行。
+    add_file 和 build_graph 是同步阻塞操作，用 asyncio.to_thread 包装避免阻塞事件循环。
+    返回 {filename, info, error_info}。
+    """
+    filename = parse_result["filename"]
+    # 跳过入库的情况（文件已存在）
+    if parse_result.get("skipped"):
+        return {"file": filename, "info": parse_result.get("info"), "error_info": None}
+
+    if parse_result.get("error_info"):
+        return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
+
+    async with _ingest_lock:
+        file_obj = parse_result["file_obj"]
+        texts = parse_result["texts"]
+        meta_data = parse_result["meta_data"]
+        docs = parse_result["docs"]
+
+        def _do_ingest():
+            """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
+            emb = get_embedding()
+            knowledge_db = get_knowledge_db(knowledge_name)
+            knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+            pipeline = get_pipeline(knowledge_name)
+            pipeline.docs = docs
+            pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
+
+        try:
+            await asyncio.to_thread(_do_ingest)
+            logger.info(f"ingest file {filename} to knowledge successfully")
+            return {"file": filename, "info": f"upload file:{filename} successfully", "error_info": None}
+        except Exception as e:
+            logger.exception(f"ingest stage failed for {filename}: {e}")
+            return {"file": filename, "info": None, "error_info": f"入库失败: {e}"}
+
+
 async def _upload_file_from_path(src_path: str, knowledge_name: str, original_name: str = None):
-    """处理已在磁盘上的文件（如从压缩包解压出的文件），返回 (filename, result_info, error_info)。"""
+    """处理已在磁盘上的文件（兼容接口），返回 (filename, result_info, error_info)。
+
+    内部调用分阶段函数：解析阶段 → 入库阶段。
+    """
     filename = original_name or os.path.basename(src_path)
     logger.info(f"processing extracted file: {filename}, knowledge_name: {knowledge_name}")
     try:
         # 1. 校验扩展名
-        file_ext = _validate_upload_extension(filename)
+        _validate_upload_extension(filename)
 
         # 2. 拷贝到上传目录
         dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
         upload_dir_abs = os.path.abspath(upload_file_dir)
-        # 防路径穿越：dest_path 必须在 upload_file_dir 之下
         if not dest_path.startswith(upload_dir_abs):
             raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
         dest_dir = os.path.dirname(dest_path)
@@ -1094,40 +1474,10 @@ async def _upload_file_from_path(src_path: str, knowledge_name: str, original_na
             shutil.copy2(src_path, dest_path)
         file_size = os.path.getsize(dest_path)
 
-        # 3. 多模态预处理
-        file_path, docs = await _process_multimodal_upload(dest_path, file_size)
-        file_obj = Path(file_path)
-
-        # 4. 加载并切分（视频分支跳过）
-        if docs is None:
-            docs = _load_and_split_documents(file_obj)
-
-        # 5. 验证埋点
-        _log_split_chunks(docs)
-
-        # 6. 准备文本与元数据
-        texts, meta_data = _prepare_texts_and_metadata(docs)
-        if not texts:
-            raise UploadError(
-                HTTPStatus.BAD_REQUEST,
-                "No valid text chunks produced from the file, please check file content",
-            )
-
-        # 7. 检查文件是否已入库
-        knowledge_db = get_knowledge_db(knowledge_name)
-        if knowledge_db.check_document_exist(os.path.basename(file_path)):
-            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
-            return filename, "file already exists in knowledge db", None
-
-        # 8. 存储并构建图谱
-        emb = get_embedding()
-        knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
-        pipeline = get_pipeline(knowledge_name)
-        pipeline.docs = docs
-        pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
-
-        logger.info(f"upload file {filename} to knowledge successfully")
-        return filename, f"upload file:{filename} successfully", None
+        # 解析阶段 + 入库阶段
+        parse_result = await _parse_file_from_disk(dest_path, file_size, knowledge_name, filename)
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        return ingest_result.get("file", filename), ingest_result.get("info"), ingest_result.get("error_info")
     except UploadError as e:
         return filename, None, e.error_info
     except Exception as e:
@@ -1195,24 +1545,58 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
         return file_path, docs
 
     if _is_image_file(file_path):
-        # 图片分支：VLM 推理生成 Markdown
-        md_path = await _process_image_to_md(file_path)
-        if md_path:
-            logger.info(f"image-to-markdown completed, using: {md_path}")
-            return md_path, None
+        # 图片分支：根据 image_parser 配置分流（默认 mineru，可回滚为 vlm）
+        image_parser = CONFIG.get("multimodal", {}).get("image_parser", "vlm")
+        md_path = None
+        if image_parser == "mineru":
+            # 新链路：MinerU 解析（复用 8382 服务）
+            md_path = await _process_image_via_mineru(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (MinerU) completed, using: {md_path}")
+                return md_path, None
+            # MinerU 失败 → 降级到 VLM 兜底
+            logger.warning("MinerU image parsing failed, fallback to VLM")
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (VLM fallback) completed, using: {md_path}")
+                return md_path, None
+        else:
+            # 原链路：VLM 多轮推理（保持现有行为）
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown completed, using: {md_path}")
+                return md_path, None
+        # 终极兜底：ImageLoader base64 入库
         logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
         return file_path, None
 
     # 文档分支：Mineru 解析 + VLM caption
+    #    multimodal_prepare.extract 是同步阻塞操作，用 to_thread 避免阻塞事件循环
     try:
         multimodal_config = _get_multimodal_config()
         multimodal_prepare = MultimodalPrepare(multimodal_config)
-        multimodal_prepare.extract([file_path])
+        await asyncio.to_thread(multimodal_prepare.extract, [file_path])
         output_folder = multimodal_config.output_folder
         md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
         if md_files:
-            logger.info(f"multimodal parsing completed, using markdown: {md_files[0]}")
-            return md_files[0], None
+            # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
+            # 上一次解析遗留的历史 .md 文件（output_folder 为共享目录，不会自动清理）
+            expected_md_name = Path(file_path).stem + ".md"
+            matched = [m for m in md_files if Path(m).name == expected_md_name]
+            if matched:
+                selected_md = matched[0]
+                logger.info(f"multimodal parsing completed, using markdown: {selected_md} "
+                            f"(matched by filename, total candidates: {len(md_files)})")
+            else:
+                # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+                # 取 output_folder 下最新修改的 .md（按 mtime 排序）
+                md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+                selected_md = md_files_by_mtime[0]
+                logger.warning(
+                    f"multimodal parsing completed but no md matched '{expected_md_name}', "
+                    f"using latest by mtime: {selected_md}, all candidates: {md_files}"
+                )
+            return selected_md, None
         logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
     except Exception as e:
         logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
@@ -1259,8 +1643,10 @@ def _prepare_texts_and_metadata(docs: list):
 
 
 async def _upload_single_file(file: UploadFile, knowledge_name: str):
-    """处理单个文件的上传入库，返回 (filename, result_info, error_info)。
-    error_info 为 None 表示成功；result_info 为成功时的描述。
+    """处理单个文件的上传入库（兼容接口），返回 (filename, result_info, error_info)。
+
+    内部调用分阶段函数：解析阶段 → 入库阶段。
+    批量上传请直接使用 upload_file 入口（支持并行解析）。
     """
     logger.info(f"start to upload file: {file.filename}, knowledge_name: {knowledge_name}")
     try:
@@ -1278,40 +1664,10 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
         finally:
             file.file.close()
 
-        # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
-        file_path, docs = await _process_multimodal_upload(file_path, file_size)
-        file_obj = Path(file_path)
-
-        # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
-        if docs is None:
-            docs = _load_and_split_documents(file_obj)
-
-        # 5. 验证埋点：打印切分片段信息
-        _log_split_chunks(docs)
-
-        # 6. 准备文本与元数据
-        texts, meta_data = _prepare_texts_and_metadata(docs)
-        if not texts:
-            raise UploadError(
-                HTTPStatus.BAD_REQUEST,
-                "No valid text chunks produced from the file, please check file content",
-            )
-
-        # 7. 检查文件是否已入库
-        knowledge_db = get_knowledge_db(knowledge_name)
-        if knowledge_db.check_document_exist(os.path.basename(file_path)):
-            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
-            return file.filename, f"file already exists in knowledge db", None
-
-        # 8. 存储并构建图谱
-        emb = get_embedding()
-        knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
-        pipeline = get_pipeline(knowledge_name)
-        pipeline.docs = docs
-        pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
-
-        logger.info(f"upload file {file.filename} to knowledge successfully")
-        return file.filename, f"upload file:{file.filename} successfully", None
+        # 解析阶段 + 入库阶段
+        parse_result = await _parse_file_from_disk(file_path, file_size, knowledge_name, file.filename)
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        return ingest_result.get("file", file.filename), ingest_result.get("info"), ingest_result.get("error_info")
     except UploadError as e:
         return file.filename, None, e.error_info
     except Exception as e:
@@ -1320,14 +1676,27 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
 
 
 @app.post("/upload_file")
-async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = "test"):
+async def upload_file(files: List[UploadFile]= File(...),
+                      knowledge_name: str = "test",
+                      force_reprocess: Optional[str] = None):
     """批量上传文件入库并构建图谱。
 
-    每个文件独立处理，互不中断；单个文件失败不影响其余文件。
-    支持压缩包上传（zip/tar/gz）：自动解压后对包内合规文件执行对应类型解析。
+    采用分阶段并行策略提升解析效率：
+      阶段1（并行）：所有文件并行解析（VLM/MinerU/切分），受 _parse_semaphore 限流
+      阶段2（串行）：解析成功的文件顺序入库（build_graph 共享 pipeline，需 _ingest_lock 保护）
+
+    单个文件失败不影响其余文件；压缩包自动解压后对包内文件同样并行解析。
     返回每个文件的处理结果。
+
+    Args:
+        force_reprocess: 可选，逗号分隔的文件名列表。对这些文件跳过
+            check_document_exist 检查，强制重新执行 add_file + build_graph。
+            用于前端检测到重复文件后用户确认重新处理的场景。
     """
-    logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}")
+    logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
+                f"knowledge_name={knowledge_name}, "
+                f"force_reprocess_raw={force_reprocess!r}")
+    logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
 
     if not files:
         return JSONResponse(
@@ -1335,33 +1704,107 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
             content={"error_info": "No files provided"},
         )
 
-    results = []
+    # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
+    force_reprocess_set = set()
+    if force_reprocess:
+        force_reprocess_set = {
+            os.path.basename(name.strip())
+            for name in force_reprocess.split(",")
+            if name.strip()
+        }
+    logger.info(f"[/upload_file] force_reprocess_set={force_reprocess_set}")
+
     total = len(files)
-    for idx, file in enumerate(files):
-        progress = f"[{idx + 1}/{total}]"
-        # 诊断日志：打印每个文件的原始文件名和内容类型
-        logger.info(f"[DIAG] {progress} processing file: filename='{file.filename}', "
+    results = []
+
+    # ===== 分类：压缩包 vs 普通文件 =====
+    archive_files = []
+    normal_files = []
+    for file in files:
+        logger.info(f"[DIAG] processing file: filename='{file.filename}', "
                     f"content_type='{file.content_type}'")
+        if _is_archive_file(file.filename):
+            archive_files.append(file)
+        else:
+            normal_files.append(file)
+
+    # ===== 阶段1A：普通文件并行解析 =====
+    # 先保存到磁盘，再并行解析
+    async def _save_and_parse(file: UploadFile) -> dict:
+        """保存文件到磁盘 + 解析阶段（受 _parse_semaphore 限流）。
+
+        磁盘复用：若 /home/data/files/{filename} 已存在且大小一致，跳过写盘直接复用。
+        force 透传：force_reprocess_set 中的文件跳过 check_document_exist。
+        """
         try:
-            # 压缩包分支：解压后递归解析
-            if _is_archive_file(file.filename):
-                logger.info(f"{progress} 解压压缩包: {file.filename}")
-                sub_results = await _extract_archive(file, knowledge_name)
-                results.extend(sub_results)
+            file_ext = _validate_upload_extension(file.filename)
+            filename = file.filename
+
+            # ===== 磁盘复用判断：避免重复文件重复写盘 =====
+            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+            upload_dir_abs = os.path.abspath(upload_file_dir)
+            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
+            reuse_disk = disk_exists and disk_size_match
+
+            logger.info(f"[_save_and_parse] file={filename}, upload_size={file.size}, "
+                        f"disk_exists={disk_exists}, "
+                        f"disk_size_actual={os.path.getsize(disk_path) if disk_exists else -1}, "
+                        f"disk_size_match={disk_size_match}, reuse_disk={reuse_disk}")
+
+            if reuse_disk:
+                # 磁盘已存在相同文件（同名同大小），跳过写盘直接复用
+                logger.info(f"[_save_and_parse] reuse existing disk file, skip write: {disk_path}")
+                file_path, file_size = disk_path, os.path.getsize(disk_path)
+                file.file.close()
             else:
-                filename, result_info, error_info = await _upload_single_file(file, knowledge_name)
-                results.append({"file": filename, "info": result_info, "error_info": error_info})
+                try:
+                    file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+                except UploadError:
+                    raise
+                except Exception as e:
+                    logger.error(f"write file {filename} failed: {e}")
+                    raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
+                finally:
+                    file.file.close()
+
+            async with _parse_semaphore:
+                # force 透传：用户确认重新处理的文件跳过 check_document_exist
+                force = os.path.basename(filename) in force_reprocess_set
+                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
+                            f"force_reprocess={force}, "
+                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}")
+                return await _parse_file_from_disk(
+                    file_path, file_size, knowledge_name, filename,
+                    force_reprocess=force,
+                )
         except UploadError as e:
-            results.append({
-                "file": file.filename, "info": None,
-                "error_info": f"{progress} 上传校验失败: {e.error_info}",
-            })
+            return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
-            logger.exception(f"{progress} 文件 {file.filename} 处理异常")
-            results.append({
-                "file": file.filename, "info": None,
-                "error_info": f"{progress} 解析失败: {e}",
-            })
+            logger.exception(f"parse stage failed for {file.filename}: {e}")
+            return {"filename": file.filename, "error_info": f"解析失败: {e}"}
+
+    # 普通文件并行解析
+    normal_parse_results = []
+    if normal_files:
+        logger.info(f"parallel parsing {len(normal_files)} normal file(s)...")
+        normal_parse_results = await asyncio.gather(*[_save_and_parse(f) for f in normal_files])
+
+    # ===== 阶段1B：压缩包解压 + 包内文件并行解析 =====
+    archive_results = []
+    for file in archive_files:
+        logger.info(f"extracting archive: {file.filename}")
+        sub_results = await _extract_archive(file, knowledge_name)
+        archive_results.extend(sub_results)
+
+    # ===== 阶段2：串行入库（_ingest_lock 保护） =====
+    logger.info(f"sequential ingesting {len(normal_parse_results)} parsed file(s)...")
+    for parse_result in normal_parse_results:
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        results.append(ingest_result)
+
+    # 压缩包结果（已在 _extract_archive 内完成入库）
+    results.extend(archive_results)
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"batch upload finished: {success_count}/{total} succeeded")
@@ -1542,6 +1985,72 @@ async def list_files(param: ListFileParam):
     docs = knowledge_db.get_all_documents()
     files = [doc.document_name for doc in docs]
     return JSONResponse(content=files)
+
+
+class CheckFilesExistItem(BaseModel):
+    filename: str
+    size: int  # 字节数
+
+
+class CheckFilesExistParam(BaseModel):
+    knowledge_name: str = "test"
+    files: List[CheckFilesExistItem]
+
+
+@app.post("/check_files_exist")
+async def check_files_exist(param: CheckFilesExistParam):
+    """检查待上传文件在服务器侧的重复状态（磁盘 + 知识库双维度）。
+
+    供前端在上传前调用，用于展示重复文件提示并让用户确认是否重新处理。
+    判定标准：
+      - 磁盘维度: /home/data/files/{filename} 存在 且 大小一致
+      - 知识库维度: check_document_exist(filename) 为 True
+      - is_duplicate = (disk_exists and disk_size_match) or db_exists
+    """
+    logger.info(f"[/check_files_exist] 收到请求: knowledge_name={param.knowledge_name}, "
+                f"file_count={len(param.files)}, "
+                f"files={[(f.filename, f.size) for f in param.files]}")
+    knowledge_db = get_knowledge_db(param.knowledge_name)
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    logger.info(f"[/check_files_exist] upload_file_dir={upload_file_dir}, "
+                f"upload_dir_abs={upload_dir_abs}, "
+                f"dir_exists={os.path.exists(upload_dir_abs)}")
+    results = []
+    for item in param.files:
+        # 防路径穿越：规范化为 basename
+        filename = os.path.basename(item.filename)
+        disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+
+        disk_exists = False
+        disk_size_match = False
+        disk_size_actual = -1
+        if disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path):
+            disk_exists = True
+            disk_size_actual = os.path.getsize(disk_path)
+            disk_size_match = (disk_size_actual == item.size)
+
+        db_exists = knowledge_db.check_document_exist(filename)
+
+        # 「相同文件」最终判定：磁盘同名同大小 或 知识库已入库
+        is_duplicate = (disk_exists and disk_size_match) or db_exists
+
+        logger.info(f"[/check_files_exist] file={filename}, "
+                    f"upload_size={item.size}, "
+                    f"disk_exists={disk_exists}, "
+                    f"disk_size_actual={disk_size_actual}, "
+                    f"disk_size_match={disk_size_match}, "
+                    f"db_exists={db_exists}, "
+                    f"is_duplicate={is_duplicate}")
+
+        results.append({
+            "filename": filename,
+            "size": item.size,
+            "disk_exists": disk_exists,
+            "disk_size_match": disk_size_match,
+            "db_exists": db_exists,
+            "is_duplicate": is_duplicate,
+        })
+    return JSONResponse(content={"files": results})
 
 
 
