@@ -73,7 +73,7 @@ logger.success("start to run the server")
 # --------------------------- 配置 ---------------------------
 CONFIG = {
     "token": "12345678",
-    "llm": {
+    "llm": [{
         "base_url": "http://192.168.9.146:2025/v1/chat/completions",
         "model_name": "Llama3-8B-Chinese-Chat",
         "max_tokens": 8192,
@@ -81,6 +81,15 @@ CONFIG = {
         "top_p": 0.9,
         "timeout": 180
     },
+    {
+        "base_url": "http://192.168.9.146:2026/v1/chat/completions",
+        "model_name": "Llama3-8B-Chinese-Chat",
+        "max_tokens": 8192,
+        "temperature": 0.01,
+        "top_p": 0.9,
+        "timeout": 180
+    },
+    ],
     "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
     "embedding": {"url": "http://192.168.9.146:9123/v1/embeddings", "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
@@ -178,6 +187,23 @@ def get_reranker():
     # 初始化embedding客户端对象
     return TEIReranker(url=CONFIG["reranker"]["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=CONFIG["reranker"]["model_name"])
+
+def get_llms():
+    llms = []
+    for llm_config in CONFIG["llm"]:
+        llm = Text2TextLLM(
+            base_url=llm_config["base_url"],
+            model_name=llm_config["model_name"],
+            llm_config=LLMParameterConfig(
+                max_tokens=llm_config["max_tokens"],
+                temperature=llm_config["temperature"],
+                top_p=llm_config["top_p"]
+            ),
+            client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
+            token=CONFIG["token"]
+        )
+        llms.append(llm)
+    return llms
 
 def get_opengauss_vector(collection_name):
     dim = get_embedding_dim()
@@ -318,18 +344,7 @@ _pipeline_cache: Dict[str, "GraphRAGPipeline"] = {}
 
 
 def init_global_pipeline(knowledge_name: str):
-    # LLM
-    llm = Text2TextLLM(
-        base_url=CONFIG["llm"]["base_url"],
-        model_name=CONFIG["llm"]["model_name"],
-        llm_config=LLMParameterConfig(
-            max_tokens=CONFIG["llm"]["max_tokens"],
-            temperature=CONFIG["llm"]["temperature"],
-            top_p=CONFIG["llm"]["top_p"]
-        ),
-        client_param=ClientParam(timeout=CONFIG["llm"]["timeout"], use_http=True),
-        token=CONFIG["token"]
-    )
+    llms = get_llms()
     # 模型
     # rerank_model = get_reranker()
     embedding_model = get_embedding()
@@ -339,7 +354,7 @@ def init_global_pipeline(knowledge_name: str):
     safe_kb = re.sub(r'\W', '_', knowledge_name)
     graph_name = f"dify_graph_{safe_kb}"
     pipeline = GraphRAGPipeline(
-        os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, get_embedding_dim(),
+        os.path.abspath(CONFIG["work_dir"]), llms, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=graph_name,
         node_vector_store=get_graph_node_vector_store(knowledge_name),
