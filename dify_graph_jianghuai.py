@@ -88,7 +88,7 @@ CONFIG = {
         "temperature": 0.01,
         "top_p": 0.9,
         "timeout": 180
-    },
+    }
     ],
     "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
     "embedding": {"url": "http://192.168.9.146:9123/v1/embeddings", "model_name": "bge-large-zh-v1.5"},
