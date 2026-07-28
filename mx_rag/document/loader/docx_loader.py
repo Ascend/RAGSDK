@@ -56,53 +56,82 @@ class DocxLoader(BaseLoader, mxBaseLoader):
         直接从 ZIP 内的 XML 提取文本。
 
         适用于 Google Docs / LibreOffice 等生成的非标准 DOCX 文件。
-        某些 DOCX 文件的文档 XML 不在标准路径 word/document.xml，
-        需要搜索 ZIP 内容定位实际路径。
+        搜索策略：
+          1. 优先 word/document.xml（标准路径）
+          2. 搜索 word/ 下所有 .xml（排除辅助文件）
+          3. 搜索 ZIP 内所有 .xml（兜底）
+          4. 尝试读取 ZIP 内的 .txt 文件
         """
         try:
             with zipfile.ZipFile(self.file_path, "r") as zf:
-                # 搜索包含文档内容的 XML 文件
-                # 优先标准路径 word/document.xml
-                candidate_names = zf.namelist()
+                all_names = zf.namelist()
+                logger.info(f"docx archive entries: {all_names}")
+
+                # 辅助文件排除关键词
+                auxiliary_keywords = ("theme", "settings", "font", "styles",
+                                      "footnote", "endnote", "header", "footer",
+                                      "numbering", "core", "app", "custom",
+                                      "content_types", "rels")
+
+                def _is_auxiliary(name_lower):
+                    return any(kw in name_lower for kw in auxiliary_keywords)
+
+                # 策略1：标准路径
                 doc_xml_name = None
-                if "word/document.xml" in candidate_names:
+                if "word/document.xml" in all_names:
                     doc_xml_name = "word/document.xml"
                 else:
-                    # 搜索 word/ 下的 XML 文件（排除 rels/theme/settings 等）
-                    for name in candidate_names:
-                        if (name.startswith("word/") and name.endswith(".xml")
-                                and not name.endswith(".rels")
-                                and "theme" not in name.lower()
-                                and "settings" not in name.lower()
-                                and "font" not in name.lower()
-                                and "styles" not in name.lower()
-                                and "footnote" not in name.lower()
-                                and "endnote" not in name.lower()
-                                and "header" not in name.lower()
-                                and "footer" not in name.lower()
-                                and "numbering" not in name.lower()):
+                    # 策略2：word/ 下的 .xml（排除辅助文件）
+                    for name in all_names:
+                        name_lower = name.lower()
+                        if (name.startswith("word/") and name_lower.endswith(".xml")
+                                and not name_lower.endswith(".rels")
+                                and not _is_auxiliary(name_lower)):
                             doc_xml_name = name
                             logger.info(f"found document XML at non-standard path: {name}")
                             break
 
+                    # 策略3：ZIP 内任何 .xml（兜底，排除辅助文件）
+                    if not doc_xml_name:
+                        for name in all_names:
+                            name_lower = name.lower()
+                            if (name_lower.endswith(".xml")
+                                    and not name_lower.endswith(".rels")
+                                    and not _is_auxiliary(name_lower)):
+                                doc_xml_name = name
+                                logger.info(f"found document XML via global search: {name}")
+                                break
+
+                # 策略4：尝试 .txt 文件兜底
                 if not doc_xml_name:
-                    logger.error("no document XML found in docx archive")
+                    txt_files = [n for n in all_names if n.lower().endswith(".txt")]
+                    if txt_files:
+                        logger.info(f"no XML found, trying txt files: {txt_files}")
+                        texts = []
+                        for txt_name in txt_files:
+                            try:
+                                content = zf.read(txt_name).decode("utf-8", errors="replace")
+                                if content.strip():
+                                    texts.append(content)
+                            except Exception:
+                                continue
+                        if texts:
+                            return "\n\n".join(texts)
+                    logger.error("no document XML or txt found in docx archive")
                     return ""
 
                 xml_content = zf.read(doc_xml_name)
 
             root = ET.fromstring(xml_content)
-            # Word 的 XML 命名空间
-            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
             paragraphs = []
-            for p in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
-                texts = []
-                for t in p.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"):
-                    if t.text:
-                        texts.append(t.text)
-                if texts:
-                    paragraphs.append("".join(texts))
-            return "\n\n".join(paragraphs)
+            # 提取所有命名空间下的 <w:t> 文本节点
+            # Word 命名空间：http://schemas.openxmlformats.org/wordprocessingml/2006/main
+            for t in root.iter():
+                if t.text and t.text.strip():
+                    tag_local = t.tag.split("}")[-1] if "}" in t.tag else t.tag
+                    if tag_local == "t":
+                        paragraphs.append(t.text)
+            return "\n".join(paragraphs) if paragraphs else ""
         except Exception as e:
             logger.error(f"fallback docx text extraction also failed: {e}")
             return ""
