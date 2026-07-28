@@ -53,13 +53,44 @@ class DocxLoader(BaseLoader, mxBaseLoader):
 
     def _fallback_extract_text(self) -> str:
         """兜底解析：当 python-docx 因非标准 relationship type 失败时，
-        直接从 word/document.xml 提取文本。
+        直接从 ZIP 内的 XML 提取文本。
 
         适用于 Google Docs / LibreOffice 等生成的非标准 DOCX 文件。
+        某些 DOCX 文件的文档 XML 不在标准路径 word/document.xml，
+        需要搜索 ZIP 内容定位实际路径。
         """
         try:
             with zipfile.ZipFile(self.file_path, "r") as zf:
-                xml_content = zf.read("word/document.xml")
+                # 搜索包含文档内容的 XML 文件
+                # 优先标准路径 word/document.xml
+                candidate_names = zf.namelist()
+                doc_xml_name = None
+                if "word/document.xml" in candidate_names:
+                    doc_xml_name = "word/document.xml"
+                else:
+                    # 搜索 word/ 下的 XML 文件（排除 rels/theme/settings 等）
+                    for name in candidate_names:
+                        if (name.startswith("word/") and name.endswith(".xml")
+                                and not name.endswith(".rels")
+                                and "theme" not in name.lower()
+                                and "settings" not in name.lower()
+                                and "font" not in name.lower()
+                                and "styles" not in name.lower()
+                                and "footnote" not in name.lower()
+                                and "endnote" not in name.lower()
+                                and "header" not in name.lower()
+                                and "footer" not in name.lower()
+                                and "numbering" not in name.lower()):
+                            doc_xml_name = name
+                            logger.info(f"found document XML at non-standard path: {name}")
+                            break
+
+                if not doc_xml_name:
+                    logger.error("no document XML found in docx archive")
+                    return ""
+
+                xml_content = zf.read(doc_xml_name)
+
             root = ET.fromstring(xml_content)
             # Word 的 XML 命名空间
             ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}

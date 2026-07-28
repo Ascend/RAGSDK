@@ -28,7 +28,8 @@ from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
 from sqlalchemy import URL, create_engine
 
 from mx_rag.embedding.service import TEIEmbedding
-from langchain_community.document_loaders import TextLoader, CSVLoader
+from langchain_community.document_loaders import TextLoader
+from mx_rag.document.loader.csv_loader import CSVLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
@@ -1144,6 +1145,41 @@ logger.info(f"[DIAG] ARCHIVE_EXTENSIONS = {sorted(ARCHIVE_EXTENSIONS)}")
 logger.info(f"[DIAG] .zip in whitelist? {'.zip' in _UPLOAD_ALLOWED_EXTENSIONS}")
 
 
+def _repair_filename_encoding(filename: str) -> str:
+    """修复 multipart 上传时中文文件名编码错误。
+
+    问题：requests 库在前端将中文文件名编码为 GBK 字节放入 Content-Disposition 头，
+    python-multipart 在后端按 latin-1/CP437 解码，导致乱码。
+
+    修复策略：尝试多种 src→dst 编码路径，若结果包含中文字符则视为修复成功。
+    """
+    if not filename or filename.isascii():
+        return filename
+    # 已经是正常中文（直接可读），无需修复
+    if any('\u4e00' <= c <= '\u9fff' for c in filename):
+        return filename
+    # 尝试多种编码修复路径
+    for src_enc, dst_enc in [
+        ('latin-1', 'utf-8'),
+        ('latin-1', 'gbk'),
+        ('cp437', 'gbk'),
+        ('cp437', 'utf-8'),
+        ('cp1252', 'gbk'),
+    ]:
+        try:
+            repaired = filename.encode(src_enc).decode(dst_enc)
+            # 验证结果是否包含常见中文字符
+            if any('\u4e00' <= c <= '\u9fff' for c in repaired):
+                logger.info(f"filename encoding repaired: {src_enc}→{dst_enc}, "
+                            f"'{filename}' → '{repaired}'")
+                return repaired
+        except (UnicodeEncodeError, UnicodeDecodeError, LookupError):
+            continue
+    # 无法修复，返回原始文件名
+    logger.warning(f"filename encoding repair failed for: {filename}")
+    return filename
+
+
 def _validate_upload_extension(filename: str) -> str:
     """校验文件扩展名，返回小写扩展名。"""
     file_ext = Path(filename).suffix.lower()
@@ -1585,9 +1621,20 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
     #    multimodal_prepare.extract 是同步阻塞操作，用 to_thread 避免阻塞事件循环
     try:
         multimodal_config = _get_multimodal_config()
-        multimodal_prepare = MultimodalPrepare(multimodal_config)
+        # 使用 per-file 子目录避免 output_folder 累积文件触发 SecDirCheck 限制（max 512 files）
+        # 同时避免并发解析互相污染结果
+        import uuid as _uuid
+        from copy import deepcopy as _deepcopy
+        per_file_output = os.path.join(
+            multimodal_config.output_folder, f"parse_{_uuid.uuid4().hex[:8]}"
+        )
+        os.makedirs(per_file_output, exist_ok=True)
+        file_config = _deepcopy(multimodal_config)
+        file_config.output_folder = per_file_output
+
+        multimodal_prepare = MultimodalPrepare(file_config)
         await asyncio.to_thread(multimodal_prepare.extract, [file_path])
-        output_folder = multimodal_config.output_folder
+        output_folder = per_file_output
         md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
         if md_files:
             # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
@@ -1732,6 +1779,9 @@ async def upload_file(files: List[UploadFile]= File(...),
     archive_files = []
     normal_files = []
     for file in files:
+        # 修复 multipart 上传时中文文件名编码错误
+        # requests 库将中文文件名编码为 GBK 字节，python-multipart 按 latin-1/CP437 解码导致乱码
+        file.filename = _repair_filename_encoding(file.filename)
         logger.info(f"[DIAG] processing file: filename='{file.filename}', "
                     f"content_type='{file.content_type}'")
         if _is_archive_file(file.filename):
@@ -2028,8 +2078,8 @@ async def check_files_exist(param: CheckFilesExistParam):
                 f"dir_exists={os.path.exists(upload_dir_abs)}")
     results = []
     for item in param.files:
-        # 防路径穿越：规范化为 basename
-        filename = os.path.basename(item.filename)
+        # 修复中文文件名编码错误（与 upload_file 一致）
+        filename = _repair_filename_encoding(os.path.basename(item.filename))
         disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
 
         disk_exists = False
