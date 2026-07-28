@@ -134,16 +134,9 @@ def add_edge_with_attributes(
     graph.update_node_attribute(head, FILE_ID_KEY, file_id, append=True)
     graph.update_node_attribute(tail, FILE_ID_KEY, file_id, append=True)
 
-    # graph.update_node_attribute(head, RAW_TEXT_KEY, raw_text, append=False)
-    # graph.update_node_attribute(tail, RAW_TEXT_KEY, raw_text, append=False)。
-    # graph.update_node_attribute(head, RAW_TEXT_NODE, raw_text, append=True)
-    # graph.update_node_attribute(tail, RAW_TEXT_NODE, raw_text, append=True)
-
-    # 边级 file_id 溯源：记录每条关系对应的来源文件（用于图谱合并时追溯）
     graph.update_edge_attribute(head, tail, FILE_ID_KEY, file_id, append=True)
     graph.update_edge_attribute(head, raw_text, FILE_ID_KEY, file_id, append=True)
     graph.update_edge_attribute(tail, raw_text, FILE_ID_KEY, file_id, append=True)
-
 
 def process_entity_relations(
     graph: GraphStore,
