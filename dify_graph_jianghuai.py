@@ -28,7 +28,7 @@ from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
 from sqlalchemy import URL, create_engine
 
 from mx_rag.embedding.service import TEIEmbedding
-from langchain_community.document_loaders import TextLoader
+from langchain_community.document_loaders import TextLoader, CSVLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
@@ -260,6 +260,7 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=ExcelLoader, file_types=[".xlsx", ".xls"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
     loader_mng.register_loader(loader_class=PowerPointLoader, file_types=[".pptx"])
+    loader_mng.register_loader(loader_class=CSVLoader, file_types=[".csv"])
     # 图片 Loader（VLM 解析失败时的降级路径，以 base64 形式存储原图）
     loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
 
@@ -278,6 +279,16 @@ def get_loader_mng():
                                  splitter_params={
                                                     "chunk_size": 200,  # 每个块的最大大小
                                                     "chunk_overlap": 50,  # 块之间的重叠部分
+                                                  }
+                                 )
+    # CSV 切分器：按行分隔，每块保留较多内容以维持表格行完整性
+    loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
+                                 file_types=[".csv"],
+                                 splitter_params={"separator": "\n",
+                                                    "chunk_size": 500,
+                                                    "chunk_overlap": 50,
+                                                    "length_function": len,
+                                                    "is_separator_regex": False
                                                   }
                                  )
 
@@ -1098,7 +1109,7 @@ class UploadError(Exception):
 
 # 上传文件白名单与大小限制
 _UPLOAD_ALLOWED_EXTENSIONS = {
-    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx",
+    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".csv",
     ".jpg", ".jpeg", ".png",
     ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     ".zip", ".tar", ".gz", ".tgz",

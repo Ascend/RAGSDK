@@ -2,6 +2,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 import requests
 import time
+import threading
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -132,24 +133,24 @@ def _truncate_label(text: str, max_len: int = 10) -> str:
 
 
 def _format_tooltip(node_name: str, attrs: dict) -> str:
-    """格式化节点 tooltip HTML，完整信息分层展示。
+    """格式化节点 tooltip 为纯文本。
 
-    注意：pyvis 将 title 传入 vis.js 时会进行 JSON 序列化，
-    HTML 中的双引号(style="...")会与 JSON 字符串边界冲突，
-    导致标签以纯文本形式显示。因此只使用无属性的基础 HTML 标签。
+    pyvis 将 title 传入 vis.js 时会进行 JSON 序列化，
+    HTML 标签（如 <b>、<br>、<hr>）会被转义为字面文本而非渲染。
+    因此使用纯文本 + 换行符（\\n）格式。
     """
     if not attrs:
-        return f"<b>{node_name}</b>"
+        return node_name
     node_type = attrs.get("type", "")
-    header = f"<b>[{node_type}]</b> <b>{node_name}</b>" if node_type else f"<b>{node_name}</b>"
+    header = f"[{node_type}] {node_name}" if node_type else node_name
     rows = []
     for k, v in attrs.items():
         # file_id 可能很长，截断显示
         if k == "file_id" and len(str(v)) > 80:
             v = str(v)[:80] + "…"
-        rows.append(f"{k}: {v}")
-    attrs_text = "<br>".join(rows)
-    return f"{header}<hr>{attrs_text}"
+        rows.append(f"  {k}: {v}")
+    attrs_text = "\n".join(rows)
+    return f"{header}\n{attrs_text}"
 
 
 def _classify_relation(relation: str) -> str:
@@ -254,6 +255,10 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     url = f"{api_base()}{path}"
     try:
         resp = get_session().request(method, url, timeout=kwargs.pop("timeout", 60), **kwargs)
+        # 修复中文乱码：requests 默认在 Content-Type 未指定 charset 时使用 ISO-8859-1，
+        # 导致 resp.json()/resp.text 中文乱码。统一强制 UTF-8 解码。
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
         return resp
     except requests.exceptions.ConnectionError:
         st.error(f"无法连接到后端服务：{url}\n请检查：\n"
@@ -413,7 +418,7 @@ tab_upload, tab_query, tab_files, tab_manage = st.tabs(
 
 # 支持的文件扩展名（含压缩包）
 SUPPORTED_EXTS = {
-    "txt", "md", "docx", "pdf", "pptx", "xlsx",
+    "txt", "md", "docx", "pdf", "pptx", "xlsx", "csv",
     "jpg", "jpeg", "png",
     "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm",
     "zip", "tar", "gz", "tgz",
@@ -453,7 +458,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
         st.error("缺少 pyvis 依赖，请运行：pip install pyvis")
         return
 
-    net = PyvisNetwork(height="460px", width="100%", directed=True,
+    net = PyvisNetwork(height="650px", width="100%", directed=True,
                        bgcolor=THEME["graph_bg"], font_color=THEME["graph_font"])
     # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
     net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}}')
@@ -488,7 +493,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
         category = _classify_relation(relation)
         edge_color = GRAPH_THEME["edge_colors"][category]
         label = _truncate_label(relation, 6)
-        tooltip = f"<b>关系</b>: {relation}<br><b>分类</b>: {category}"
+        tooltip = f"关系: {relation}\n分类: {category}"
         net.add_edge(
             link["source"], link["target"],
             label=label,
@@ -502,7 +507,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
         import uuid
         unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
-        components.html(html, height=510)
+        components.html(html, height=700)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
@@ -541,7 +546,7 @@ def _do_upload(files_to_upload, knowledge_name: str,
         f"skipped_files={skipped_files}"
     )
 
-    # ===== 阶段1：一次性上传所有文件到后端 =====
+    # ===== 阶段1：一次性上传所有文件到后端（线程 + 主线程动画）=====
     status_container.update(label=f"正在上传 {total} 个文件到服务器...")
     progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
     time.sleep(0.1)
@@ -555,14 +560,55 @@ def _do_upload(files_to_upload, knowledge_name: str,
     # 诊断日志：显示实际请求参数
     status_container.write(f"[DEBUG] POST /upload_file params={params}")
 
-    resp = request(
-        "POST", "/upload_file", files=files_payload,
-        params=params, timeout=UPLOAD_TIMEOUT,
-    )
+    # POST 是阻塞调用（包含上传+解析+构建全过程），用线程执行，主线程动画显示进度
+    upload_url = f"{api_base()}/upload_file"
+    upload_result = {"resp": None, "error": None}
 
-    # 上传完成，进入解析入库等待阶段
-    progress_bar.progress(0.50, text=f"服务器正在并行解析 {total} 个文件，请耐心等待...")
-    status_container.update(label=f"服务器正在并行解析 {total} 个文件（解析阶段并行，入库阶段顺序执行）...")
+    def _do_upload_post():
+        try:
+            upload_result["resp"] = requests.post(
+                upload_url, files=files_payload, params=params,
+                timeout=UPLOAD_TIMEOUT,
+            )
+        except requests.exceptions.ConnectionError as e:
+            upload_result["error"] = f"connection_error:{e}"
+        except requests.exceptions.Timeout as e:
+            upload_result["error"] = f"timeout:{e}"
+        except Exception as e:
+            upload_result["error"] = str(e)
+
+    # 启动上传线程
+    t = threading.Thread(target=_do_upload_post, daemon=True)
+    t.start()
+
+    # 主线程：循环动画显示进度（POST 期间进度从 0.15 渐进到 0.45）
+    progress_stages = [
+        (0.18, "正在上传文件到服务器..."),
+        (0.25, "服务器已接收，正在多模态解析（MinerU/VLM）..."),
+        (0.32, "正在切分文档，准备知识图谱构建..."),
+        (0.38, "正在构建知识图谱与向量索引..."),
+        (0.42, "仍在构建中，大文件解析耗时较长，请耐心等待..."),
+        (0.45, "即将完成，请稍候..."),
+    ]
+    stage_idx = 0
+    while t.is_alive():
+        val, msg = progress_stages[stage_idx % len(progress_stages)]
+        progress_bar.progress(val, text=msg)
+        status_container.update(label=msg)
+        t.join(timeout=3.0)  # 等待 3 秒或线程结束
+        stage_idx += 1
+
+    # 线程结束，获取结果
+    if upload_result["error"]:
+        st.error(f"上传失败：{upload_result['error']}")
+        progress_bar.empty()
+        status_container.update(label="上传失败", state="error")
+        return
+    resp = upload_result.get("resp")
+
+    # 上传+解析+构建完成
+    progress_bar.progress(0.50, text=f"服务器处理完成，正在汇总结果...")
+    status_container.update(label=f"服务器已完成 {total} 个文件的解析与构建")
 
     all_details = []
     success_count = 0

@@ -20,6 +20,9 @@ See the Mulan PSL v2 for more details.
 
 
 import os
+import re
+import zipfile
+import xml.etree.ElementTree as ET
 from typing import Iterator
 
 from pathlib import Path
@@ -48,11 +51,50 @@ class DocxLoader(BaseLoader, mxBaseLoader):
         self.vlm = vlm
         self.table_index = 0
 
+    def _fallback_extract_text(self) -> str:
+        """兜底解析：当 python-docx 因非标准 relationship type 失败时，
+        直接从 word/document.xml 提取文本。
+
+        适用于 Google Docs / LibreOffice 等生成的非标准 DOCX 文件。
+        """
+        try:
+            with zipfile.ZipFile(self.file_path, "r") as zf:
+                xml_content = zf.read("word/document.xml")
+            root = ET.fromstring(xml_content)
+            # Word 的 XML 命名空间
+            ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+            paragraphs = []
+            for p in root.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}p"):
+                texts = []
+                for t in p.iter("{http://schemas.openxmlformats.org/wordprocessingml/2006/main}t"):
+                    if t.text:
+                        texts.append(t.text)
+                if texts:
+                    paragraphs.append("".join(texts))
+            return "\n\n".join(paragraphs)
+        except Exception as e:
+            logger.error(f"fallback docx text extraction also failed: {e}")
+            return ""
+
     def lazy_load(self) -> Iterator[Document]:
         """Load documents."""
         self._is_document_valid()
         all_text, img_base64_list, image_summaries = [], [], []
-        doc = docx.Document(self.file_path)
+        try:
+            doc = docx.Document(self.file_path)
+        except Exception as e:
+            logger.warning(
+                f"python-docx failed to open (likely non-standard DOCX): {e}, "
+                f"falling back to zipfile XML extraction"
+            )
+            fallback_text = self._fallback_extract_text()
+            if fallback_text.strip():
+                yield Document(
+                    page_content=fallback_text,
+                    metadata={"source": os.path.basename(self.file_path), "type": "text"},
+                )
+            return
+
         for element in doc.element.body:
             if element.tag.endswith("tbl"):
                 table_text = self._handle_table(doc.tables[self.table_index])
@@ -104,9 +146,14 @@ class DocxLoader(BaseLoader, mxBaseLoader):
             raise TypeError(f"type '{Path(self.file_path).suffix}' is not support")
         if self._is_zip_bomb():
             raise ValueError(f"file is a risk of zip bombs")
-        doc = docx.Document(self.file_path)
-        word_count = 0
-        for paragraph in doc.paragraphs:
-            word_count += len(paragraph.text)
-        if word_count > self.MAX_WORD_NUM:
-            raise ValueError(f"too many words {word_count}")
+        try:
+            doc = docx.Document(self.file_path)
+            word_count = 0
+            for paragraph in doc.paragraphs:
+                word_count += len(paragraph.text)
+            if word_count > self.MAX_WORD_NUM:
+                raise ValueError(f"too many words {word_count}")
+        except Exception as e:
+            # 非标准 DOCX（Google Docs / LibreOffice 生成）python-docx 可能无法打开
+            # 跳过字数校验，lazy_load 中会走 _fallback_extract_text 兜底
+            logger.warning(f"python-docx validation failed, will try fallback in lazy_load: {e}")
