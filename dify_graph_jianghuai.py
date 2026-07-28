@@ -83,7 +83,7 @@ CONFIG = {
         "timeout": 180
     },
     {
-        "base_url": "http://192.168.9.146:2026/v1/chat/completions",
+        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
         "model_name": "Llama3-8B-Chinese-Chat",
         "max_tokens": 8192,
         "temperature": 0.01,
