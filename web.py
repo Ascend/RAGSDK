@@ -1491,6 +1491,8 @@ with tab_manage:
     st.markdown(f'#### {icon("settings", 16, THEME["primary"])} 合并设置', unsafe_allow_html=True)
     strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
     strategy_val = "exact" if strategy == "精确匹配" else "semantic"
+    merge_name = st.text_input("合并图谱名称", value="merged_graph",
+                               help="合并后的子图谱将以此名称注册到目标知识库", key="merge_name")
 
     selected_count = len(selected_sgs)
     st.caption(f"已选 {selected_count} 个子图谱" +
@@ -1509,7 +1511,7 @@ with tab_manage:
                     try:
                         err = create_resp.json().get("error", create_resp.text)
                     except (ValueError, AttributeError):
-                        err = create_resp.text
+                        err = resp.text
                     st.error(f"目标知识库创建失败：{err}")
                     st.stop()
 
@@ -1519,6 +1521,7 @@ with tab_manage:
                     "file_names": selected_sgs,
                     "target_knowledge_name": target_kb,
                     "alignment_strategy": strategy_val,
+                    "merged_graph_name": merge_name.strip() or "merged_graph",
                 }, timeout=UPLOAD_TIMEOUT)
 
             if resp is None:

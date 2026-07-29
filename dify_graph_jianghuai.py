@@ -5,6 +5,7 @@ import shutil
 import asyncio
 import zipfile
 import tarfile
+from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -2566,6 +2567,7 @@ class MergeSubgraphsParam(BaseModel):
     file_names: List[str]
     target_knowledge_name: str
     alignment_strategy: str = "exact"
+    merged_graph_name: str = "merged_graph"
 
 
 def _merge_nodelink_into_graph(target_graph: NetworkxGraph, subgraph_data: dict,
@@ -2665,17 +2667,17 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
             # 保存合并后的子图谱文件（node-link JSON 供可视化）
             target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
             os.makedirs(target_subgraph_dir, exist_ok=True)
-            merged_subgraph_path = os.path.join(target_subgraph_dir, "merged_graph_subgraph.json")
+            merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
             target_pipeline.graph.save(merged_subgraph_path)
             logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
 
             # 注册文档记录
             try:
                 ks = get_knowledge_store()
-                if not ks.check_document_exist(param.target_knowledge_name, "merged_graph", "knowledge_demo"):
-                    ks.add_doc_info(param.target_knowledge_name, "merged_graph",
+                if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+                    ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
                                     merged_subgraph_path, "knowledge_demo")
-                    logger.info("registered merged_graph document in target knowledge base")
+                    logger.info(f"registered {param.merged_graph_name} document in target knowledge base")
             except Exception as e:
                 logger.warning(f"failed to register merged_graph document: {e}")
 
@@ -2749,13 +2751,13 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         merged_graph.save(target_pipeline.graph_save_path)
         target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
         os.makedirs(target_subgraph_dir, exist_ok=True)
-        merged_subgraph_path = os.path.join(target_subgraph_dir, "merged_graph_subgraph.json")
+        merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
         merged_graph.save(merged_subgraph_path)
         logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
         try:
             ks = get_knowledge_store()
-            if not ks.check_document_exist(param.target_knowledge_name, "merged_graph", "knowledge_demo"):
-                ks.add_doc_info(param.target_knowledge_name, "merged_graph",
+            if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+                ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
                                 merged_subgraph_path, "knowledge_demo")
         except Exception as e:
             logger.warning(f"failed to register merged_graph document: {e}")
@@ -2808,9 +2810,18 @@ async def update_config(param: UpdateConfigParam):
             content={"error": f"无效的 section: {param.section}，可选: {sorted(valid_sections)}"},
         )
     try:
-        updated = _config_manager.save_runtime_config(param.section, param.data)
-        # 同步更新全局 CONFIG 字典（兼容仍直接引用 CONFIG 的旧代码路径）
-        CONFIG[param.section] = param.data
+        # 与当前配置合并后再保存（前端可能只发送部分字段）
+        current = _config_manager.load_runtime_config()
+        if isinstance(param.data, dict) and isinstance(current.get(param.section), dict):
+            merged = deepcopy(current[param.section])
+            _config_manager._deep_merge(merged, param.data)
+        elif isinstance(param.data, list) and isinstance(current.get(param.section), list):
+            merged = param.data  # 列表类型直接替换（LLM实例列表、视频服务列表）
+        else:
+            merged = param.data
+        updated = _config_manager.save_runtime_config(param.section, merged)
+        # 同步更新全局 CONFIG 字典
+        CONFIG[param.section] = merged
         # 热更新：清缓存使下次请求使用新配置
         _pipeline_cache.clear()
         logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
@@ -2937,23 +2948,10 @@ async def delete_file(knowledge_name: str, file_name: str):
     """
     logger.info(f"delete file: {file_name} from knowledge: {knowledge_name}")
 
-    # 1. 查找文档ID
+    # 1. 删除知识库文档记录（含 chunks + vectors）
     knowledge_db = get_knowledge_db(knowledge_name)
-    doc_id = None
-    for doc in knowledge_db.get_all_documents():
-        if doc.document_name == file_name:
-            doc_id = doc.document_id
-            break
-
-    if not doc_id:
-        return JSONResponse(
-            status_code=HTTPStatus.NOT_FOUND,
-            content={"error": f"文件 '{file_name}' 在知识库中不存在"},
-        )
-
-    # 2. 删除知识库文档记录
     try:
-        knowledge_db.delete_document(doc_id)
+        knowledge_db.delete_file(file_name)
     except Exception as e:
         logger.error(f"Failed to delete document record: {e}")
         return JSONResponse(
@@ -2961,7 +2959,7 @@ async def delete_file(knowledge_name: str, file_name: str):
             content={"error": f"删除文档记录失败: {e}"},
         )
 
-    # 3. 删除子图谱文件
+    # 2. 删除子图谱文件
     pipeline = get_pipeline(knowledge_name)
     safe_name = _safe_filename(file_name)
     subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
@@ -2972,18 +2970,18 @@ async def delete_file(knowledge_name: str, file_name: str):
             os.remove(sp)
             subgraph_removed = True
 
-    # 4. 从主图谱中移除该文件的节点和边
+    # 3. 从主图谱中移除该文件的节点和边
     _remove_file_from_graph(pipeline, file_name)
     pipeline.graph.save(pipeline.graph_save_path)
 
-    # 5. 清理磁盘文件
+    # 4. 清理磁盘文件
     disk_removed = False
     disk_path = os.path.join(upload_file_dir, file_name)
     if os.path.exists(disk_path):
         os.remove(disk_path)
         disk_removed = True
 
-    # 6. 重建向量索引（图谱结构变化后需重建）
+    # 5. 重建向量索引（图谱结构变化后需重建）
     try:
         pipeline.triples_chunks_store.delete(0)
     except Exception as e:
@@ -3021,8 +3019,22 @@ async def delete_subgraph(param: DeleteSubgraphParam):
         logger.warning(f"_setup_graph failed (may be normal for new graph): {e}")
 
     total_removed = 0
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
     for fname in param.file_names:
         total_removed += _remove_file_from_graph(pipeline, fname)
+        # 删除子图谱文件（*_subgraph.json），防止 list_subgraphs 重新列出
+        safe_name = _safe_filename(fname)
+        for suffix in ["_subgraph.json"]:
+            sp = os.path.join(subgraph_dir, f"{safe_name}{suffix}")
+            if os.path.exists(sp):
+                os.remove(sp)
+                logger.info(f"Deleted subgraph file: {sp}")
+        # 从 KnowledgeDB 中删除对应文档记录
+        try:
+            knowledge_db = get_knowledge_db(param.knowledge_name)
+            knowledge_db.delete_file(fname)
+        except Exception as e:
+            logger.warning(f"Failed to delete knowledge doc for {fname}: {e}")
 
     # 重新保存图谱
     pipeline.graph.save(pipeline.graph_save_path)
