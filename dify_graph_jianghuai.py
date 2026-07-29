@@ -73,9 +73,6 @@ logger.add(
 
 logger.success("start to run the server")
 
-# --------------------------- 配置管理器（热更新支持） ---------------------------
-_config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
-
 # --------------------------- 配置 ---------------------------
 CONFIG = {
     "token": "12345678",
@@ -149,6 +146,9 @@ CONFIG = {
     },
 }
 
+
+# --------------------------- 配置管理器（热更新支持） ---------------------------
+_config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
 
 query_entity_exact_prompt = """
 ## 目标
