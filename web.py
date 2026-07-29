@@ -938,6 +938,9 @@ def _do_upload(files_to_upload, knowledge_name: str,
         if has_archive:
             st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
 
+    # 上传完成后失效知识库列表缓存，使侧边栏文档数在下次渲染时更新
+    st.session_state["kb_list"] = []
+
 
 with tab_upload:
     st.markdown(f'{icon_md("upload", 20, THEME["primary"])}**上传文件到知识库**', unsafe_allow_html=True)
@@ -1359,6 +1362,7 @@ with tab_files:
                         pass
                     elif resp.status_code < 300:
                         st.session_state["del_file_msg"] = ("success", f"文件 `{selected_file}` 已删除")
+                        st.session_state["kb_list"] = []
                         st.session_state.pop("_files_cache", None)
                         st.session_state.pop("subgraph_list", None)
                         st.rerun()
@@ -1584,6 +1588,7 @@ with tab_manage:
                         stats = data.get("remaining_stats", {})
                         st.success(f"已删除 {data.get('removed_count', 0)} 个子图谱。"
                                    f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}")
+                        st.session_state["kb_list"] = []
                         st.session_state.pop("subgraph_list", None)
                         st.session_state.pop("_files_cache", None)
                         st.rerun()
