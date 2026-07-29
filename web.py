@@ -1335,6 +1335,14 @@ with tab_files:
 
             # —— 删除文件按钮 ——
             st.divider()
+            # 显示删除结果消息（跨 rerun 持久化）
+            if "del_file_msg" in st.session_state:
+                msg_type, msg_text = st.session_state.pop("del_file_msg")
+                if msg_type == "success":
+                    st.success(msg_text)
+                else:
+                    st.error(msg_text)
+
             st.markdown(f'{icon_md("trash-2", 16, THEME["danger"])}**删除文件**', unsafe_allow_html=True)
             st.caption("删除文件将同步清除磁盘文件、知识库记录、对应子图谱及向量索引。此操作不可恢复！")
 
@@ -1350,23 +1358,17 @@ with tab_files:
                     if resp is None:
                         pass
                     elif resp.status_code < 300:
-                        try:
-                            data = resp.json()
-                            deleted = data.get("deleted", {})
-                            st.success(f"文件 `{selected_file}` 已删除。")
-                            st.caption(f"磁盘: {'已清理' if deleted.get('disk_removed') else '未清理'}  |  "
-                                       f"子图谱: {'已清理' if deleted.get('subgraph_removed') else '未清理'}")
-                            st.session_state.pop("_files_cache", None)
-                            st.session_state.pop("subgraph_list", None)
-                            st.rerun()
-                        except ValueError:
-                            st.success(f"删除成功：{resp.text}")
+                        st.session_state["del_file_msg"] = ("success", f"文件 `{selected_file}` 已删除")
+                        st.session_state.pop("_files_cache", None)
+                        st.session_state.pop("subgraph_list", None)
+                        st.rerun()
                     else:
                         try:
                             err = resp.json().get("error", resp.text)
                         except ValueError:
                             err = resp.text
-                        st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+                        st.session_state["del_file_msg"] = ("error", f"删除失败 (HTTP {resp.status_code})：{err}")
+                        st.rerun()
 
 
 # ===================== Tab 4: 图谱合并与管理 =====================

@@ -2342,13 +2342,16 @@ def _match_file_in_relations(file_name: str, file_id: str) -> bool:
       2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
       3. 对 file_name 做反向猜测（_ → .）后匹配
       4. file_name 作为子串包含在 file_id 中
+      5. 同时做 safe 变换后比较（双向标准化兜底）
     """
     file_basename = os.path.basename(file_id)
+    fn_safe = _safe_filename(file_name)
+    fid_safe = _safe_filename(file_id)
     # 策略1：精确匹配
     if file_name == file_basename:
         return True
     # 策略2：file_id basename 的 safe 版本与 file_name 匹配
-    if _safe_filename(file_id) == file_name:
+    if fid_safe == file_name:
         return True
     # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
     if "_" in file_name:
@@ -2358,6 +2361,9 @@ def _match_file_in_relations(file_name: str, file_id: str) -> bool:
             return True
     # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
     if file_name in file_id or file_basename.replace(".", "_") == file_name:
+        return True
+    # 策略5：双方都做 safe 变换后比较（处理中文编码/特殊字符差异）
+    if fn_safe == fid_safe:
         return True
     return False
 
@@ -2643,6 +2649,16 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
 
             # 按 file_id 过滤出选中文件的 relations
             selected_relations = []
+            # 调试：收集所有唯一的 file_id 帮助定位匹配失败原因
+            unique_file_ids = set()
+            for rel in all_relations:
+                fid = str(rel.get("file_id", ""))
+                if fid:
+                    unique_file_ids.add(os.path.basename(fid))
+            logger.info(f"Relations file contains {len(all_relations)} entries, "
+                        f"unique file basenames ({len(unique_file_ids)}): {sorted(unique_file_ids)[:10]}")
+            logger.info(f"Target file names to match: {param.file_names}")
+
             for rel in all_relations:
                 file_id = str(rel.get("file_id", ""))
                 if any(_match_file_in_relations(fn, file_id) for fn in param.file_names):
