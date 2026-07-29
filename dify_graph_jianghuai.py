@@ -2665,56 +2665,54 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                     selected_relations.append(rel)
 
             if not selected_relations:
-                return JSONResponse(
-                    status_code=HTTPStatus.NOT_FOUND,
-                    content={"error": "选中的子图谱在 relations 文件中未找到匹配数据"},
-                )
+                logger.warning(f"No matching relations found in relations file for {param.file_names}, "
+                               f"falling back to node-link subgraph merge")
+            else:
+                logger.info(f"Loaded {len(selected_relations)} relations from {relations_path} "
+                            f"for {len(param.file_names)} files")
 
-            logger.info(f"Loaded {len(selected_relations)} relations from {relations_path} "
-                        f"for {len(param.file_names)} files")
+                # 使用 GraphMerger 合并
+                target_pipeline = get_pipeline(param.target_knowledge_name)
+                from mx_rag.graphrag.graph_merger import GraphMerger
+                merger = GraphMerger(target_pipeline.graph)
+                merger.merge(selected_relations, language=Lang.CH)
+                merger.save_graph(target_pipeline.graph_save_path)
 
-            # 使用 GraphMerger 合并
-            target_pipeline = get_pipeline(param.target_knowledge_name)
-            from mx_rag.graphrag.graph_merger import GraphMerger
-            merger = GraphMerger(target_pipeline.graph)
-            merger.merge(selected_relations, language=Lang.CH)
-            merger.save_graph(target_pipeline.graph_save_path)
+                # 保存合并后的子图谱文件（node-link JSON 供可视化）
+                target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
+                os.makedirs(target_subgraph_dir, exist_ok=True)
+                merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
+                target_pipeline.graph.save(merged_subgraph_path)
+                logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
 
-            # 保存合并后的子图谱文件（node-link JSON 供可视化）
-            target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
-            os.makedirs(target_subgraph_dir, exist_ok=True)
-            merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
-            target_pipeline.graph.save(merged_subgraph_path)
-            logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
+                # 注册文档记录
+                try:
+                    ks = get_knowledge_store()
+                    if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+                        ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
+                                        merged_subgraph_path, "knowledge_demo")
+                        logger.info(f"registered {param.merged_graph_name} document in target knowledge base")
+                except Exception as e:
+                    logger.warning(f"failed to register merged_graph document: {e}")
 
-            # 注册文档记录
-            try:
-                ks = get_knowledge_store()
-                if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
-                    ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
-                                    merged_subgraph_path, "knowledge_demo")
-                    logger.info(f"registered {param.merged_graph_name} document in target knowledge base")
-            except Exception as e:
-                logger.warning(f"failed to register merged_graph document: {e}")
+                # 重新加载图谱并重建向量索引
+                target_pipeline._setup_graph()
+                try:
+                    target_pipeline.triples_chunks_store.delete(0)
+                except Exception as e:
+                    logger.debug(f"clear triples chunks store skipped: {e}")
+                target_pipeline._init_vector_db(batch_size=8)
 
-            # 重新加载图谱并重建向量索引
-            target_pipeline._setup_graph()
-            try:
-                target_pipeline.triples_chunks_store.delete(0)
-            except Exception as e:
-                logger.debug(f"clear triples chunks store skipped: {e}")
-            target_pipeline._init_vector_db(batch_size=8)
-
-            stats = {
-                "merged_node_count": target_pipeline.graph.number_of_nodes(),
-                "merged_edge_count": target_pipeline.graph.number_of_edges(),
-                "source_subgraphs": len(param.file_names),
-                "dedup_entities": 0,  # GraphMerger 内部去重，不单独统计
-                "source_files": param.file_names,
-                "target_knowledge_name": param.target_knowledge_name,
-            }
-            logger.info(f"merge completed via GraphMerger: {stats}")
-            return JSONResponse(content={"message": "merge completed", "stats": stats})
+                stats = {
+                    "merged_node_count": target_pipeline.graph.number_of_nodes(),
+                    "merged_edge_count": target_pipeline.graph.number_of_edges(),
+                    "source_subgraphs": len(param.file_names),
+                    "dedup_entities": 0,
+                    "source_files": param.file_names,
+                    "target_knowledge_name": param.target_knowledge_name,
+                }
+                logger.info(f"merge completed via GraphMerger: {stats}")
+                return JSONResponse(content={"message": "merge completed", "stats": stats})
 
         except Exception as e:
             logger.error(f"GraphMerger merge failed, fallback to node-link merge: {e}")
@@ -3046,24 +3044,37 @@ async def delete_subgraph(param: DeleteSubgraphParam):
                 os.remove(sp)
                 logger.info(f"Deleted subgraph file: {sp}")
         # 从 KnowledgeDB 中删除对应文档记录
+        # fname 可能是 safe 名称（如 test222_md），需要尝试匹配原始文档名
         try:
             knowledge_db = get_knowledge_db(param.knowledge_name)
+            # 先尝试直接删除
             knowledge_db.delete_file(fname)
+        except Exception:
+            pass  # 直接删除失败，尝试模糊匹配
+        try:
+            # 遍历所有文档，用 _safe_filename 匹配 safe 名称
+            for doc in knowledge_db.get_all_documents():
+                if _safe_filename(doc.document_name) == fname:
+                    knowledge_db.delete_file(doc.document_name)
+                    logger.info(f"Deleted knowledge doc via safe-name match: {doc.document_name} -> {fname}")
+                    break
         except Exception as e:
             logger.warning(f"Failed to delete knowledge doc for {fname}: {e}")
 
     # 重新保存图谱
     pipeline.graph.save(pipeline.graph_save_path)
 
-    # 重建向量索引
-    try:
-        pipeline.triples_chunks_store.delete(0)
-    except Exception as e:
-        logger.debug(f"clear triples chunks store skipped: {e}")
-    pipeline._init_vector_db(batch_size=8)
-
+    # 重建向量索引（图谱非空时才执行，空图谱跳过避免 _init_vector_db 零文档崩溃）
     remaining_nodes = pipeline.graph.number_of_nodes()
     remaining_edges = pipeline.graph.number_of_edges()
+    if remaining_nodes > 0:
+        try:
+            pipeline.triples_chunks_store.delete(0)
+        except Exception as e:
+            logger.debug(f"clear triples chunks store skipped: {e}")
+        pipeline._init_vector_db(batch_size=8)
+    else:
+        logger.info("Graph is empty after deletion, skipping vector index rebuild")
     logger.info(f"subgraph deletion completed: removed {total_removed} nodes, "
                 f"remaining: {remaining_nodes} nodes / {remaining_edges} edges")
 
