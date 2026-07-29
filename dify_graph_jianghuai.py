@@ -44,6 +44,7 @@ from mx_rag.utils.common import read_graph_file
 from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader, ImageLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
+from mx_rag.graphrag.config_manager import ConfigManager
 
 import sys
 
@@ -71,6 +72,10 @@ logger.add(
 )
 
 logger.success("start to run the server")
+
+# --------------------------- 配置管理器（热更新支持） ---------------------------
+_config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
+
 # --------------------------- 配置 ---------------------------
 CONFIG = {
     "token": "12345678",
@@ -180,8 +185,9 @@ app.add_middleware(
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
-    return TEIEmbedding(url=CONFIG["embedding"]["url"], client_param=ClientParam(use_http=True),
-                        token=CONFIG["token"], model_name=CONFIG["embedding"]["model_name"])
+    emb_cfg = _config_manager.get_embedding_config()
+    return TEIEmbedding(url=emb_cfg["url"], client_param=ClientParam(use_http=True),
+                        token=CONFIG["token"], model_name=emb_cfg["model_name"])
 
 # 获取向量模型对象
 def get_embedding_dim():
@@ -192,12 +198,15 @@ def get_embedding_dim():
 # 获取排序模型对象
 def get_reranker():
     # 初始化embedding客户端对象
-    return TEIReranker(url=CONFIG["reranker"]["url"], client_param=ClientParam(use_http=True),
-                        token=CONFIG["token"], model_name=CONFIG["reranker"]["model_name"])
+    rerank_cfg = _config_manager.get_reranker_config()
+    return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
+                        token=CONFIG["token"], model_name=rerank_cfg["model_name"])
 
 def get_llms():
+    """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
     llms = []
-    for llm_config in CONFIG["llm"]:
+    llm_configs = _config_manager.get_llm_configs()
+    for llm_config in llm_configs:
         llm = Text2TextLLM(
             base_url=llm_config["base_url"],
             model_name=llm_config["model_name"],
@@ -279,6 +288,9 @@ def get_all_vector_store(knowledge_name: str):
 def get_loader_mng():
     # 初始化文档加载切分管理器
     loader_mng = LoaderMng()
+    # 从配置管理器加载用户自定义切分参数
+    chunk_config = _config_manager.load_chunk_config()
+
     # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
     # 接口类自定义实现文档解析功能
     loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
@@ -292,30 +304,35 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
 
     # 注册文档切分器，可自定义实现langchain_text_splitters.base.TextSplitter基类对文档进行切分
+    # 通用文档切分器
+    general_cfg = chunk_config.get("通用文档", {})
     loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
                                  file_types=[".docx", ".txt", ".pdf", ".xlsx", ".xls", ".pptx"],
-                                 splitter_params={"separator": r"(?<=[.?!。！？])\s*",  # 正向零宽断言，匹配标点符号后的位置
-                                                    "chunk_size": 50,  # 每个块的最大大小
-                                                    "chunk_overlap": 0,  # 块之间的重叠部分
-                                                    "length_function": len,  # 使用len函数计算长度
-                                                    "is_separator_regex": True  # 分隔符是正则表达式
+                                 splitter_params={"separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
+                                                    "chunk_size": general_cfg.get("chunk_size", 50),
+                                                    "chunk_overlap": general_cfg.get("chunk_overlap", 0),
+                                                    "length_function": len,
+                                                    "is_separator_regex": general_cfg.get("is_separator_regex", True)
                                                   }
                                  )
+    # Markdown 切分器
+    md_cfg = chunk_config.get("Markdown", {})
     loader_mng.register_splitter(splitter_class=MarkdownTextSplitter,
                                  file_types=[".md"],
                                  splitter_params={
-                                                    "chunk_size": 200,  # 每个块的最大大小
-                                                    "chunk_overlap": 50,  # 块之间的重叠部分
+                                                    "chunk_size": md_cfg.get("chunk_size", 200),
+                                                    "chunk_overlap": md_cfg.get("chunk_overlap", 50),
                                                   }
                                  )
-    # CSV 切分器：按行分隔，每块保留较多内容以维持表格行完整性
+    # CSV 切分器
+    csv_cfg = chunk_config.get("CSV", {})
     loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
                                  file_types=[".csv"],
-                                 splitter_params={"separator": "\n",
-                                                    "chunk_size": 500,
-                                                    "chunk_overlap": 50,
+                                 splitter_params={"separator": csv_cfg.get("separator", "\n"),
+                                                    "chunk_size": csv_cfg.get("chunk_size", 500),
+                                                    "chunk_overlap": csv_cfg.get("chunk_overlap", 50),
                                                     "length_function": len,
-                                                    "is_separator_regex": False
+                                                    "is_separator_regex": csv_cfg.get("is_separator_regex", False)
                                                   }
                                  )
 
@@ -430,8 +447,8 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 
 
 def _get_multimodal_config():
-    """从 CONFIG 读取多模态配置，创建 MultimodalConfig 实例"""
-    mm_cfg = CONFIG["multimodal"]
+    """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
+    mm_cfg = _config_manager.get_multimodal_config()
     output_folder = mm_cfg.get("output_folder")
     # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
     if output_folder and not os.path.isabs(output_folder):
@@ -459,7 +476,7 @@ def _get_multimodal_config():
         prompt_path=mm_cfg.get("prompt_path"),
         vlm_result_name=mm_cfg.get("vlm_result_name", "tmp"),
         device=mm_cfg.get("device", "npu:0"),
-        timeout=mm_cfg.get("timeout", 300),
+        timeout=mm_cfg.get("vlm_timeout", mm_cfg.get("timeout", 300)),
     )
 
 
@@ -887,20 +904,23 @@ def _is_video_file(file_path: str) -> bool:
     return file_ext in VIDEO_EXTENSIONS
 
 
-def _get_video_service_config() -> VideoServiceConfig:
-    """从 CONFIG 读取视频处理服务配置，构造 VideoServiceConfig 实例"""
-    vc = CONFIG["video"]
-    return VideoServiceConfig(
-        service_url=vc["service_url"],
-        base_timeout=vc.get("base_timeout", 300),
-        per_mb_timeout=vc.get("per_mb_timeout", 0.5),
-        max_timeout=vc.get("max_timeout", 3600),
-        max_retries=vc.get("max_retries", 2),
-        retry_delay=vc.get("retry_delay", 5.0),
-        segment_interval=vc.get("segment_interval", 60.0),
-        sample_fps=vc.get("sample_fps", 1.0),
-        path_mapping=vc.get("path_mapping", {}),
-    )
+def _get_video_service_configs() -> List[VideoServiceConfig]:
+    """从 ConfigManager 读取视频处理服务配置列表，支持多实例并发"""
+    video_list = _config_manager.get_video_configs()
+    configs = []
+    for vc in video_list:
+        configs.append(VideoServiceConfig(
+            service_url=vc["service_url"],
+            base_timeout=vc.get("base_timeout", 300),
+            per_mb_timeout=vc.get("per_mb_timeout", 0.5),
+            max_timeout=vc.get("max_timeout", 3600),
+            max_retries=vc.get("max_retries", 2),
+            retry_delay=vc.get("retry_delay", 5.0),
+            segment_interval=vc.get("segment_interval", 60.0),
+            sample_fps=vc.get("sample_fps", 1.0),
+            path_mapping=vc.get("path_mapping", {}),
+        ))
+    return configs
 
 
 def _map_video_path(local_path: str, config: VideoServiceConfig) -> str:
@@ -1101,7 +1121,10 @@ async def _process_video_to_documents(file_path: str, file_size: int) -> Optiona
     优化点：透传 VideoServiceTimeoutError，避免被通用 except 吞掉为 None → 502。
     """
     try:
-        config = _get_video_service_config()
+        configs = _get_video_service_configs()
+        if not configs:
+            raise UploadError(HTTPStatus.BAD_GATEWAY, "No video service configured")
+        config = configs[0]  # 使用第一个视频服务实例
         result = await _call_video_service(file_path, file_size, config)
 
         if result is None:
@@ -1501,6 +1524,20 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
             pipeline = get_pipeline(knowledge_name)
             pipeline.docs = docs
+
+            # 注入自定义图谱抽取 Prompt（若用户配置了）
+            prompts_cfg = _config_manager.load_prompts()
+            extraction_prompts = prompts_cfg.get("extraction", {})
+            if extraction_prompts.get("entity_relation") or extraction_prompts.get("event_entity") or extraction_prompts.get("event_relation"):
+                import mx_rag.graphrag.prompts.extract_graph as extract_graph_module
+                original_instructions = extract_graph_module.TRIPLE_INSTRUCTIONS_CN
+                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = {
+                    "entity_relation": extraction_prompts.get("entity_relation", original_instructions["entity_relation"]),
+                    "event_entity": extraction_prompts.get("event_entity", original_instructions["event_entity"]),
+                    "event_relation": extraction_prompts.get("event_relation", original_instructions["event_relation"]),
+                }
+                logger.info("Applied custom extraction prompts for build_graph")
+
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
 
         try:
@@ -1912,13 +1949,18 @@ async def retrieve(arg: RetrievalParam):
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
     pipeline = get_pipeline(arg.knowledge_name)
+
+    # 使用可能自定义的实体提取 Prompt
+    prompts_cfg = _config_manager.load_prompts()
+    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", query_entity_exact_prompt)
+
     raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
                                             retrieval_top_k=top_k,
                                             reranker_top_k=top_k,
                                             subgraph_depth=subgraph_depth,
                                             use_text=False,
-                                            entity_extract_prompt=query_entity_exact_prompt)
+                                            entity_extract_prompt=entity_extract_prompt)
     reranker = get_reranker()
     scores = reranker.rerank(arg.query, raw_text_nodes)
     final_contexts = []
@@ -1929,7 +1971,9 @@ async def retrieve(arg: RetrievalParam):
     logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    # 使用可能自定义的 RAG Template
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    prompt = rag_template.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
@@ -1970,7 +2014,10 @@ async def retrieve(arg: RetrievalParam):
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
     pipeline = get_pipeline(arg.knowledge_name)
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    # 使用可能自定义的 RAG Template
+    prompts_cfg = _config_manager.load_prompts()
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    prompt = rag_template.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
@@ -1999,13 +2046,17 @@ async def retrieve(arg: RetrievalParam):
     q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
 
     pipeline = get_pipeline(arg.knowledge_name)
+    # 使用可能自定义的实体提取 Prompt
+    prompts_cfg = _config_manager.load_prompts()
+    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", query_entity_exact_prompt)
+
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
                                                  retrieval_top_k=top_k,
                                                  reranker_top_k=top_k,
                                                  subgraph_depth=2,
                                                  use_text=False,
-                                                 entity_extract_prompt=query_entity_exact_prompt)
+                                                 entity_extract_prompt=entity_extract_prompt)
 
     graph_chunks = [info['content'] for info in sub_graph['chunks']]
 
@@ -2021,7 +2072,9 @@ async def retrieve(arg: RetrievalParam):
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    # 使用可能自定义的 RAG Template
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    prompt = rag_template.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
@@ -2515,7 +2568,12 @@ def _merge_nodelink_into_graph(target_graph: NetworkxGraph, subgraph_data: dict,
 
 @app.post("/merge_subgraphs")
 async def merge_subgraphs(param: MergeSubgraphsParam):
-    """合并多个子知识图谱，执行实体对齐、关系去重与融合，存入目标知识库。"""
+    """合并多个子知识图谱，使用 GraphMerger 原生逻辑进行实体对齐与融合。
+
+    优先加载源知识库的 {graph_name}_relations.json（build_graph 时已保存），
+    按 file_id 过滤选中文件的 relations，使用 GraphMerger.merge() 合并到目标图谱。
+    若 relations 文件不存在（旧数据），降级到 node-link JSON 合并逻辑。
+    """
     logger.info(f"merge subgraphs: {param.file_names} from {param.source_knowledge_name} "
                 f"to {param.target_knowledge_name}")
     if len(param.file_names) < 2:
@@ -2525,15 +2583,88 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         )
 
     source_pipeline = get_pipeline(param.source_knowledge_name)
+    relations_path = os.path.join(source_pipeline.work_dir, f"{source_pipeline.graph_name}_relations.json")
+
+    # 方案A：从 relations JSON 加载 + GraphMerger 合并
+    if os.path.exists(relations_path):
+        try:
+            with open(relations_path, "r", encoding="utf-8") as f:
+                all_relations = json.load(f)
+
+            # 按 file_id 过滤出选中文件的 relations
+            selected_relations = []
+            target_basenames = {os.path.basename(fn) for fn in param.file_names}
+            for rel in all_relations:
+                file_id = str(rel.get("file_id", ""))
+                file_basename = os.path.basename(file_id)
+                if file_basename in target_basenames or any(fn in file_id for fn in param.file_names):
+                    selected_relations.append(rel)
+
+            if not selected_relations:
+                return JSONResponse(
+                    status_code=HTTPStatus.NOT_FOUND,
+                    content={"error": "选中的子图谱在 relations 文件中未找到匹配数据"},
+                )
+
+            logger.info(f"Loaded {len(selected_relations)} relations from {relations_path} "
+                        f"for {len(param.file_names)} files")
+
+            # 使用 GraphMerger 合并
+            target_pipeline = get_pipeline(param.target_knowledge_name)
+            from mx_rag.graphrag.graph_merger import GraphMerger
+            merger = GraphMerger(target_pipeline.graph)
+            merger.merge(selected_relations, language=Lang.CH)
+            merger.save_graph(target_pipeline.graph_save_path)
+
+            # 保存合并后的子图谱文件（node-link JSON 供可视化）
+            target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
+            os.makedirs(target_subgraph_dir, exist_ok=True)
+            merged_subgraph_path = os.path.join(target_subgraph_dir, "merged_graph_subgraph.json")
+            target_pipeline.graph.save(merged_subgraph_path)
+            logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
+
+            # 注册文档记录
+            try:
+                ks = get_knowledge_store()
+                if not ks.check_document_exist(param.target_knowledge_name, "merged_graph", "knowledge_demo"):
+                    ks.add_doc_info(param.target_knowledge_name, "merged_graph",
+                                    merged_subgraph_path, "knowledge_demo")
+                    logger.info("registered merged_graph document in target knowledge base")
+            except Exception as e:
+                logger.warning(f"failed to register merged_graph document: {e}")
+
+            # 重新加载图谱并重建向量索引
+            target_pipeline._setup_graph()
+            try:
+                target_pipeline.triples_chunks_store.delete(0)
+            except Exception as e:
+                logger.debug(f"clear triples chunks store skipped: {e}")
+            target_pipeline._init_vector_db(batch_size=8)
+
+            stats = {
+                "merged_node_count": target_pipeline.graph.number_of_nodes(),
+                "merged_edge_count": target_pipeline.graph.number_of_edges(),
+                "source_subgraphs": len(param.file_names),
+                "dedup_entities": 0,  # GraphMerger 内部去重，不单独统计
+                "source_files": param.file_names,
+                "target_knowledge_name": param.target_knowledge_name,
+            }
+            logger.info(f"merge completed via GraphMerger: {stats}")
+            return JSONResponse(content={"message": "merge completed", "stats": stats})
+
+        except Exception as e:
+            logger.error(f"GraphMerger merge failed, fallback to node-link merge: {e}")
+
+    # 方案B（降级）：从子图谱 node-link JSON 文件合并（兼容旧数据）
+    logger.info("relations file not found or merge failed, falling back to node-link merge")
     subgraph_dir = os.path.join(source_pipeline.work_dir, "subgraphs", source_pipeline.graph_name)
 
-    # 1. 加载选中的子图谱
+    # 加载选中的子图谱
     loaded = []
     for fname in param.file_names:
         safe_name = _safe_filename(fname)
         sub_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
         if not os.path.exists(sub_path):
-            # 回退：在目录中搜索匹配项
             found = False
             if os.path.isdir(subgraph_dir):
                 for sf in os.listdir(subgraph_dir):
@@ -2557,7 +2688,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                 content={"error": f"子图谱读取失败: {fname} - {e}"},
             )
 
-    # 2. 执行合并：逐个子图谱合并到新的目标图
+    # 使用 node-link 合并（降级逻辑，与原实现一致）
     merged_graph = NetworkxGraph(is_digraph=True)
     total_dedup = 0
     for fname, graph_data in loaded:
@@ -2567,28 +2698,21 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                     f"total nodes={merged_graph.number_of_nodes()}, "
                     f"edges={merged_graph.number_of_edges()}")
 
-    # 3. 保存合并图谱到目标知识库
     target_pipeline = get_pipeline(param.target_knowledge_name)
     try:
-        # 3a. 保存为主图
         merged_graph.save(target_pipeline.graph_save_path)
-        # 3b. 保存为子图谱文件（供 /list_subgraphs 和 /get_file_subgraph 检索）
         target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
         os.makedirs(target_subgraph_dir, exist_ok=True)
         merged_subgraph_path = os.path.join(target_subgraph_dir, "merged_graph_subgraph.json")
         merged_graph.save(merged_subgraph_path)
         logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
-        # 3c. 在目标知识库注册文档记录（供 /list_files 检索）
         try:
             ks = get_knowledge_store()
-            # 若已存在同名文档先跳过（避免重复）
             if not ks.check_document_exist(param.target_knowledge_name, "merged_graph", "knowledge_demo"):
                 ks.add_doc_info(param.target_knowledge_name, "merged_graph",
                                 merged_subgraph_path, "knowledge_demo")
-                logger.info("registered merged_graph document in target knowledge base")
         except Exception as e:
             logger.warning(f"failed to register merged_graph document: {e}")
-        # 3d. 重新加载图谱并重建向量索引
         target_pipeline._setup_graph()
         try:
             target_pipeline.triples_chunks_store.delete(0)
@@ -2610,8 +2734,268 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         "source_files": param.file_names,
         "target_knowledge_name": param.target_knowledge_name,
     }
-    logger.info(f"merge completed: {stats}")
+    logger.info(f"merge completed (fallback): {stats}")
     return JSONResponse(content={"message": "merge completed", "stats": stats})
+
+
+# ==================== 运行时配置管理接口 ====================
+
+class UpdateConfigParam(BaseModel):
+    section: str
+    data: Any
+
+
+@app.post("/get_config")
+async def get_config():
+    """获取当前运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。"""
+    cfg = _config_manager.load_runtime_config()
+    return JSONResponse(content=cfg)
+
+
+@app.post("/update_config")
+async def update_config(param: UpdateConfigParam):
+    """更新指定 section 的运行时配置，校验后持久化并热生效。"""
+    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video"}
+    if param.section not in valid_sections:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error": f"无效的 section: {param.section}，可选: {sorted(valid_sections)}"},
+        )
+    try:
+        updated = _config_manager.save_runtime_config(param.section, param.data)
+        # 热更新：清缓存使下次请求使用新配置
+        _pipeline_cache.clear()
+        logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
+        return JSONResponse(content={"message": "ok", "updated_fields": [param.section]})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/reset_config")
+async def reset_config(section: Optional[str] = None):
+    """恢复运行时配置默认值。section=None 表示全部恢复。"""
+    try:
+        updated = _config_manager.reset_runtime_config(section)
+        _pipeline_cache.clear()
+        return JSONResponse(content={"message": "ok", "reset": section or "all"})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+# ==================== 切分配置管理接口 ====================
+
+@app.post("/get_chunk_config")
+async def get_chunk_config():
+    """获取当前文档切分参数配置。"""
+    cfg = _config_manager.load_chunk_config()
+    return JSONResponse(content={"splitters": cfg})
+
+
+class UpdateChunkConfigParam(BaseModel):
+    splitters: Dict[str, Any]
+
+
+@app.post("/update_chunk_config")
+async def update_chunk_config(param: UpdateChunkConfigParam):
+    """更新文档切分参数配置。"""
+    try:
+        _config_manager.save_chunk_config(param.splitters)
+        return JSONResponse(content={"message": "ok"})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/reset_chunk_config")
+async def reset_chunk_config():
+    """恢复文档切分参数默认值。"""
+    _config_manager.reset_chunk_config()
+    return JSONResponse(content={"message": "ok"})
+
+
+# ==================== 自定义 Prompt 管理接口 ====================
+
+@app.post("/get_prompts")
+async def get_prompts():
+    """获取当前自定义 Prompt 配置（含默认值）。"""
+    prompts = _config_manager.load_prompts()
+    return JSONResponse(content=prompts)
+
+
+class UpdatePromptsParam(BaseModel):
+    extraction: Optional[Dict[str, str]] = None
+    retrieval: Optional[Dict[str, str]] = None
+
+
+@app.post("/update_prompts")
+async def update_prompts(param: UpdatePromptsParam):
+    """更新自定义 Prompt 配置。返回 warnings 列表提示缺失必要变量的字段。"""
+    data = {}
+    if param.extraction:
+        data["extraction"] = param.extraction
+    if param.retrieval:
+        data["retrieval"] = param.retrieval
+    if not data:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
+                           content={"error": "至少提供 extraction 或 retrieval 中的一个"})
+    try:
+        updated, warnings = _config_manager.save_prompts(data)
+        return JSONResponse(content={"message": "ok", "warnings": warnings})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/reset_prompts")
+async def reset_prompts():
+    """恢复自定义 Prompt 默认值。"""
+    _config_manager.reset_prompts()
+    return JSONResponse(content={"message": "ok"})
+
+
+# ==================== 文件/子图谱删除接口 ====================
+
+def _remove_file_from_graph(pipeline, file_name: str) -> int:
+    """从图谱中移除指定文件关联的所有节点。边会由 NetworkX 级联删除。
+
+    Args:
+        pipeline: GraphRAGPipeline 实例
+        file_name: 要移除的文件名（basename）
+
+    Returns:
+        移除的节点数
+    """
+    nodes_to_remove = []
+    for node_name, node_data in pipeline.graph.get_nodes():
+        file_id_val = str(node_data.get("file_id", ""))
+        if file_name in file_id_val:
+            nodes_to_remove.append(str(node_name))
+
+    for node in nodes_to_remove:
+        try:
+            pipeline.graph.remove_node(node)
+        except Exception as e:
+            logger.warning(f"Failed to remove node '{node}': {e}")
+
+    logger.info(f"Removed {len(nodes_to_remove)} nodes for file: {file_name}")
+    return len(nodes_to_remove)
+
+
+@app.delete("/delete_file")
+async def delete_file(knowledge_name: str, file_name: str):
+    """删除指定文件及其关联的所有数据（磁盘文件、知识库记录、子图谱、向量索引）。
+
+    Args:
+        knowledge_name: 知识库名称
+        file_name: 文件名（basename）
+    """
+    logger.info(f"delete file: {file_name} from knowledge: {knowledge_name}")
+
+    # 1. 查找文档ID
+    knowledge_db = get_knowledge_db(knowledge_name)
+    doc_id = None
+    for doc in knowledge_db.get_all_documents():
+        if doc.document_name == file_name:
+            doc_id = doc.document_id
+            break
+
+    if not doc_id:
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"文件 '{file_name}' 在知识库中不存在"},
+        )
+
+    # 2. 删除知识库文档记录
+    try:
+        knowledge_db.delete_document(doc_id)
+    except Exception as e:
+        logger.error(f"Failed to delete document record: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error": f"删除文档记录失败: {e}"},
+        )
+
+    # 3. 删除子图谱文件
+    pipeline = get_pipeline(knowledge_name)
+    safe_name = _safe_filename(file_name)
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
+    subgraph_removed = False
+    for suffix in ["_subgraph.json"]:
+        sp = os.path.join(subgraph_dir, f"{safe_name}{suffix}")
+        if os.path.exists(sp):
+            os.remove(sp)
+            subgraph_removed = True
+
+    # 4. 从主图谱中移除该文件的节点和边
+    _remove_file_from_graph(pipeline, file_name)
+    pipeline.graph.save(pipeline.graph_save_path)
+
+    # 5. 清理磁盘文件
+    disk_removed = False
+    disk_path = os.path.join(upload_file_dir, file_name)
+    if os.path.exists(disk_path):
+        os.remove(disk_path)
+        disk_removed = True
+
+    # 6. 重建向量索引（图谱结构变化后需重建）
+    try:
+        pipeline.triples_chunks_store.delete(0)
+    except Exception as e:
+        logger.debug(f"clear triples chunks store skipped: {e}")
+    pipeline._init_vector_db(batch_size=8)
+
+    return JSONResponse(content={
+        "message": "ok",
+        "deleted": {
+            "file": file_name,
+            "disk_removed": disk_removed,
+            "db_removed": True,
+            "subgraph_removed": subgraph_removed,
+            "vector_cleaned": True,
+        },
+    })
+
+
+class DeleteSubgraphParam(BaseModel):
+    knowledge_name: str
+    file_names: List[str]
+
+
+@app.post("/delete_subgraph")
+async def delete_subgraph(param: DeleteSubgraphParam):
+    """从合并知识图谱中移除一个或多个子图谱的节点和边。
+
+    操作后自动保存图谱并重建向量索引。
+    """
+    logger.info(f"delete subgraphs: {param.file_names} from {param.knowledge_name}")
+    pipeline = get_pipeline(param.knowledge_name)
+    try:
+        pipeline._setup_graph()
+    except Exception as e:
+        logger.warning(f"_setup_graph failed (may be normal for new graph): {e}")
+
+    total_removed = 0
+    for fname in param.file_names:
+        total_removed += _remove_file_from_graph(pipeline, fname)
+
+    # 重新保存图谱
+    pipeline.graph.save(pipeline.graph_save_path)
+
+    # 重建向量索引
+    try:
+        pipeline.triples_chunks_store.delete(0)
+    except Exception as e:
+        logger.debug(f"clear triples chunks store skipped: {e}")
+    pipeline._init_vector_db(batch_size=8)
+
+    remaining_nodes = pipeline.graph.number_of_nodes()
+    remaining_edges = pipeline.graph.number_of_edges()
+    logger.info(f"subgraph deletion completed: removed {total_removed} nodes, "
+                f"remaining: {remaining_nodes} nodes / {remaining_edges} edges")
+
+    return JSONResponse(content={
+        "message": "ok",
+        "removed_count": len(param.file_names),
+        "remaining_stats": {"nodes": remaining_nodes, "edges": remaining_edges},
+    })
 
 
 if __name__ == '__main__':

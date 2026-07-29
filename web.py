@@ -1,6 +1,7 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import requests
+import json
 import time
 import threading
 from typing import Optional
@@ -323,6 +324,249 @@ with st.sidebar:
             st.error(f"连接异常: {e}")
 
     st.divider()
+
+    # ==================== 配置面板1: LLM 模型配置 ====================
+    with st.expander(f'📡 LLM 模型配置', expanded=False):
+        # 初始化 LLM 配置缓存
+        if "llm_configs" not in st.session_state:
+            resp = request("POST", "/get_config", timeout=10)
+            if resp and resp.status_code < 300:
+                st.session_state["llm_configs"] = resp.json().get("llm", [])
+            if not st.session_state.get("llm_configs"):
+                st.session_state["llm_configs"] = [{
+                    "base_url": "http://192.168.9.146:2025/v1/chat/completions",
+                    "model_name": "Llama3-8B-Chinese-Chat",
+                    "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
+                }]
+
+        st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。")
+
+        updated_llm = []
+        for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
+            with st.container(border=True):
+                c1, c2 = st.columns([10, 1])
+                with c1:
+                    st.caption(f"LLM 实例 #{i+1}")
+                with c2:
+                    if len(st.session_state["llm_configs"]) > 1:
+                        if st.button("✕", key=f"del_llm_{i}"):
+                            st.session_state["llm_configs"].pop(i)
+                            st.rerun()
+                url = st.text_input("服务URL", value=llm_cfg.get("base_url", ""), key=f"llm_url_{i}")
+                model = st.text_input("模型名称", value=llm_cfg.get("model_name", ""), key=f"llm_model_{i}")
+                c3, c4 = st.columns(2)
+                with c3:
+                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{i}")
+                    temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{i}")
+                with c4:
+                    tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{i}")
+                    to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{i}")
+                updated_llm.append({
+                    "base_url": url, "model_name": model,
+                    "max_tokens": mt, "temperature": temp, "top_p": tp, "timeout": to,
+                })
+
+        if st.button("+ 添加 LLM 实例", key="add_llm", use_container_width=True):
+            st.session_state["llm_configs"].append({
+                "base_url": "http://", "model_name": "",
+                "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
+            })
+            st.rerun()
+
+        col_save, col_reset = st.columns(2)
+        with col_save:
+            if st.button("保存配置", key="save_llm", use_container_width=True):
+                resp = request("POST", "/update_config", json={"section": "llm", "data": updated_llm}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["llm_configs"] = updated_llm
+                    st.success("LLM 配置已保存并生效")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_reset:
+            if st.button("恢复默认", key="reset_llm", use_container_width=True):
+                resp = request("POST", "/reset_config", params={"section": "llm"}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state.pop("llm_configs", None)
+                    st.rerun()
+
+    # ==================== 配置面板2: Embedding / Reranker ====================
+    with st.expander(f'🎯 Embedding / Reranker', expanded=False):
+        if "emb_config" not in st.session_state:
+            resp = request("POST", "/get_config", timeout=10)
+            if resp and resp.status_code < 300:
+                cfg = resp.json()
+                st.session_state["emb_config"] = cfg.get("embedding", {})
+                st.session_state["rerank_config"] = cfg.get("reranker", {})
+
+        st.caption("Reranker")
+        rr_url = st.text_input("服务URL", value=st.session_state.get("rerank_config", {}).get("url", ""), key="rr_url")
+        rr_model = st.text_input("模型名称", value=st.session_state.get("rerank_config", {}).get("model_name", ""), key="rr_model")
+
+        st.caption("Embedding")
+        emb_url = st.text_input("服务URL", value=st.session_state.get("emb_config", {}).get("url", ""), key="emb_url")
+        emb_model = st.text_input("模型名称", value=st.session_state.get("emb_config", {}).get("model_name", ""), key="emb_model")
+
+        col_s2, col_r2 = st.columns(2)
+        with col_s2:
+            if st.button("保存配置", key="save_emb", use_container_width=True):
+                resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {"url": rr_url, "model_name": rr_model}}, timeout=30)
+                resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {"url": emb_url, "model_name": emb_model}}, timeout=30)
+                if resp1 and resp2 and resp1.status_code < 300 and resp2.status_code < 300:
+                    st.session_state["rerank_config"] = {"url": rr_url, "model_name": rr_model}
+                    st.session_state["emb_config"] = {"url": emb_url, "model_name": emb_model}
+                    st.success("已保存")
+                else:
+                    st.error("保存失败")
+        with col_r2:
+            if st.button("恢复默认", key="reset_emb", use_container_width=True):
+                request("POST", "/reset_config", params={"section": "reranker"}, timeout=30)
+                request("POST", "/reset_config", params={"section": "embedding"}, timeout=30)
+                st.session_state.pop("emb_config", None)
+                st.session_state.pop("rerank_config", None)
+                st.rerun()
+
+    # ==================== 配置面板3: 多模态解析 ====================
+    with st.expander(f'🖼️ 多模态解析', expanded=False):
+        if "mm_config" not in st.session_state:
+            resp = request("POST", "/get_config", timeout=10)
+            if resp and resp.status_code < 300:
+                st.session_state["mm_config"] = resp.json().get("multimodal", {})
+                st.session_state["video_configs"] = resp.json().get("video", [])
+
+        mm = st.session_state.get("mm_config", {})
+        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
+        parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key="parser_url")
+        output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key="output_dir")
+        st.caption("ℹ️ MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本，无需额外配置图片解析引擎。")
+
+        st.caption("VLM 推理")
+        vlm_model = st.text_input("VLM 模型名称", value=mm.get("vlm_model_name", ""), key="vlm_model")
+        c5, c6 = st.columns(2)
+        with c5:
+            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key="vlm_mt")
+        with c6:
+            vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key="vlm_temp")
+        vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key="vlm_to")
+
+        col_s3, col_r3 = st.columns(2)
+        with col_s3:
+            if st.button("保存配置", key="save_mm", use_container_width=True):
+                data = {
+                    "parser_server": parser_url,
+                    "output_folder": output_dir, "vlm_model_name": vlm_model,
+                    "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
+                }
+                resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["mm_config"] = data
+                    st.success("已保存")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r3:
+            if st.button("恢复默认", key="reset_mm", use_container_width=True):
+                request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
+                st.session_state.pop("mm_config", None)
+                st.rerun()
+
+    # ==================== 配置面板4: 文档切分 ====================
+    with st.expander(f'✂️ 文档切分', expanded=False):
+        if "chunk_config" not in st.session_state:
+            resp = request("POST", "/get_chunk_config", timeout=10)
+            if resp and resp.status_code < 300:
+                st.session_state["chunk_config"] = resp.json().get("splitters", {})
+
+        cc = st.session_state.get("chunk_config", {})
+        file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
+        group = cc.get(file_type, {})
+        cs = st.number_input("chunk_size", 1, 100000, value=int(group.get("chunk_size", 50)), key="chunk_cs")
+        co = st.number_input("chunk_overlap", 0, 100000, value=int(group.get("chunk_overlap", 0)), key="chunk_co")
+        if file_type != "Markdown":
+            sep = st.text_input("separator", value=group.get("separator", ""), key="chunk_sep")
+            is_regex = st.checkbox("正则分隔符", value=group.get("is_separator_regex", True), key="chunk_regex")
+
+        col_s4, col_r4 = st.columns(2)
+        with col_s4:
+            if st.button("保存配置", key="save_chunk", use_container_width=True):
+                new_group = {"chunk_size": cs, "chunk_overlap": co}
+                if file_type != "Markdown":
+                    new_group["separator"] = sep
+                    new_group["is_separator_regex"] = is_regex
+                cc[file_type] = new_group
+                resp = request("POST", "/update_chunk_config", json={"splitters": cc}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["chunk_config"] = cc
+                    st.success("切分配置已保存")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r4:
+            if st.button("恢复默认", key="reset_chunk", use_container_width=True):
+                request("POST", "/reset_chunk_config", timeout=30)
+                st.session_state.pop("chunk_config", None)
+                st.rerun()
+
+    # ==================== 配置面板5: 自定义 Prompt ====================
+    with st.expander(f'📝 自定义 Prompt', expanded=False):
+        if "prompts_config" not in st.session_state:
+            resp = request("POST", "/get_prompts", timeout=10)
+            if resp and resp.status_code < 300:
+                st.session_state["prompts_config"] = resp.json()
+
+        pc = st.session_state.get("prompts_config", {})
+        prompt_type = st.selectbox("Prompt 类别", ["extraction", "retrieval"], key="prompt_type")
+        if prompt_type == "extraction":
+            prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"], key="prompt_field")
+        else:
+            prompt_field = st.selectbox("子类型", ["entity_extract", "rag_template"], key="prompt_field")
+
+        current_text = pc.get(prompt_type, {}).get(prompt_field, "")
+        new_text = st.text_area("Prompt 内容", value=current_text, height=200, key="prompt_text")
+        st.caption("请确保包含必要的变量占位符（如 {text}、{context}、{question}）")
+
+        col_s5, col_r5 = st.columns(2)
+        with col_s5:
+            if st.button("保存 Prompt", key="save_prompt", use_container_width=True):
+                data = {prompt_type: {prompt_field: new_text}}
+                resp = request("POST", "/update_prompts", json=data, timeout=30)
+                if resp and resp.status_code < 300:
+                    result = resp.json()
+                    if result.get("warnings"):
+                        st.warning("; ".join(result["warnings"]))
+                    st.session_state["prompts_config"] = result.get("updated", pc)
+                    if prompt_type in st.session_state["prompts_config"]:
+                        st.session_state["prompts_config"][prompt_type][prompt_field] = new_text
+                    st.success("Prompt 已保存")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r5:
+            if st.button("恢复默认", key="reset_prompt", use_container_width=True):
+                request("POST", "/reset_prompts", timeout=30)
+                st.session_state.pop("prompts_config", None)
+                st.rerun()
+
+    # ==================== 全局操作 + 知识库管理 ====================
+    st.divider()
+
+    col_g1, col_g2 = st.columns(2)
+    with col_g1:
+        if st.button("导出配置", use_container_width=True):
+            resp = request("POST", "/get_config", timeout=10)
+            if resp and resp.status_code < 300:
+                cfg_json = resp.json()
+                st.download_button("下载配置JSON", data=json.dumps(cfg_json, ensure_ascii=False, indent=2),
+                                   file_name="ragsdk_config.json", mime="application/json")
+    with col_g2:
+        if st.button("全部恢复默认", use_container_width=True):
+            request("POST", "/reset_config", timeout=30)
+            request("POST", "/reset_chunk_config", timeout=30)
+            request("POST", "/reset_prompts", timeout=30)
+            for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "chunk_config", "prompts_config"]:
+                st.session_state.pop(k, None)
+            st.success("已全部恢复默认")
+            st.rerun()
+
+    st.caption("修改配置后需点击各面板的「保存配置」方可生效。")
+
+    st.divider()
     st.markdown(f'{icon_md("book-open", 22, THEME["text_primary"])}**知识图谱数据库**', unsafe_allow_html=True)
 
     # 加载知识库列表
@@ -356,7 +600,6 @@ with st.sidebar:
         st.caption("暂无知识库，可手动输入名称或创建新库")
 
     # 新建数据库
-    # 显示创建结果消息（跨 rerun 持久化，st.rerun 后仍可见）
     if "kb_create_msg" in st.session_state:
         msg_type, msg_text = st.session_state.pop("kb_create_msg")
         if msg_type == "success":
@@ -1093,6 +1336,41 @@ with tab_files:
                             err = resp.text
                         st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
 
+            # —— 删除文件按钮 ——
+            st.divider()
+            st.markdown(f'{icon_md("trash-2", 16, THEME["danger"])}**删除文件**', unsafe_allow_html=True)
+            st.caption("删除文件将同步清除磁盘文件、知识库记录、对应子图谱及向量索引。此操作不可恢复！")
+
+            col_del1, col_del2 = st.columns([1, 1])
+            with col_del1:
+                del_confirm = st.checkbox("我已知晓风险，确认删除", value=False, key="del_file_confirm")
+            with col_del2:
+                if st.button("删除选中文件", type="primary", disabled=not del_confirm or not selected_file,
+                             use_container_width=True):
+                    with st.spinner(f"正在删除 `{selected_file}` ..."):
+                        resp = request("DELETE", "/delete_file",
+                                       params={"knowledge_name": kn, "file_name": selected_file}, timeout=120)
+                    if resp is None:
+                        pass
+                    elif resp.status_code < 300:
+                        try:
+                            data = resp.json()
+                            deleted = data.get("deleted", {})
+                            st.success(f"文件 `{selected_file}` 已删除。")
+                            st.caption(f"磁盘: {'已清理' if deleted.get('disk_removed') else '未清理'}  |  "
+                                       f"子图谱: {'已清理' if deleted.get('subgraph_removed') else '未清理'}")
+                            st.session_state.pop("_files_cache", None)
+                            st.session_state.pop("subgraph_list", None)
+                            st.rerun()
+                        except ValueError:
+                            st.success(f"删除成功：{resp.text}")
+                    else:
+                        try:
+                            err = resp.json().get("error", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+
 
 # ===================== Tab 4: 图谱合并与管理 =====================
 with tab_manage:
@@ -1270,6 +1548,53 @@ with tab_manage:
                 except (ValueError, AttributeError):
                     err = resp.text
                 st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
+
+    st.divider()
+
+    # ── 子图谱删除面板 ──
+    st.markdown(f'### {icon("trash-2", 16, THEME["danger"])} 子图谱删除', unsafe_allow_html=True)
+    st.caption("从当前知识库中删除一个或多个子图谱，对应节点和边将从合并图谱中移除。")
+
+    del_sg_list = st.session_state.get("subgraph_list", [])
+    if del_sg_list:
+        selected_del_sgs = []
+        for sg in del_sg_list:
+            if st.checkbox(f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
+                           key=f"delsg_{sg['file_name']}"):
+                selected_del_sgs.append(sg['file_name'])
+
+        del_sg_confirm = st.checkbox("我已知晓风险，确认删除选中的子图谱", value=False, key="del_sg_confirm")
+        if st.button("删除选中子图谱", type="primary",
+                     disabled=not selected_del_sgs or not del_sg_confirm, use_container_width=True):
+            kn = get_knowledge_name()
+            if not kn:
+                st.error("请先在左侧边栏选择知识库。")
+            else:
+                with st.spinner(f"正在删除 {len(selected_del_sgs)} 个子图谱..."):
+                    resp = request("POST", "/delete_subgraph", json={
+                        "knowledge_name": kn, "file_names": selected_del_sgs,
+                    }, timeout=120)
+                if resp is None:
+                    pass
+                elif resp.status_code < 300:
+                    try:
+                        data = resp.json()
+                        stats = data.get("remaining_stats", {})
+                        st.success(f"已删除 {data.get('removed_count', 0)} 个子图谱。"
+                                   f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}")
+                        st.session_state.pop("subgraph_list", None)
+                        st.session_state.pop("_files_cache", None)
+                        st.rerun()
+                    except ValueError:
+                        st.success(f"删除成功：{resp.text}")
+                else:
+                    try:
+                        err = resp.json().get("error", resp.text)
+                    except ValueError:
+                        err = resp.text
+                    st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+    else:
+        st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
 
     st.divider()
 

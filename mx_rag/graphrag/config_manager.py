@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+-------------------------------------------------------------------------
+This file is part of the RAGSDK project.
+Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+
+RAGSDK is licensed under Mulan PSL v2.
+You can use this software according to the terms and conditions of the Mulan PSL v2.
+You may obtain a copy of Mulan PSL v2 at:
+
+         http://license.coscl.org.cn/MulanPSL2
+
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+See the Mulan PSL v2 for more details.
+-------------------------------------------------------------------------
+"""
+import json
+import os
+import threading
+from copy import deepcopy
+from typing import Any, Dict, List, Optional, Tuple
+
+from loguru import logger
+
+
+# ======================== 默认配置 (Default Configurations) ========================
+
+# —— LLM 模型默认配置（List[Dict]，支持多实例） ——
+DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
+    {
+        "base_url": "http://192.168.9.146:2025/v1/chat/completions",
+        "model_name": "Llama3-8B-Chinese-Chat",
+        "max_tokens": 8192,
+        "temperature": 0.01,
+        "top_p": 0.9,
+        "timeout": 180,
+    },
+    {
+        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
+        "model_name": "Llama3-8B-Chinese-Chat",
+        "max_tokens": 8192,
+        "temperature": 0.01,
+        "top_p": 0.9,
+        "timeout": 180,
+    },
+]
+
+# —— Reranker 默认配置 ——
+DEFAULT_RERANKER_CONFIG: Dict[str, str] = {
+    "url": "http://192.168.9.146:9124/v1/rerank",
+    "model_name": "bge-reranker-large",
+}
+
+# —— Embedding 默认配置 ——
+DEFAULT_EMBEDDING_CONFIG: Dict[str, str] = {
+    "url": "http://192.168.9.146:9123/v1/embeddings",
+    "model_name": "bge-large-zh-v1.5",
+}
+
+# —— 多模态解析默认配置 ——
+DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
+    "parser_server": "http://192.168.9.146:8382",
+    # vlm_servers: List[List[str]] — 外层=推理轮次，内层=该轮负载均衡地址
+    "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],
+    "vlm_model_name": "qwen2.5-vl-7b-instruct",
+    "vlm_max_tokens": 8192,
+    "vlm_temperature": 0.1,
+    "vlm_timeout": 300,
+    "image_parser": "mineru",  # 内部配置：独立图片文件的解析引擎（mineru/vlm），仅后端使用，前端不暴露
+    "output_folder": "./multimodal_output",
+}
+
+# —— 视频处理服务默认配置（List[Dict]，支持多实例并发） ——
+DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
+    {
+        "service_url": "http://192.168.9.146:8001",
+        "base_timeout": 300,
+        "per_mb_timeout": 0.5,
+        "max_timeout": 3600,
+        "max_retries": 2,
+        "retry_delay": 5.0,
+        "segment_interval": 60.0,
+        "sample_fps": 1.0,
+        "path_mapping": {
+            "local_prefix": "/home/data/files",
+            "remote_prefix": "/home/yym/VideoRAG/data",
+        },
+    },
+]
+
+# —— 文档切分默认配置 ——
+DEFAULT_CHUNK_CONFIG: Dict[str, Dict[str, Any]] = {
+    "通用文档": {  # .docx / .txt / .pdf / .xlsx / .xls / .pptx
+        "splitter_class": "CharacterTextSplitter",
+        "chunk_size": 50,
+        "chunk_overlap": 0,
+        "separator": r"(?<=[.?!。！？])\s*",
+        "is_separator_regex": True,
+    },
+    "Markdown": {  # .md
+        "splitter_class": "MarkdownTextSplitter",
+        "chunk_size": 200,
+        "chunk_overlap": 50,
+    },
+    "CSV": {  # .csv
+        "splitter_class": "CharacterTextSplitter",
+        "chunk_size": 500,
+        "chunk_overlap": 50,
+        "separator": "\n",
+        "is_separator_regex": False,
+    },
+}
+
+# —— 自定义 Prompt 默认值 ——
+# extraction prompts 从 SDK 内置值读取（运行时动态加载）
+# retrieval prompts 从 dify_graph_jianghuai.py 硬编码值读取（运行时动态加载）
+# 此处定义为 None，由 ConfigManager 构造时注入实际默认值
+
+QUERY_ENTITY_EXACT_PROMPT_DEFAULT = (
+    "## 目标\n"
+    "请从以下文本中提取所有重要实体信息，并严格遵守以下规则：\n\n"
+    "## 要求\n"
+    "1. 实体必须为名词，不能使用代词，尽量简洁，通常为中文词语，包含两个及以上中文字符；\n"
+    "2. 如果存在多个实体，实体与实体之间用逗号隔开；\n"
+    "## 待分析文本\n{query_text}\n"
+)
+
+TEXT_RAG_TEMPLATE_DEFAULT = (
+    "You are an assistant for question-answering tasks.\n"
+    "Use the following pieces of retrieved context to answer the question. "
+    "If you don't know the answer, just say that you don't know.\n"
+    "Use three sentences maximum and keep the answer as concise and accurate as possible.\n"
+    "Do NOT repeat the question or output any other words.\n"
+    "Context: {context}\n"
+    "Question: {question}\n"
+    "Answer:"
+)
+
+DEFAULT_PROMPTS: Dict[str, Dict[str, str]] = {
+    "extraction": {
+        # 实际默认值在 _init_default_prompts() 中从 SDK 模块动态加载
+        "entity_relation": "",
+        "event_entity": "",
+        "event_relation": "",
+    },
+    "retrieval": {
+        "entity_extract": QUERY_ENTITY_EXACT_PROMPT_DEFAULT,
+        "rag_template": TEXT_RAG_TEMPLATE_DEFAULT,
+    },
+}
+
+# ======================== 校验规则 ========================
+
+_VALIDATORS: Dict[str, Any] = {
+    "max_tokens": lambda v: isinstance(v, int) and 1 <= v <= 131072,
+    "temperature": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 2.0,
+    "top_p": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 1.0,
+    "timeout": lambda v: isinstance(v, (int, float)) and 1 <= v <= 7200,
+    "base_url": lambda v: isinstance(v, str) and (v.startswith("http://") or v.startswith("https://")),
+    "service_url": lambda v: isinstance(v, str) and (v.startswith("http://") or v.startswith("https://")),
+    "model_name": lambda v: isinstance(v, str) and len(v.strip()) > 0,
+    "chunk_size": lambda v: isinstance(v, int) and 1 <= v <= 100000,
+    "chunk_overlap": lambda v: isinstance(v, int) and 0 <= v <= 100000,
+    "base_timeout": lambda v: isinstance(v, (int, float)) and 1 <= v <= 7200,
+    "segment_interval": lambda v: isinstance(v, (int, float)) and 1.0 <= v <= 600.0,
+    "sample_fps": lambda v: isinstance(v, (int, float)) and 0.1 <= v <= 30.0,
+    "max_retries": lambda v: isinstance(v, int) and 0 <= v <= 10,
+    "merge_type": lambda v: v in ("replace", "append"),
+}
+
+# ======================== ConfigManager 主类 ========================
+
+
+class ConfigManager:
+    """运行时配置持久化管理器。
+
+    支持分 section 的 JSON 文件读写、默认值回退、多实例字段校验。
+    所有配置修改通过 save() 持久化到磁盘，重启后自动加载。
+    """
+
+    def __init__(self, work_dir: str = "./data"):
+        """初始化配置管理器。
+
+        Args:
+            work_dir: 工作目录（配置文件存储于 {work_dir}/ 下）
+        """
+        self._work_dir = os.path.abspath(work_dir)
+        os.makedirs(self._work_dir, exist_ok=True)
+        self._config_file = os.path.join(self._work_dir, "runtime_config.json")
+        self._chunk_config_file = os.path.join(self._work_dir, "chunk_config.json")
+        self._prompts_config_file = os.path.join(self._work_dir, "prompts_config.json")
+        self._lock = threading.Lock()
+
+        # 内存缓存
+        self._runtime_cache: Optional[Dict[str, Any]] = None
+        self._chunk_cache: Optional[Dict[str, Any]] = None
+        self._prompts_cache: Optional[Dict[str, Any]] = None
+
+        # 初始化 extraction prompt 默认值（从 SDK 延迟加载避免循环导入）
+        self._init_default_prompts()
+
+    # ======================== 初始化 ========================
+
+    def _init_default_prompts(self):
+        """从 SDK prompts 模块加载 extraction prompt 默认值。"""
+        try:
+            from mx_rag.graphrag.prompts.extract_graph import TRIPLE_INSTRUCTIONS_CN
+            DEFAULT_PROMPTS["extraction"]["entity_relation"] = TRIPLE_INSTRUCTIONS_CN["entity_relation"]
+            DEFAULT_PROMPTS["extraction"]["event_entity"] = TRIPLE_INSTRUCTIONS_CN["event_entity"]
+            DEFAULT_PROMPTS["extraction"]["event_relation"] = TRIPLE_INSTRUCTIONS_CN["event_relation"]
+        except ImportError:
+            logger.warning("Cannot load extraction prompts from SDK, using empty defaults")
+        except Exception as e:
+            logger.warning(f"Failed to load extraction prompts: {e}")
+
+    # ======================== 运行时配置 (LLM / Reranker / Embedding / Multimodal / Video) ========================
+
+    def load_runtime_config(self) -> Dict[str, Any]:
+        """加载运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。
+
+        读取 {work_dir}/runtime_config.json，缺失 section 自动回退默认值。
+        结果会被缓存，直到下次 save 或 reset 刷新。
+        """
+        if self._runtime_cache is not None:
+            return deepcopy(self._runtime_cache)
+
+        config: Dict[str, Any] = {
+            "llm": deepcopy(DEFAULT_LLM_CONFIGS),
+            "reranker": deepcopy(DEFAULT_RERANKER_CONFIG),
+            "embedding": deepcopy(DEFAULT_EMBEDDING_CONFIG),
+            "multimodal": deepcopy(DEFAULT_MULTIMODAL_CONFIG),
+            "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
+        }
+
+        if os.path.exists(self._config_file):
+            try:
+                with open(self._config_file, "r", encoding="utf-8") as f:
+                    user_config = json.load(f)
+                self._deep_merge(config, user_config)
+                logger.info(f"Loaded runtime config from {self._config_file}")
+            except (json.JSONDecodeError, Exception) as e:
+                logger.warning(f"Failed to load runtime config, using defaults: {e}")
+
+        self._runtime_cache = config
+        return deepcopy(config)
+
+    def save_runtime_config(self, section: str, data: Any) -> Dict[str, Any]:
+        """保存运行时配置的指定 section，校验后写入磁盘。
+
+        Args:
+            section: 配置 section 名称（"llm" | "reranker" | "embedding" | "multimodal" | "video"）
+            data: 该 section 的新配置数据
+
+        Returns:
+            更新后的完整运行时配置
+
+        Raises:
+            ValueError: 校验失败时抛出
+        """
+        with self._lock:
+            current = self.load_runtime_config()
+            current[section] = data
+
+            # 校验
+            self._validate_runtime(current, section)
+
+            # 写入磁盘
+            with open(self._config_file, "w", encoding="utf-8") as f:
+                json.dump(current, f, ensure_ascii=False, indent=2)
+
+            self._runtime_cache = current
+            logger.info(f"Runtime config section '{section}' saved to {self._config_file}")
+            return deepcopy(current)
+
+    def reset_runtime_config(self, section: Optional[str] = None) -> Dict[str, Any]:
+        """恢复运行时配置默认值。
+
+        Args:
+            section: 指定 section 恢复，None 表示全部恢复
+        """
+        with self._lock:
+            defaults: Dict[str, Any] = {
+                "llm": deepcopy(DEFAULT_LLM_CONFIGS),
+                "reranker": deepcopy(DEFAULT_RERANKER_CONFIG),
+                "embedding": deepcopy(DEFAULT_EMBEDDING_CONFIG),
+                "multimodal": deepcopy(DEFAULT_MULTIMODAL_CONFIG),
+                "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
+            }
+
+            if section:
+                if section not in defaults:
+                    raise ValueError(f"Unknown config section: {section}")
+                current = self.load_runtime_config()
+                current[section] = defaults[section]
+            else:
+                current = defaults
+                # 全部恢复：删除持久化文件
+                if os.path.exists(self._config_file):
+                    os.remove(self._config_file)
+
+            if section and os.path.exists(self._config_file):
+                with open(self._config_file, "w", encoding="utf-8") as f:
+                    json.dump(current, f, ensure_ascii=False, indent=2)
+
+            self._runtime_cache = current
+            logger.info(f"Runtime config reset: section={section or 'all'}")
+            return deepcopy(current)
+
+    def _validate_runtime(self, config: Dict[str, Any], section: str):
+        """校验运行时配置的指定 section。
+
+        Raises:
+            ValueError: 配置不合法时抛出，消息带索引位置
+        """
+        if section == "llm":
+            llm_list = config.get("llm", [])
+            if not isinstance(llm_list, list) or len(llm_list) < 1:
+                raise ValueError("至少需要配置 1 个 LLM 服务实例")
+            for idx, llm_cfg in enumerate(llm_list):
+                if not isinstance(llm_cfg, dict):
+                    raise ValueError(f"llm[{idx}] 格式不合法: 必须为字典")
+                for field in ["base_url", "model_name", "max_tokens", "temperature", "top_p", "timeout"]:
+                    if field not in llm_cfg:
+                        raise ValueError(f"llm[{idx}] 缺少必要字段: {field}")
+                    validator = _VALIDATORS.get(field)
+                    if validator and not validator(llm_cfg[field]):
+                        raise ValueError(f"llm[{idx}].{field} 值不合法: {llm_cfg[field]}")
+
+        elif section == "reranker":
+            cfg = config.get("reranker", {})
+            for field in ["url", "model_name"]:
+                validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
+                if validator and not validator(cfg.get(field, "")):
+                    raise ValueError(f"reranker.{field} 值不合法: {cfg.get(field)}")
+
+        elif section == "embedding":
+            cfg = config.get("embedding", {})
+            for field in ["url", "model_name"]:
+                validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
+                if validator and not validator(cfg.get(field, "")):
+                    raise ValueError(f"embedding.{field} 值不合法: {cfg.get(field)}")
+
+        elif section == "multimodal":
+            mm = config.get("multimodal", {})
+            if not _VALIDATORS["base_url"](mm.get("parser_server", "")):
+                raise ValueError(f"multimodal.parser_server 格式不合法: {mm.get('parser_server')}")
+            # 校验 VLM servers
+            vlm_servers = mm.get("vlm_servers", [])
+            if not isinstance(vlm_servers, list) or len(vlm_servers) < 1:
+                raise ValueError("vlm_servers 至少需要 1 轮推理")
+            for round_idx, round_servers in enumerate(vlm_servers):
+                if not isinstance(round_servers, list) or len(round_servers) < 1:
+                    raise ValueError(f"vlm_servers[{round_idx}] 每轮至少需要 1 个服务地址")
+                for addr_idx, addr in enumerate(round_servers):
+                    if not isinstance(addr, str) or not (addr.startswith("http://") or addr.startswith("https://")):
+                        raise ValueError(f"vlm_servers[{round_idx}][{addr_idx}] 格式不合法: {addr}")
+            # 校验 VLM 参数
+            for field, limit in [("vlm_max_tokens", 131072), ("vlm_temperature", 2.0), ("vlm_timeout", 7200)]:
+                if field in mm:
+                    val = mm[field]
+                    vname = field.replace("vlm_", "")
+                    validator = _VALIDATORS.get(vname)
+                    if validator and not validator(val):
+                        raise ValueError(f"multimodal.{field} 值不合法: {val}")
+
+        elif section == "video":
+            video_list = config.get("video", [])
+            if not isinstance(video_list, list):
+                raise ValueError("video 必须为列表")
+            for idx, vc in enumerate(video_list):
+                if not isinstance(vc, dict):
+                    raise ValueError(f"video[{idx}] 格式不合法: 必须为字典")
+                validator = _VALIDATORS.get("service_url")
+                if validator and not validator(vc.get("service_url", "")):
+                    raise ValueError(f"video[{idx}].service_url 格式不合法: {vc.get('service_url')}")
+                for field in ["base_timeout", "segment_interval", "sample_fps", "max_retries"]:
+                    if field in vc:
+                        v = _VALIDATORS.get(field)
+                        if v and not v(vc[field]):
+                            raise ValueError(f"video[{idx}].{field} 值不合法: {vc[field]}")
+
+    # ======================== 切分配置 ========================
+
+    def load_chunk_config(self) -> Dict[str, Dict[str, Any]]:
+        """加载文档切分参数配置。"""
+        if self._chunk_cache is not None:
+            return deepcopy(self._chunk_cache)
+
+        config = deepcopy(DEFAULT_CHUNK_CONFIG)
+        if os.path.exists(self._chunk_config_file):
+            try:
+                with open(self._chunk_config_file, "r", encoding="utf-8") as f:
+                    user_config = json.load(f)
+                self._deep_merge(config, user_config)
+            except (json.JSONDecodeError, Exception) as e:
+                logger.warning(f"Failed to load chunk config: {e}")
+
+        self._chunk_cache = config
+        return deepcopy(config)
+
+    def save_chunk_config(self, data: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        """保存文档切分配置，校验后写入磁盘。"""
+        with self._lock:
+            # 校验
+            for group_name, params in data.items():
+                if not isinstance(params, dict):
+                    raise ValueError(f"chunk_config.{group_name} 必须为字典")
+                for field in ["chunk_size", "chunk_overlap"]:
+                    if field in params:
+                        validator = _VALIDATORS.get(field)
+                        if validator and not validator(params[field]):
+                            raise ValueError(f"chunk_config.{group_name}.{field} 值不合法: {params[field]}")
+
+            current = self.load_chunk_config()
+            self._deep_merge(current, data)
+
+            with open(self._chunk_config_file, "w", encoding="utf-8") as f:
+                json.dump(current, f, ensure_ascii=False, indent=2)
+
+            self._chunk_cache = current
+            logger.info(f"Chunk config saved to {self._chunk_config_file}")
+            return deepcopy(current)
+
+    def reset_chunk_config(self) -> Dict[str, Dict[str, Any]]:
+        """恢复切分配置默认值。"""
+        with self._lock:
+            if os.path.exists(self._chunk_config_file):
+                os.remove(self._chunk_config_file)
+            self._chunk_cache = None
+            logger.info("Chunk config reset to defaults")
+            return self.load_chunk_config()
+
+    # ======================== Prompt 配置 ========================
+
+    def load_prompts(self) -> Dict[str, Dict[str, str]]:
+        """加载自定义 Prompt 配置。"""
+        if self._prompts_cache is not None:
+            return deepcopy(self._prompts_cache)
+
+        config = deepcopy(DEFAULT_PROMPTS)
+        # 确保 extraction 默认值已加载
+        if not config["extraction"].get("entity_relation"):
+            self._init_default_prompts()
+            config = deepcopy(DEFAULT_PROMPTS)
+
+        if os.path.exists(self._prompts_config_file):
+            try:
+                with open(self._prompts_config_file, "r", encoding="utf-8") as f:
+                    user_config = json.load(f)
+                self._deep_merge(config, user_config)
+            except (json.JSONDecodeError, Exception) as e:
+                logger.warning(f"Failed to load prompts config: {e}")
+
+        self._prompts_cache = config
+        return deepcopy(config)
+
+    def save_prompts(self, data: Dict[str, Dict[str, str]]) -> Tuple[Dict[str, Dict[str, str]], List[str]]:
+        """保存自定义 Prompt 配置，校验必要变量占位符。
+
+        Returns:
+            (更新后的配置, 警告列表): 警告列表列出缺失必要变量的字段
+        """
+        with self._lock:
+            warnings = self._validate_prompts(data)
+
+            current = self.load_prompts()
+            self._deep_merge(current, data)
+
+            with open(self._prompts_config_file, "w", encoding="utf-8") as f:
+                json.dump(current, f, ensure_ascii=False, indent=2)
+
+            self._prompts_cache = current
+            logger.info(f"Prompts config saved to {self._prompts_config_file}, warnings: {warnings}")
+            return deepcopy(current), warnings
+
+    def reset_prompts(self) -> Dict[str, Dict[str, str]]:
+        """恢复 Prompt 默认值。"""
+        with self._lock:
+            if os.path.exists(self._prompts_config_file):
+                os.remove(self._prompts_config_file)
+            self._prompts_cache = None
+            logger.info("Prompts config reset to defaults")
+            return self.load_prompts()
+
+    def _validate_prompts(self, data: Dict[str, Dict[str, str]]) -> List[str]:
+        """校验自定义 Prompt 包含必要变量占位符。
+
+        Returns:
+            警告列表（缺少必要变量的项）
+        """
+        required_vars = {
+            "extraction.entity_relation": ["{text}"],
+            "extraction.event_entity": ["{text}"],
+            "extraction.event_relation": ["{text}"],
+            "retrieval.entity_extract": ["{query_text}"],
+            "retrieval.rag_template": ["{context}", "{question}"],
+        }
+
+        warnings: List[str] = []
+        for key, required in required_vars.items():
+            section, field = key.split(".", 1)
+            prompt_text = data.get(section, {}).get(field, "")
+            if not prompt_text:
+                continue  # 未提供该字段，使用默认值，不告警
+            for var in required:
+                if var not in prompt_text:
+                    warnings.append(f"{key} 缺少必要变量 {var}，可能导致运行异常")
+        return warnings
+
+    # ======================== 便捷读取方法 ========================
+
+    def get_llm_configs(self) -> List[Dict[str, Any]]:
+        """获取 LLM 配置列表。"""
+        return self.load_runtime_config()["llm"]
+
+    def get_reranker_config(self) -> Dict[str, str]:
+        """获取 Reranker 配置。"""
+        return self.load_runtime_config()["reranker"]
+
+    def get_embedding_config(self) -> Dict[str, str]:
+        """获取 Embedding 配置。"""
+        return self.load_runtime_config()["embedding"]
+
+    def get_multimodal_config(self) -> Dict[str, Any]:
+        """获取多模态解析配置。"""
+        return self.load_runtime_config()["multimodal"]
+
+    def get_video_configs(self) -> List[Dict[str, Any]]:
+        """获取视频服务配置列表。"""
+        return self.load_runtime_config()["video"]
+
+    # ======================== 通用工具方法 ========================
+
+    @staticmethod
+    def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> None:
+        """递归深度合并 override 到 base（原地修改 base）。"""
+        for key, value in override.items():
+            if key in base and isinstance(base[key], dict) and isinstance(value, dict):
+                ConfigManager._deep_merge(base[key], value)
+            else:
+                base[key] = value
+
+    def clear_cache(self):
+        """清空所有内存缓存，强制下次 load 从磁盘重新读取。"""
+        self._runtime_cache = None
+        self._chunk_cache = None
+        self._prompts_cache = None
+        logger.info("ConfigManager cache cleared")
