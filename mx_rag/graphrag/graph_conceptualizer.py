@@ -17,9 +17,10 @@ MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
-
+import itertools
 import random
-from typing import Any, Dict, List, Optional
+import threading
+from typing import Any, Dict, List, Optional, Union
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from tqdm import tqdm
@@ -111,7 +112,7 @@ class GraphConceptualizer:
 
     def __init__(
             self,
-            llm: Text2TextLLM,
+            llm: Union[Text2TextLLM, Text2TextLLM],
             graph: GraphStore,
             sample_num: Optional[int] = None,
             lang: Lang = Lang.CH,
@@ -121,6 +122,9 @@ class GraphConceptualizer:
     ) -> None:
         random.seed(seed)
         self.llm = llm
+        self._llm_pool = list(llm) if isinstance(llm, list) else [llm]
+        self._llm_cycle = itertools.cycle(self._llm_pool)
+        self._llm_lock = threading.Lock()
         self.graph = graph
         self.sample_num = sample_num
         self.max_workers = max_workers
@@ -143,6 +147,11 @@ class GraphConceptualizer:
                 self.relations, min(sample_num, len(self.relations))
             )
 
+    def _get_next_llm(self) -> Text2TextLLM:
+        """Get the next LLM in round-robin order for load balancing across multiple LLM servers."""
+        with self._llm_lock:
+            return next(self._llm_cycle)
+
     def conceptualize(self) -> List[Dict[str, Any]]:
         """
         Conceptualize events, entities, and relations in the graph in parallel.
@@ -154,6 +163,7 @@ class GraphConceptualizer:
 
         def run_parallel(items, func, desc):
             outputs = []
+
             with ThreadPoolExecutor(self.max_workers) as executor:
                 future_to_item = {executor.submit(func, item): item for item in items}
                 for future in tqdm(
@@ -193,7 +203,7 @@ class GraphConceptualizer:
             Dict with conceptualized event.
         """
         prompt = self.prompts["event"].replace("[EVENT]", event)
-        answer = self.llm.chat(prompt)
+        answer = self._get_next_llm().chat(prompt)
         return {
             "node": event,
             "conceptualized_node": answer,
@@ -240,7 +250,7 @@ class GraphConceptualizer:
             )
 
         prompt = prompt.replace("[CONTEXT]", context)
-        answer = self.llm.chat(prompt)
+        answer = self._get_next_llm().chat(prompt)
         return {
             "node": entity,
             "conceptualized_node": answer,
@@ -258,7 +268,7 @@ class GraphConceptualizer:
             Dict with conceptualized relation.
         """
         prompt = self.prompts["relation"].replace("[RELATION]", relation)
-        answer = self.llm.chat(prompt)
+        answer = self._get_next_llm().chat(prompt)
         return {
             "node": relation,
             "conceptualized_node": answer,
