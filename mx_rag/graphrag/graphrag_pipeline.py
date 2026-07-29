@@ -132,6 +132,18 @@ class GraphRAGPipeline:
         _validate_devs_int(self.devs)
         self._init_vector_store(**kwargs)
 
+    @property
+    def primary_llm(self):
+        """返回第一个（主）LLM 实例，兼容 self.llm 为单个 Text2TextLLM 或 list 的情况。"""
+        if isinstance(self.llm, list):
+            return self.llm[0]
+        return self.llm
+
+    @property
+    def primary_llm_config(self):
+        """返回主 LLM 的 llm_config 配置。"""
+        return self.primary_llm.llm_config
+
     @validate_params(
         file_list=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= 100,
                        message="file_list must be list, and length range [1, 100]"),
@@ -384,7 +396,7 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -446,7 +458,7 @@ class GraphRAGPipeline:
         chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -569,7 +581,7 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -621,7 +633,7 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -690,7 +702,7 @@ class GraphRAGPipeline:
                 self.embedding_model.embed_documents
             )
         concepts = GraphConceptualizer(
-            self.llm,
+            self.primary_llm,
             self.graph,
             lang=lang,
             prompts=self.conceptualizer_prompts,

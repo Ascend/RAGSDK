@@ -1911,7 +1911,7 @@ async def retrieve(arg: RetrievalParam):
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
+        response = pipeline.primary_llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
@@ -1952,7 +1952,7 @@ async def retrieve(arg: RetrievalParam):
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
+        response = pipeline.primary_llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
@@ -2003,7 +2003,7 @@ async def retrieve(arg: RetrievalParam):
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
+        response = pipeline.primary_llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
