@@ -174,7 +174,12 @@ class MultimodalPrepare:
                     if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
                         content += "\n"
                         content += "# " + c["text"].replace("\n\n", "\n") + "\n\n"
-            dest_path = os.path.join(self._data_set, md_path.name)
+            # 保留子目录结构，避免嵌套同名 .md 文件互相覆盖
+            rel_path = md_path.relative_to(path)
+            dest_path = os.path.join(self._data_set, str(rel_path))
+            dest_dir = os.path.dirname(dest_path)
+            if dest_dir and not os.path.exists(dest_dir):
+                os.makedirs(dest_dir, exist_ok=True)
             try:
                 with open(dest_path, "w", encoding="utf-8") as w_file:
                     w_file.write(content)
@@ -197,7 +202,11 @@ class MultimodalPrepare:
             else:
                 logger.warning("Text files only support append merge_type, skipping: {}", txt_path)
                 continue
-            dest_path = os.path.join(self._data_set, txt_path.name)
+            rel_path = txt_path.relative_to(path)
+            dest_path = os.path.join(self._data_set, str(rel_path))
+            dest_dir = os.path.dirname(dest_path)
+            if dest_dir and not os.path.exists(dest_dir):
+                os.makedirs(dest_dir, exist_ok=True)
             try:
                 with open(dest_path, "w", encoding="utf-8") as w_file:
                     w_file.write(content)

@@ -136,6 +136,8 @@ class GraphRAGPipeline:
     def primary_llm(self):
         """返回第一个（主）LLM 实例，兼容 self.llm 为单个 Text2TextLLM 或 list 的情况。"""
         if isinstance(self.llm, list):
+            if not self.llm:
+                raise ValueError("llm list must not be empty")
             return self.llm[0]
         return self.llm
 

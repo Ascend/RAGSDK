@@ -98,7 +98,7 @@ class ImageCaptioner:
                             fine_inputs.append([prev_text + self._prompts_dict["fine_prompt"], s[1]])
                     if fine_inputs:
                         fine_results = await self._generator.run(fine_inputs, idx=i)
-                        generate_texts += fine_results
+                        generate_texts = fine_results
                 for idx, item in enumerate(generate_texts):
                     if idx >= len(batch):
                         break

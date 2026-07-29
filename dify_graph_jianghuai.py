@@ -446,6 +446,20 @@ def _get_multimodal_config():
         vlm_model_name=mm_cfg["vlm_model_name"],
         output_folder=output_folder,
         merge_type=mm_cfg.get("merge_type", "replace"),
+        # 以下为可选配置项，若 CONFIG 未设置则使用 MultimodalConfig 默认值
+        vlm_model_path=mm_cfg.get("vlm_model_path"),
+        vlm_headers=mm_cfg.get("vlm_headers", {"Content-Type": "application/json"}),
+        emb_model_path=mm_cfg.get("emb_model_path"),
+        emb_server_url=mm_cfg.get("emb_server_url"),
+        emb_model_name=mm_cfg.get("emb_model_name"),
+        filter_type=mm_cfg.get("filter_type", 4),
+        truncate_dim=mm_cfg.get("truncate_dim", 512),
+        num_workers_per_server=mm_cfg.get("num_workers_per_server", 8),
+        batch_size=mm_cfg.get("batch_size", 64),
+        prompt_path=mm_cfg.get("prompt_path"),
+        vlm_result_name=mm_cfg.get("vlm_result_name", "tmp"),
+        device=mm_cfg.get("device", "npu:0"),
+        timeout=mm_cfg.get("timeout", 300),
     )
 
 
@@ -1629,33 +1643,41 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
             multimodal_config.output_folder, f"parse_{_uuid.uuid4().hex[:8]}"
         )
         os.makedirs(per_file_output, exist_ok=True)
-        file_config = _deepcopy(multimodal_config)
-        file_config.output_folder = per_file_output
+        try:
+            file_config = _deepcopy(multimodal_config)
+            file_config.output_folder = per_file_output
 
-        multimodal_prepare = MultimodalPrepare(file_config)
-        await asyncio.to_thread(multimodal_prepare.extract, [file_path])
-        output_folder = per_file_output
-        md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
-        if md_files:
-            # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
-            # 上一次解析遗留的历史 .md 文件（output_folder 为共享目录，不会自动清理）
-            expected_md_name = Path(file_path).stem + ".md"
-            matched = [m for m in md_files if Path(m).name == expected_md_name]
-            if matched:
-                selected_md = matched[0]
-                logger.info(f"multimodal parsing completed, using markdown: {selected_md} "
-                            f"(matched by filename, total candidates: {len(md_files)})")
-            else:
-                # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
-                # 取 output_folder 下最新修改的 .md（按 mtime 排序）
-                md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
-                selected_md = md_files_by_mtime[0]
-                logger.warning(
-                    f"multimodal parsing completed but no md matched '{expected_md_name}', "
-                    f"using latest by mtime: {selected_md}, all candidates: {md_files}"
-                )
-            return selected_md, None
-        logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+            multimodal_prepare = MultimodalPrepare(file_config)
+            await asyncio.to_thread(multimodal_prepare.extract, [file_path])
+            output_folder = per_file_output
+            md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
+            if md_files:
+                # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
+                # 上一次解析遗留的历史 .md 文件（output_folder 为共享目录，不会自动清理）
+                expected_md_name = Path(file_path).stem + ".md"
+                matched = [m for m in md_files if Path(m).name == expected_md_name]
+                if matched:
+                    selected_md = matched[0]
+                    logger.info(f"multimodal parsing completed, using markdown: {selected_md} "
+                                f"(matched by filename, total candidates: {len(md_files)})")
+                else:
+                    # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+                    # 取 output_folder 下最新修改的 .md（按 mtime 排序）
+                    md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+                    selected_md = md_files_by_mtime[0]
+                    logger.warning(
+                        f"multimodal parsing completed but no md matched '{expected_md_name}', "
+                        f"using latest by mtime: {selected_md}, all candidates: {md_files}"
+                    )
+                # 复制解析结果到持久化目录，避免临时目录清理后丢失
+                target_md = os.path.splitext(file_path)[0] + ".md"
+                shutil.copy2(selected_md, target_md)
+                logger.info(f"multimodal markdown copied to: {target_md}")
+                return target_md, None
+            logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+        finally:
+            # 清理 per-file 临时目录，防止长期累积触发 SecDirCheck 限制
+            shutil.rmtree(per_file_output, ignore_errors=True)
     except Exception as e:
         logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
     return file_path, None
