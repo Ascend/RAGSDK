@@ -62,6 +62,7 @@ DEFAULT_EMBEDDING_CONFIG: Dict[str, str] = {
 
 # —— 多模态解析默认配置 ——
 DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
+    "enabled": True,
     "parser_server": "http://192.168.9.146:8382",
     # vlm_servers: List[List[str]] — 外层=推理轮次，内层=该轮负载均衡地址
     "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],

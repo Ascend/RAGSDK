@@ -482,7 +482,8 @@ def _get_multimodal_config():
 
 def _check_multimodal_needed(file_path):
     """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx、图片及视频格式）"""
-    if not CONFIG.get("multimodal", {}).get("enabled", False):
+    mm_cfg = _config_manager.get_multimodal_config()
+    if not mm_cfg.get("enabled", False):
         return False
     multimodal_exts = {
         ".pdf", ".pptx", ".docx", ".xlsx",
@@ -720,7 +721,8 @@ async def _process_image_via_mineru(file_path: str):
     try:
         multimodal_config = _get_multimodal_config()
         # 图片解析专用输出目录，与文档解析输出隔离，避免文件污染
-        image_output_folder = CONFIG["multimodal"].get(
+        mm_cfg = _config_manager.get_multimodal_config()
+        image_output_folder = mm_cfg.get(
             "image_output_folder",
             os.path.join(multimodal_config.output_folder, "images"),
         )
@@ -1644,7 +1646,9 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
 
     if _is_image_file(file_path):
         # 图片分支：根据 image_parser 配置分流（默认 mineru，可回滚为 vlm）
-        image_parser = CONFIG.get("multimodal", {}).get("image_parser", "vlm")
+        # 注：image_parser 为内部配置，前端不暴露，仅后端控制独立图片文件的解析引擎选择
+        mm_cfg = _config_manager.get_multimodal_config()
+        image_parser = mm_cfg.get("image_parser", "vlm")
         md_path = None
         if image_parser == "mineru":
             # 新链路：MinerU 解析（复用 8382 服务）
@@ -2327,6 +2331,50 @@ def _safe_filename(file_id: str) -> str:
     return safe
 
 
+def _match_file_in_relations(file_name: str, file_id: str) -> bool:
+    """判断子图谱文件名是否匹配 relations 中的 file_id。
+
+    由于 _safe_filename 会将 '.md' 转为 '_md' 等变换，子图谱列表返回的文件名（如
+    '人形机器人_md'）与 relations 中原始的 file_id（如 '人形机器人.md'）存在差异。
+    此函数同时尝试多种匹配策略：
+      1. 精确 basename 匹配
+      2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
+      3. 对 file_name 做反向猜测（_ → .）后匹配
+      4. file_name 作为子串包含在 file_id 中
+    """
+    file_basename = os.path.basename(file_id)
+    # 策略1：精确匹配
+    if file_name == file_basename:
+        return True
+    # 策略2：file_id basename 的 safe 版本与 file_name 匹配
+    if _safe_filename(file_id) == file_name:
+        return True
+    # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
+    if "_" in file_name:
+        parts = file_name.rsplit("_", 1)
+        restored = parts[0] + "." + parts[1]
+        if restored == file_basename:
+            return True
+    # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
+    if file_name in file_id or file_basename.replace(".", "_") == file_name:
+        return True
+    return False
+
+
+def _match_file_in_graph(file_name: str, file_id_val: str) -> bool:
+    """判断文件名是否匹配图谱节点中的 file_id 属性值。
+
+    file_id_val 可能是逗号分隔的多个来源路径，逐个拆分后调用 _match_file_in_relations。
+    """
+    for fid in file_id_val.split(","):
+        fid = fid.strip()
+        if not fid:
+            continue
+        if _match_file_in_relations(file_name, fid):
+            return True
+    return False
+
+
 class FileSubgraphParam(BaseModel):
     file_name: str
     knowledge_name: str = "test"
@@ -2593,11 +2641,9 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
 
             # 按 file_id 过滤出选中文件的 relations
             selected_relations = []
-            target_basenames = {os.path.basename(fn) for fn in param.file_names}
             for rel in all_relations:
                 file_id = str(rel.get("file_id", ""))
-                file_basename = os.path.basename(file_id)
-                if file_basename in target_basenames or any(fn in file_id for fn in param.file_names):
+                if any(_match_file_in_relations(fn, file_id) for fn in param.file_names):
                     selected_relations.append(rel)
 
             if not selected_relations:
@@ -2763,6 +2809,8 @@ async def update_config(param: UpdateConfigParam):
         )
     try:
         updated = _config_manager.save_runtime_config(param.section, param.data)
+        # 同步更新全局 CONFIG 字典（兼容仍直接引用 CONFIG 的旧代码路径）
+        CONFIG[param.section] = param.data
         # 热更新：清缓存使下次请求使用新配置
         _pipeline_cache.clear()
         logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
@@ -2858,7 +2906,7 @@ def _remove_file_from_graph(pipeline, file_name: str) -> int:
 
     Args:
         pipeline: GraphRAGPipeline 实例
-        file_name: 要移除的文件名（basename）
+        file_name: 要移除的文件名（basename，可能经过 _safe_filename 变换）
 
     Returns:
         移除的节点数
@@ -2866,7 +2914,7 @@ def _remove_file_from_graph(pipeline, file_name: str) -> int:
     nodes_to_remove = []
     for node_name, node_data in pipeline.graph.get_nodes():
         file_id_val = str(node_data.get("file_id", ""))
-        if file_name in file_id_val:
+        if _match_file_in_graph(file_name, file_id_val):
             nodes_to_remove.append(str(node_name))
 
     for node in nodes_to_remove:

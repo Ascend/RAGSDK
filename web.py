@@ -326,7 +326,7 @@ with st.sidebar:
     st.divider()
 
     # ==================== 配置面板1: LLM 模型配置 ====================
-    with st.expander(f'📡 LLM 模型配置', expanded=False):
+    with st.expander('LLM 模型配置', expanded=False):
         # 初始化 LLM 配置缓存
         if "llm_configs" not in st.session_state:
             resp = request("POST", "/get_config", timeout=10)
@@ -344,14 +344,7 @@ with st.sidebar:
         updated_llm = []
         for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
             with st.container(border=True):
-                c1, c2 = st.columns([10, 1])
-                with c1:
-                    st.caption(f"LLM 实例 #{i+1}")
-                with c2:
-                    if len(st.session_state["llm_configs"]) > 1:
-                        if st.button("✕", key=f"del_llm_{i}"):
-                            st.session_state["llm_configs"].pop(i)
-                            st.rerun()
+                st.caption(f"实例 #{i+1}")
                 url = st.text_input("服务URL", value=llm_cfg.get("base_url", ""), key=f"llm_url_{i}")
                 model = st.text_input("模型名称", value=llm_cfg.get("model_name", ""), key=f"llm_model_{i}")
                 c3, c4 = st.columns(2)
@@ -361,6 +354,10 @@ with st.sidebar:
                 with c4:
                     tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{i}")
                     to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{i}")
+                if len(st.session_state["llm_configs"]) > 1:
+                    if st.button("删除此实例", key=f"del_llm_{i}"):
+                        st.session_state["llm_configs"].pop(i)
+                        st.rerun()
                 updated_llm.append({
                     "base_url": url, "model_name": model,
                     "max_tokens": mt, "temperature": temp, "top_p": tp, "timeout": to,
@@ -390,7 +387,7 @@ with st.sidebar:
                     st.rerun()
 
     # ==================== 配置面板2: Embedding / Reranker ====================
-    with st.expander(f'🎯 Embedding / Reranker', expanded=False):
+    with st.expander('Embedding / Reranker', expanded=False):
         if "emb_config" not in st.session_state:
             resp = request("POST", "/get_config", timeout=10)
             if resp and resp.status_code < 300:
@@ -426,7 +423,7 @@ with st.sidebar:
                 st.rerun()
 
     # ==================== 配置面板3: 多模态解析 ====================
-    with st.expander(f'🖼️ 多模态解析', expanded=False):
+    with st.expander('多模态解析', expanded=False):
         if "mm_config" not in st.session_state:
             resp = request("POST", "/get_config", timeout=10)
             if resp and resp.status_code < 300:
@@ -437,7 +434,7 @@ with st.sidebar:
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
         parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key="parser_url")
         output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key="output_dir")
-        st.caption("ℹ️ MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本，无需额外配置图片解析引擎。")
+        st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
 
         st.caption("VLM 推理")
         vlm_model = st.text_input("VLM 模型名称", value=mm.get("vlm_model_name", ""), key="vlm_model")
@@ -469,7 +466,7 @@ with st.sidebar:
                 st.rerun()
 
     # ==================== 配置面板4: 文档切分 ====================
-    with st.expander(f'✂️ 文档切分', expanded=False):
+    with st.expander('文档切分', expanded=False):
         if "chunk_config" not in st.session_state:
             resp = request("POST", "/get_chunk_config", timeout=10)
             if resp and resp.status_code < 300:
@@ -505,7 +502,7 @@ with st.sidebar:
                 st.rerun()
 
     # ==================== 配置面板5: 自定义 Prompt ====================
-    with st.expander(f'📝 自定义 Prompt', expanded=False):
+    with st.expander('自定义 Prompt', expanded=False):
         if "prompts_config" not in st.session_state:
             resp = request("POST", "/get_prompts", timeout=10)
             if resp and resp.status_code < 300:
