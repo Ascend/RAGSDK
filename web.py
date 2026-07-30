@@ -232,6 +232,31 @@ def inject_top_bar_buttons():
     text_color = "#f1f5f9" if is_dark else "#0f172a"
     border_color = "#262d3d" if is_dark else "#e2e8f0"
 
+    # 两套主题变量值（用于主题切换按钮的 JS 端瞬时切换，避免切换卡顿）
+    _dark_vars = json.dumps({
+        "bg-main": "#0b0e14", "bg-card": "#161b22", "bg-input": "#0b0e14",
+        "bg-sidebar": "#11151c", "border-color": "#262d3d",
+        "text-primary": "#f1f5f9", "text-secondary": "#94a3b8", "text-muted": "#64748b",
+        "accent-color": "#3b82f6", "accent-44": "#3b82f644", "accent-55": "#3b82f655",
+        "badge-bg": "#0b0e14", "btn-hover-bg": "rgba(59, 130, 246, 0.1)",
+        "card-shadow": "0 4px 20px rgba(0, 0, 0, 0.25)",
+        "header-grad": "linear-gradient(180deg, #161b22 0%, #11151c 100%)", "btn-bg": "#1f242d",
+    })
+    _light_vars = json.dumps({
+        "bg-main": "#f8fafc", "bg-card": "#ffffff", "bg-input": "#ffffff",
+        "bg-sidebar": "#f1f5f9", "border-color": "#e2e8f0",
+        "text-primary": "#0f172a", "text-secondary": "#475569", "text-muted": "#94a3b8",
+        "accent-color": "#2563eb", "accent-44": "#2563eb44", "accent-55": "#2563eb55",
+        "badge-bg": "#f1f5f9", "btn-hover-bg": "rgba(37, 99, 235, 0.08)",
+        "card-shadow": "0 2px 12px rgba(0, 0, 0, 0.04)",
+        "header-grad": "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)", "btn-bg": "#ffffff",
+    })
+    vars_value_dark = _dark_vars
+    vars_value_light = _light_vars
+
+    # 用于初始渲染时为 :root 打上当前主题标记，供 JS 端识别"当前是否夜间"
+    _initial_mode = "dark" if is_dark else "light"
+
     # 太阳/月亮 SVG 图标
     sun_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>"""
     moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
@@ -240,6 +265,7 @@ def inject_top_bar_buttons():
     components.html(f"""
     <script>
         const parentDoc = window.parent.document;
+        const root = parentDoc.documentElement;
 
         // 1. 左上角控制台按钮
         let sidebarBtn = parentDoc.getElementById('custom-sidebar-toggle-btn');
@@ -343,9 +369,16 @@ def inject_top_bar_buttons():
         }})();
 
         themeBtn.onclick = () => {{
-            if (hideBtn) {{
-                hideBtn.click();
-            }}
+            // 先立即在 JS 端切换 CSS 变量（实现瞬时丝滑切换，不等 rerun）
+            const isDarkNow = parentDoc.documentElement.getAttribute('data-theme-mode') === 'dark';
+            const nextIsDark = !isDarkNow;
+            const darkVars = {vars_value_dark};
+            const lightVars = {vars_value_light};
+            const nextVars = nextIsDark ? darkVars : lightVars;
+            for (const k in nextVars) {{ root.style.setProperty('--' + k, nextVars[k]); }}
+            parentDoc.documentElement.setAttribute('data-theme-mode', nextIsDark ? 'dark' : 'light');
+            // 再触发 Streamlit rerun 同步 session_state（状态一致性）
+            if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
     """, height=0, width=0)
@@ -777,6 +810,75 @@ div[data-testid="stPopoverBody"] {
     border: 1px solid var(--border-color) !important;
     color: var(--text-primary) !important;
 }
+/* 折叠栏标题栏（日间模式下 emotion 硬编码夜间背景，强制覆盖为卡片底色 + 主题文字色） */
+[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"],
+[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"]:hover,
+[data-testid="stExpander"] details > summary {
+    background-color: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"] span,
+[data-testid="stExpander"] [data-testid="StyledExpanderText"] span,
+[data-testid="stExpander"] details > summary span {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+/* ---- 复选框标签（修日间模式白字与白底融合问题） ---- */
+[data-testid="stCheckbox"] label,
+[data-testid="stCheckbox"] label p,
+[data-testid="stCheckbox"] label span {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+/* ---- 文件片段内容自适应：过长文本换行/缩小，过宽表格可滚动不溢出 ---- */
+[data-testid="stExpander"] .stMarkdown,
+[data-testid="stExpander"] [data-testid="stMarkdownContainer"] {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    max-width: 100% !important;
+}
+[data-testid="stExpander"] .stMarkdown p {
+    word-break: break-word !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    font-size: 0.85rem !important;
+    line-height: 1.5 !important;
+}
+[data-testid="stExpander"] .stMarkdown table {
+    max-width: 100% !important;
+    table-layout: auto !important;
+    display: block !important;
+    overflow-x: auto !important;
+    border-collapse: collapse !important;
+}
+[data-testid="stExpander"] .stMarkdown table th,
+[data-testid="stExpander"] .stMarkdown table td {
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+    padding: 4px 8px !important;
+    font-size: 0.8rem !important;
+    white-space: nowrap !important;
+}
+[data-testid="stExpander"] [data-testid="stCodeBlock"],
+[data-testid="stExpander"] pre {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+    max-width: 100% !important;
+}
+
+/* ---- 主题切换平滑过渡（颜色变化丝滑） ---- */
+[data-testid="stAppViewContainer"],
+[data-testid="stSidebar"],
+[data-testid="stExpander"],
+[data-testid="stVerticalBlockBorderWrapper"],
+.stButton > button,
+.stMarkdown, .stMarkdown p, label, .stCaption {
+    transition: background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease !important;
+}
 
 /* =====================================================================
    二次修复：精准同步单选/内联代码/Popover按钮/虚拟下拉面板主题色
@@ -875,6 +977,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     # -- 注入：只创建一次 <style>，每次 run 仅更新 CSS 变量值 -------------------
     escaped_css = css_content.replace("\\", "\\\\").replace("`", "\\`")
     vars_json   = json.dumps(vars_value)
+    mode_str    = json.dumps("dark" if is_dark else "light")
 
     components.html(f"""<!DOCTYPE html>
 <html>
@@ -899,6 +1002,8 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     for (var key in vars) {{
         root.style.setProperty('--' + key, vars[key]);
     }}
+    // 同步 :root 主题标记，供主题按钮的 JS 端瞬时切换识别当前模式
+    root.setAttribute('data-theme-mode', {mode_str});
 }})();
 </script>
 </head>
@@ -964,14 +1069,6 @@ def get_knowledge_name() -> str:
 
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
-    # 侧边栏品牌标识（与骨架一致）
-    st.markdown("""
-        <div class="sidebar-brand">
-            <div class="sidebar-brand-title">GraphRAG Core</div>
-            <div class="sidebar-brand-sub">Engine Settings &amp; Parameters</div>
-        </div>
-    """, unsafe_allow_html=True)
-
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
