@@ -283,9 +283,9 @@ def inject_top_bar_buttons():
             top: 14px;
             left: 16px;
             z-index: 999999;
-            background-color: {bg_color};
-            color: {text_color};
-            border: 1px solid {border_color};
+            background-color: var(--bg-card);
+            color: var(--text-primary);
+            border: 1px solid var(--border-color);
             border-radius: 6px;
             padding: 6px 14px;
             font-size: 12px;
@@ -293,7 +293,7 @@ def inject_top_bar_buttons():
             letter-spacing: 0.03em;
             cursor: pointer;
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-            transition: all 0.2s ease;
+            transition: background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease;
             display: flex;
             align-items: center;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -332,24 +332,24 @@ def inject_top_bar_buttons():
             width: 32px;
             height: 32px;
             border-radius: 50%;
-            background-color: {bg_color};
-            color: {text_color};
-            border: 1px solid {border_color};
+            background-color: var(--bg-card);
+            color: var(--text-primary);
+            border: 1px solid var(--border-color);
             cursor: pointer;
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-            transition: all 0.2s ease;
+            transition: background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease;
             display: flex;
             align-items: center;
             justify-content: center;
             padding: 0;
         `;
         themeBtn.onmouseover = () => {{
-            themeBtn.style.borderColor = '#3b82f6';
-            themeBtn.style.color = '#3b82f6';
+            themeBtn.style.borderColor = 'var(--accent-color)';
+            themeBtn.style.color = 'var(--accent-color)';
         }};
         themeBtn.onmouseout = () => {{
-            themeBtn.style.borderColor = '{border_color}';
-            themeBtn.style.color = '{text_color}';
+            themeBtn.style.borderColor = 'var(--border-color)';
+            themeBtn.style.color = 'var(--text-primary)';
         }};
 
         // 隐藏触发器按钮
@@ -932,6 +932,50 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 [data-testid="stSelectboxVirtualDropdown"] li:hover {
     background-color: var(--btn-hover-bg) !important;
     color: var(--accent-color) !important;
+}
+
+/* =====================================================================
+   交互体验优化：消除 Streamlit rerun 期间整页/区块变灰遮罩
+   —— 下拉选择、勾选、点击按钮触发 rerun 时，避免页面短暂变灰
+   ===================================================================== */
+/* rerun 期间主区域遮罩透明化（保留 spinner 本身可用，去除整片灰幕） */
+[data-testid="stAppViewContainer"] [aria-busy="true"],
+[data-testid="stMain"] [aria-busy="true"] {
+    background: transparent !important;
+    opacity: 1 !important;
+}
+[data-testid="stMain"]::before,
+[data-testid="stAppViewContainer"]::before {
+    background: transparent !important;
+    content: none !important;
+}
+/* 使用回归状态的 spinner 出现透明其占位灰板 */
+[data-testid="stSpinnerContainer"],
+[data-testid="stStatusContainer"],
+.stSpinner {
+    background: transparent !important;
+}
+/* 容器块在 rerun 中冻结其位置/透明度，避免跳动与变灰 */
+[data-testid="stVerticalBlock"],
+[data-testid="stVerticalBlockBorderWrapper"],
+[data-testid="stAppViewContainer"] > div {
+    opacity: 1 !important;
+}
+
+/* =====================================================================
+   首屏与滚动顺滑优化：限制滚动行为、GPU 加速、缩短过渡时长
+   ===================================================================== */
+html, body, [data-testid="stAppViewContainer"], .main, [data-testid="stSidebar"] {
+    scroll-behavior: smooth !important;
+    -webkit-overflow-scrolling: touch !important;
+}
+/* 主要区块启用 GPU 合成，减少滚动/重绘抖动 */
+[data-testid="stAppViewContainer"],
+[data-testid="stSidebar"],
+[data-testid="stVerticalBlockBorderWrapper"],
+.brand-header-card {
+    transform: translateZ(0);
+    will-change: auto;
 }"""
 
     # -- 两套 CSS 变量值 ------------------------------------------------
@@ -1067,6 +1111,169 @@ def get_knowledge_name() -> str:
     return (st.session_state.get("knowledge_name") or "").strip()
 
 
+def _resolve_models_url(base_url: str) -> str:
+    """将 OpenAI 兼容的服务地址（/v1/chat/completions、/v1/embeddings、/v1/rerank 等）
+    统一规整为查询模型列表的 /v1/models 端点。
+    """
+    url = (base_url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    # 已是 /v1/models 直接返回
+    if url.endswith("/v1/models"):
+        return url
+    # 替换常见推断端点为 /v1/models
+    for seg in ("/chat/completions", "/embeddings", "/rerank", "/completions"):
+        idx = url.find(seg)
+        if idx != -1 and url[: idx].endswith("/v1"):
+            return url[: idx] + "/models"
+    # 仅含 /v1 的情况：补 /models
+    if url.endswith("/v1"):
+        return url + "/models"
+    # 末尾 /v1/xx 形式：截断到 /v1 后补 /models
+    import re as _re
+    m = _re.search(r"(/v1)(/.*)?$", url)
+    if m:
+        return url[: m.start() + 3] + "/models"
+    return url.rstrip("/") + "/v1/models"
+
+
+def _fetch_models(base_url: str, timeout: int = 8) -> Optional[list]:
+    """从 OpenAI 兼容服务拉取可用模型名称列表；失败返回 None。"""
+    models_url = _resolve_models_url(base_url)
+    if not models_url:
+        return None
+    try:
+        resp = get_session().get(models_url, timeout=timeout)
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
+        if resp.status_code < 300:
+            data = resp.json()
+            items = data.get("data", []) if isinstance(data, dict) else data
+            names = []
+            for it in items:
+                if isinstance(it, dict):
+                    n = it.get("id") or it.get("model") or it.get("name")
+                    if n:
+                        names.append(str(n))
+                elif isinstance(it, str):
+                    names.append(it)
+            return names
+        return None
+    except Exception:
+        return None
+
+
+def _model_autoload_field(label_url: str, label_model: str, url_value: str,
+                          model_value: str, key_prefix: str) -> tuple:
+    """渲染「服务URL + 模型名称 + 拉取模型按钮」组合，支持输入URL后自动加载并填充模型名称。
+
+    Args:
+        label_url: URL 输入框标签
+        label_model: 模型名称输入框标签
+        url_value: URL 当前值
+        model_value: 模型名称当前值
+        key_prefix: 组件 key 前缀（保证唯一）
+
+    Returns:
+        (url_text, model_text) —— 用户输入/选择后的最新 URL 与模型名称
+    """
+    cu, cb = st.columns([4, 1])
+    with cu:
+        url_text = st.text_input(label_url, value=url_value, key=f"{key_prefix}_url")
+    with cb:
+        st.markdown(
+            '<div style="height:1.85rem;"></div>',
+            unsafe_allow_html=True,
+        )
+        fetch_btn = st.button("🔄 拉取模型", key=f"{key_prefix}_fetch",
+                              use_container_width=True, help="输入服务URL后点击，自动加载可用模型列表")
+
+    # 拉取到的模型列表缓存（按 URL 缓存，避免重复请求）
+    fetched_key = f"_{key_prefix}_models"
+    fetched_url_key = f"_{key_prefix}_fetched_url"
+
+    model_text = model_value
+    if fetch_btn:
+        models = _fetch_models(url_text)
+        if models:
+            st.session_state[fetched_key] = models
+            st.session_state[fetched_url_key] = url_text
+            # 自动填充首个模型到输入框
+            model_text = models[0]
+            st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
+        else:
+            st.session_state[fetched_key] = []
+            st.session_state[fetched_url_key] = url_text
+            st.error(f"未拉取到模型列表，请检查服务URL是否可达（自动调用 /v1/models）")
+
+    # 若有缓存模型，提供下拉框选择并同步到输入框
+    cached_models = st.session_state.get(fetched_key, [])
+    if cached_models:
+        # 当前模型不在列表中时，将其加入候选以保证可保留
+        options = list(cached_models)
+        if model_text and model_text not in options:
+            options.insert(0, model_text)
+        default_idx = options.index(model_text) if model_text in options else 0
+        cm1, cm2 = st.columns([2, 2])
+        with cm1:
+            sel = st.selectbox(
+                f"{label_model}（下拉选择已拉取模型）",
+                options=options, index=default_idx,
+                key=f"{key_prefix}_model_sel", label_visibility="collapsed",
+            )
+        with cm2:
+            model_text = st.text_input(
+                f"{label_model}（或手动输入）", value=sel, key=f"{key_prefix}_model",
+                label_visibility="collapsed",
+            )
+    else:
+        model_text = st.text_input(label_model, value=model_text, key=f"{key_prefix}_model")
+    return url_text, model_text
+
+
+def _get_config_cached(timeout: int = 10) -> dict:
+    """统一从后端拉取一次 /get_config 并缓存到 session_state，避免多个配置面板各自重复请求后端，
+    显著降低首屏加载耗时与后端不可达时的串行超时等待。返回完整配置 dict（空 dict 表示未拉取/失败）。"""
+    if "_init_config" not in st.session_state:
+        cfg = {}
+        try:
+            resp = request("POST", "/get_config", timeout=timeout)
+            if resp and resp.status_code < 300:
+                cfg = resp.json() or {}
+        except Exception:
+            cfg = {}
+        st.session_state["_init_config"] = cfg
+    return st.session_state.get("_init_config", {})
+
+
+def _get_chunk_config_cached(timeout: int = 10) -> dict:
+    """统一拉取并缓存 /get_chunk_config（避免多 rerun 重复请求）。"""
+    if "_init_chunk_config" not in st.session_state:
+        cfg = {}
+        try:
+            resp = request("POST", "/get_chunk_config", timeout=timeout)
+            if resp and resp.status_code < 300:
+                cfg = resp.json().get("splitters", {}) if isinstance(resp.json(), dict) else {}
+        except Exception:
+            cfg = {}
+        st.session_state["_init_chunk_config"] = cfg
+    return st.session_state.get("_init_chunk_config", {})
+
+
+def _get_prompts_cached(timeout: int = 10) -> dict:
+    """统一拉取并缓存 /get_prompts（避免多 rerun 重复请求）。"""
+    if "_init_prompts_config" not in st.session_state:
+        cfg = {}
+        try:
+            resp = request("POST", "/get_prompts", timeout=timeout)
+            if resp and resp.status_code < 300:
+                cfg = resp.json() if isinstance(resp.json(), dict) else {}
+        except Exception:
+            cfg = {}
+        st.session_state["_init_prompts_config"] = cfg
+    return st.session_state.get("_init_prompts_config", {})
+
+
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
@@ -1102,9 +1309,8 @@ with st.sidebar:
     with st.expander('LLM 模型配置', expanded=False):
         # 初始化 LLM 配置缓存
         if "llm_configs" not in st.session_state:
-            resp = request("POST", "/get_config", timeout=10)
-            if resp and resp.status_code < 300:
-                st.session_state["llm_configs"] = resp.json().get("llm", [])
+            cfg = _get_config_cached()
+            st.session_state["llm_configs"] = cfg.get("llm", [])
             if not st.session_state.get("llm_configs"):
                 st.session_state["llm_configs"] = [{
                     "base_url": "http://192.168.9.146:2025/v1/chat/completions",
@@ -1118,8 +1324,11 @@ with st.sidebar:
         for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
             with st.container(border=True):
                 st.caption(f"实例 #{i+1}")
-                url = st.text_input("服务URL", value=llm_cfg.get("base_url", ""), key=f"llm_url_{i}")
-                model = st.text_input("模型名称", value=llm_cfg.get("model_name", ""), key=f"llm_model_{i}")
+                url, model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    llm_cfg.get("base_url", ""), llm_cfg.get("model_name", ""),
+                    key_prefix=f"llm_{i}",
+                )
                 c3, c4 = st.columns(2)
                 with c3:
                     mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{i}")
@@ -1157,24 +1366,31 @@ with st.sidebar:
                 resp = request("POST", "/reset_config", params={"section": "llm"}, timeout=30)
                 if resp and resp.status_code < 300:
                     st.session_state.pop("llm_configs", None)
+                    st.session_state.pop("_init_config", None)
                     st.rerun()
 
     # ==================== 配置面板2: Embedding / Reranker ====================
     with st.expander('Embedding / Reranker', expanded=False):
         if "emb_config" not in st.session_state:
-            resp = request("POST", "/get_config", timeout=10)
-            if resp and resp.status_code < 300:
-                cfg = resp.json()
-                st.session_state["emb_config"] = cfg.get("embedding", {})
-                st.session_state["rerank_config"] = cfg.get("reranker", {})
+            cfg = _get_config_cached()
+            st.session_state["emb_config"] = cfg.get("embedding", {})
+            st.session_state["rerank_config"] = cfg.get("reranker", {})
 
         st.caption("Reranker")
-        rr_url = st.text_input("服务URL", value=st.session_state.get("rerank_config", {}).get("url", ""), key="rr_url")
-        rr_model = st.text_input("模型名称", value=st.session_state.get("rerank_config", {}).get("model_name", ""), key="rr_model")
+        rr_url, rr_model = _model_autoload_field(
+            "服务URL", "模型名称",
+            st.session_state.get("rerank_config", {}).get("url", ""),
+            st.session_state.get("rerank_config", {}).get("model_name", ""),
+            key_prefix="rr",
+        )
 
         st.caption("Embedding")
-        emb_url = st.text_input("服务URL", value=st.session_state.get("emb_config", {}).get("url", ""), key="emb_url")
-        emb_model = st.text_input("模型名称", value=st.session_state.get("emb_config", {}).get("model_name", ""), key="emb_model")
+        emb_url, emb_model = _model_autoload_field(
+            "服务URL", "模型名称",
+            st.session_state.get("emb_config", {}).get("url", ""),
+            st.session_state.get("emb_config", {}).get("model_name", ""),
+            key_prefix="emb",
+        )
 
         col_s2, col_r2 = st.columns(2)
         with col_s2:
@@ -1193,15 +1409,15 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "embedding"}, timeout=30)
                 st.session_state.pop("emb_config", None)
                 st.session_state.pop("rerank_config", None)
+                st.session_state.pop("_init_config", None)
                 st.rerun()
 
     # ==================== 配置面板3: 多模态解析 ====================
     with st.expander('多模态解析', expanded=False):
         if "mm_config" not in st.session_state:
-            resp = request("POST", "/get_config", timeout=10)
-            if resp and resp.status_code < 300:
-                st.session_state["mm_config"] = resp.json().get("multimodal", {})
-                st.session_state["video_configs"] = resp.json().get("video", [])
+            cfg = _get_config_cached()
+            st.session_state["mm_config"] = cfg.get("multimodal", {})
+            st.session_state["video_configs"] = cfg.get("video", [])
 
         mm = st.session_state.get("mm_config", {})
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
@@ -1210,7 +1426,14 @@ with st.sidebar:
         st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
 
         st.caption("VLM 推理")
-        vlm_model = st.text_input("VLM 模型名称", value=mm.get("vlm_model_name", ""), key="vlm_model")
+        # 增加 VLM 服务URL 输入框，并支持拉取模型列表自动填充
+        _vlm_servers = mm.get("vlm_servers", [])
+        vlm_default_url = _vlm_servers[0][0] if _vlm_servers and _vlm_servers[0] else ""
+        vlm_url, vlm_model = _model_autoload_field(
+            "VLM 服务URL", "VLM 模型名称",
+            vlm_default_url, mm.get("vlm_model_name", ""),
+            key_prefix="vlm",
+        )
         c5, c6 = st.columns(2)
         with c5:
             vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key="vlm_mt")
@@ -1223,7 +1446,9 @@ with st.sidebar:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
                     "parser_server": parser_url,
-                    "output_folder": output_dir, "vlm_model_name": vlm_model,
+                    "output_folder": output_dir,
+                    "vlm_servers": [[vlm_url]] if vlm_url else (mm.get("vlm_servers") or []),
+                    "vlm_model_name": vlm_model,
                     "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
                 }
                 resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
@@ -1236,14 +1461,13 @@ with st.sidebar:
             if st.button("恢复默认", key="reset_mm", use_container_width=True):
                 request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
                 st.session_state.pop("mm_config", None)
+                st.session_state.pop("_init_config", None)
                 st.rerun()
 
     # ==================== 配置面板4: 文档切分 ====================
     with st.expander('文档切分', expanded=False):
         if "chunk_config" not in st.session_state:
-            resp = request("POST", "/get_chunk_config", timeout=10)
-            if resp and resp.status_code < 300:
-                st.session_state["chunk_config"] = resp.json().get("splitters", {})
+            st.session_state["chunk_config"] = _get_chunk_config_cached()
 
         cc = st.session_state.get("chunk_config", {})
         file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
@@ -1272,14 +1496,13 @@ with st.sidebar:
             if st.button("恢复默认", key="reset_chunk", use_container_width=True):
                 request("POST", "/reset_chunk_config", timeout=30)
                 st.session_state.pop("chunk_config", None)
+                st.session_state.pop("_init_chunk_config", None)
                 st.rerun()
 
     # ==================== 配置面板5: 自定义 Prompt ====================
     with st.expander('自定义 Prompt', expanded=False):
         if "prompts_config" not in st.session_state:
-            resp = request("POST", "/get_prompts", timeout=10)
-            if resp and resp.status_code < 300:
-                st.session_state["prompts_config"] = resp.json()
+            st.session_state["prompts_config"] = _get_prompts_cached()
 
         pc = st.session_state.get("prompts_config", {})
         prompt_type = st.selectbox("Prompt 类别", ["extraction", "retrieval"], key="prompt_type")
@@ -1311,6 +1534,7 @@ with st.sidebar:
             if st.button("恢复默认", key="reset_prompt", use_container_width=True):
                 request("POST", "/reset_prompts", timeout=30)
                 st.session_state.pop("prompts_config", None)
+                st.session_state.pop("_init_prompts_config", None)
                 st.rerun()
 
     # ==================== 全局操作 + 知识库管理 ====================
@@ -1329,7 +1553,8 @@ with st.sidebar:
             request("POST", "/reset_config", timeout=30)
             request("POST", "/reset_chunk_config", timeout=30)
             request("POST", "/reset_prompts", timeout=30)
-            for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "chunk_config", "prompts_config"]:
+            for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "chunk_config", "prompts_config",
+                     "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
             st.success("已全部恢复默认")
             st.rerun()
