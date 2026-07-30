@@ -2,6 +2,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 import requests
 import json
+import re
 import time
 import threading
 from typing import Optional
@@ -1279,10 +1280,18 @@ with st.sidebar:
         else:
             st.error(msg_text)
 
-    with st.expander('新建数据库'):
+    # 新建知识库
+    if "kb_create_msg" in st.session_state:
+        msg_type, msg_text = st.session_state.pop("kb_create_msg")
+        if msg_type == "success":
+            st.success(msg_text)
+        else:
+            st.error(msg_text)
+
+    with st.expander('新建知识库'):
         with st.form("create_kb_form"):
             new_name = st.text_input("数据库名称（字母/数字/下划线）", "")
-            submitted = st.form_submit_button("确认创建")
+            submitted = st.form_submit_button("确认创建", type="primary")
             if submitted and new_name:
                 resp = request("POST", "/create_knowledge_base",
                                json={"knowledge_name": new_name}, timeout=30)
@@ -1302,24 +1311,49 @@ with st.sidebar:
                 st.session_state["kb_create_msg"] = ("error", "请输入数据库名称")
                 st.rerun()
 
-    st.divider()
-    with st.expander("接口说明"):
-        st.markdown(
-            """
-            - `POST /upload_file` 上传文件/压缩包入库
-            - `POST /graph_query` 图谱检索问答
-            - `POST /normal_query` 向量+BM25 检索问答
-            - `POST /fusion_query` 图谱+向量融合问答
-            - `POST /list_files` 列出知识库文件
-            - `POST /query_file_content` 查询文件切分片段
-            - `POST /get_file_subgraph` 查看文件子图谱
-            - `POST /list_subgraphs` 列出所有子图谱
-            - `POST /merge_subgraphs` 合并子图谱
-            - `POST /create_knowledge_base` 创建知识库
-            - `POST /list_knowledge_bases` 列出知识库
-            - `DELETE /delete_graph` 清空知识库
-            """
-        )
+    # 删除知识库（与「新建知识库」同区域、同层级，组件/间距/对齐完全统一）
+    if "kb_del_msg" in st.session_state:
+        msg_type, msg_text = st.session_state.pop("kb_del_msg")
+        if msg_type == "success":
+            st.success(msg_text)
+        else:
+            st.error(msg_text)
+
+    with st.expander('删除知识库'):
+        del_kb_names = [kb["knowledge_name"] for kb in st.session_state.get("kb_list", [])]
+        if del_kb_names:
+            del_kb = st.selectbox("选择待删除数据库", del_kb_names, key="del_kb_select")
+        else:
+            del_kb = st.text_input("数据库名称", value=get_knowledge_name(), key="del_kb_input")
+        if st.button("删除知识库", type="primary"):
+            if not del_kb:
+                st.session_state["kb_del_msg"] = ("error", "请选择或输入待删除的知识库名称")
+                st.rerun()
+            else:
+                with st.spinner(f"正在删除知识库 '{del_kb}' ..."):
+                    resp = request("DELETE", "/delete_knowledge_base",
+                                   params={"knowledge_name": del_kb}, timeout=120)
+                if resp is None:
+                    pass
+                elif resp.status_code < 300:
+                    st.session_state["kb_del_msg"] = ("success", f"知识库 '{del_kb}' 已删除")
+                    st.session_state["kb_list"] = []
+                    if st.session_state.get("knowledge_name") == del_kb:
+                        st.session_state.pop("knowledge_name", None)
+                    # 失效该知识库的 tab3 文件列表与相关缓存（按知识库键）
+                    st.session_state.pop(f"_files_cache__{del_kb}", None)
+                    for k in list(st.session_state.keys()):
+                        if k.startswith(f"_chunks_{del_kb}_") or k.startswith(f"_subgraph_{del_kb}_"):
+                            st.session_state.pop(k, None)
+                    st.session_state.pop("subgraph_list", None)
+                    st.rerun()
+                else:
+                    try:
+                        err = resp.json().get("error", resp.text)
+                    except ValueError:
+                        err = resp.text
+                    st.session_state["kb_del_msg"] = ("error", f"删除失败 (HTTP {resp.status_code})：{err}")
+                    st.rerun()
 
 
 # --------------------------- 主区域：Header 标题与数据 Banner ---------------------------
@@ -1360,9 +1394,8 @@ st.markdown(f"""
     </div>
 """, unsafe_allow_html=True)
 
-tab_upload, tab_query, tab_files, tab_manage = st.tabs(
-    ['文件上传', '知识检索与问答', '子图谱浏览', '图谱合并管理']
-)
+tab1, tab2, tab3, tab4 = st.tabs(["文件上传", "知识检索与问答", "子图谱浏览", "图谱合并管理"])
+tab_upload, tab_query, tab_files, tab_manage = tab1, tab2, tab3, tab4
 
 
 # 支持的文件扩展名（含压缩包）
@@ -1392,7 +1425,7 @@ def _filter_supported_files(files):
     return supported, skipped
 
 
-def _render_graph(nodes: list, links: list, key_suffix: str = ""):
+def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = "650px"):
     """使用 pyvis 渲染交互式知识图谱。
 
     优化点：
@@ -1400,6 +1433,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
     - 边按 relation 语义分类着色
     - 节点/边 label 超长截断，完整信息在 tooltip 展示
     - 图谱下方渲染图例
+    - height 可指定画布高度，用于按场景放大显示框尺寸
     """
     try:
         from pyvis.network import Network as PyvisNetwork
@@ -1411,7 +1445,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
     is_dark = st.session_state.get("theme_mode", "dark") == "dark"
     graph_bg = "#0b0e14" if is_dark else "#f8fafc"
     graph_font = "#f1f5f9" if is_dark else "#0f172a"
-    net = PyvisNetwork(height="650px", width="100%", directed=True,
+    net = PyvisNetwork(height=height, width="100%", directed=True,
                        bgcolor=graph_bg, font_color=graph_font)
     # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
     net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}}')
@@ -1460,7 +1494,9 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
         import uuid
         unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
-        components.html(html, height=700)
+        # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
+        _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
+        components.html(html, height=_iframe_h)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
@@ -1656,209 +1692,214 @@ def _do_upload(files_to_upload, knowledge_name: str,
 
 
 with tab_upload:
-    st.markdown(f'{icon_md("upload", 20, THEME["primary"])}**上传文件到知识库**', unsafe_allow_html=True)
-    st.caption(
-        "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
-        "mp4 / avi / mov / mkv / flv / wmv / webm / **zip / tar / gz / tgz**；"
-        "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
-    )
-    st.info(
-        "**多文件上传**：可混合上传不同类型文件；"
-        "**压缩包上传**：上传 zip/tar/gz，自动解压并对包内合规文件执行解析。"
-    )
+    # —— 数据导入卡片（布局严格对齐骨架 app.py 文件上传界面）——
+    with st.container(border=True):
+        st.markdown("##### 数据导入")
+        st.caption(
+            "支持 PDF, DOCX, TXT, PNG, MP4 等格式，系统将自动切片并建立实体关联图谱。"
+            "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
+            "mp4 / avi / mov / mkv / flv / wmv / webm / zip / tar / gz / tgz；"
+            "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
+        )
 
-    col_u1, col_u2 = st.columns([3, 1])
-    with col_u2:
         uploaded_files = st.file_uploader(
-            "选择文件或拖拽文件夹",
+            "拖拽或选择文件",
             type=list(SUPPORTED_EXTS),
             accept_multiple_files=True,
             label_visibility="collapsed",
         )
 
-    with col_u1:
-        if uploaded_files:
-            supported_files, skipped_files = _filter_supported_files(uploaded_files)
+        col1, col2 = st.columns([1, 4])
+        with col1:
+            start_btn = st.button("构建子图谱", type="primary", use_container_width=True)
+        with col2:
+            kn = get_knowledge_name()
+            st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
-            if skipped_files:
-                st.warning(f"已跳过 {len(skipped_files)} 个不支持的文件："
-                          f"{', '.join(skipped_files[:5])}{'...' if len(skipped_files) > 5 else ''}")
+    # —— 文件清单与重复校验（无重复时由「构建子图谱」按钮触发上传）——
+    if uploaded_files:
+        supported_files, skipped_files = _filter_supported_files(uploaded_files)
 
-            if not supported_files:
-                st.warning("没有可上传的受支持文件，请重新选择。")
-            else:
-                total_size = sum(f.size for f in supported_files) / 1024 / 1024
-                st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
-                with st.expander('文件清单', expanded=False):
-                    for f in supported_files:
-                        size_mb = f.size / 1024 / 1024
-                        st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
+        if skipped_files:
+            st.warning(f"已跳过 {len(skipped_files)} 个不支持的文件："
+                      f"{', '.join(skipped_files[:5])}{'...' if len(skipped_files) > 5 else ''}")
 
-                # 诊断提示：显示当前后端地址
-                st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or "(未选择)"}`')
+        if not supported_files:
+            st.warning("没有可上传的受支持文件，请重新选择。")
+        else:
+            total_size = sum(f.size for f in supported_files) / 1024 / 1024
+            st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
+            with st.expander('文件清单', expanded=False):
+                for f in supported_files:
+                    size_mb = f.size / 1024 / 1024
+                    st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
 
-                # ===== 文件选择后立即触发重复校验（不等点击上传按钮）=====
-                # 用文件指纹（文件名+大小）判断是否需要重新校验，避免每次 rerun 重复请求
-                file_fingerprint = tuple(sorted((f.name, f.size) for f in supported_files))
-                kn = get_knowledge_name()
-                need_recheck = (
-                    st.session_state.get("_dup_check_fingerprint") != file_fingerprint
-                    or not st.session_state.get("_dup_check_done")
-                )
+            # ===== 文件选择后立即触发重复校验（不等点击上传按钮）=====
+            # 用文件指纹（文件名+大小）判断是否需要重新校验，避免每次 rerun 重复请求
+            file_fingerprint = tuple(sorted((f.name, f.size) for f in supported_files))
+            need_recheck = (
+                st.session_state.get("_dup_check_fingerprint") != file_fingerprint
+                or not st.session_state.get("_dup_check_done")
+            )
 
-                if need_recheck:
-                    # 文件列表变化，清除旧状态并重新校验
-                    st.session_state.pop("_dup_check_done", None)
-                    st.session_state.pop("_dup_check_result", None)
-                    st.session_state.pop("_force_reprocess_set", None)
-                    st.session_state.pop("_dup_check_all_results", None)
+            if need_recheck:
+                # 文件列表变化，清除旧状态并重新校验
+                st.session_state.pop("_dup_check_done", None)
+                st.session_state.pop("_dup_check_result", None)
+                st.session_state.pop("_force_reprocess_set", None)
+                st.session_state.pop("_dup_check_all_results", None)
 
-                    if not kn:
-                        st.error("请先在左侧边栏选择或创建知识库。")
-                    else:
-                        # 立即触发 /check_files_exist 校验
-                        check_payload = {
-                            "knowledge_name": kn,
-                            "files": [{"filename": f.name, "size": f.size} for f in supported_files],
-                        }
-                        st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
-                                   f"目标后端={api_base()}, 文件数={len(supported_files)}")
-                        with st.spinner("正在检查文件重复性..."):
-                            check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
-
-                        dup_files = []
-                        all_check_results = []
-                        if check_resp is None:
-                            st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
-                                     "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
-                        elif check_resp.status_code >= 300:
-                            st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
-                                     f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
-                        else:
-                            try:
-                                check_data = check_resp.json()
-                                all_check_results = check_data.get("files", [])
-                                dup_files = [item for item in all_check_results if item.get("is_duplicate")]
-                                st.caption(f"[DEBUG] /check_files_exist 成功: "
-                                           f"总文件数={len(all_check_results)}, "
-                                           f"重复文件数={len(dup_files)}")
-                            except (ValueError, AttributeError) as e:
-                                st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
-                                         f"原始内容={check_resp.text[:500]}")
-
-                        # 缓存校验结果（避免 rerun 时重复请求）
-                        st.session_state["_dup_check_fingerprint"] = file_fingerprint
-                        st.session_state["_dup_check_done"] = True
-                        st.session_state["_dup_check_result"] = dup_files
-                        st.session_state["_dup_check_all_results"] = all_check_results
-
-                # ===== 根据校验结果显示对应 UI =====
-                dup_files = st.session_state.get("_dup_check_result", [])
-
-                if dup_files:
-                    # 有重复文件：显示确认 UI（不显示上传按钮，等用户确认）
-                    st.warning(f"检测到 {len(dup_files)} 个文件在服务器侧已存在，请确认是否重新处理：")
-
-                    force_reprocess_set = set()
-                    with st.container(border=True):
-                        st.markdown(f'##### {icon("clipboard-list", 16, THEME["warning"])} 重复文件清单', unsafe_allow_html=True)
-                        for dup in dup_files:
-                            status_tags = []
-                            if dup.get("disk_exists") and dup.get("disk_size_match"):
-                                status_tags.append("磁盘已存在相同文件")
-                            elif dup.get("disk_exists"):
-                                status_tags.append("磁盘同名但大小不同")
-                            if dup.get("db_exists"):
-                                status_tags.append("知识库已入库")
-                            tag_text = " · ".join(status_tags) if status_tags else "未知状态"
-                            size_mb = dup.get("size", 0) / 1024 / 1024
-                            col_a, col_b = st.columns([4, 1])
-                            with col_a:
-                                st.write(f"`{dup['filename']}`  ({size_mb:.2f} MB)  ·  {tag_text}")
-                            with col_b:
-                                if st.checkbox("重新处理", key=f"_force_{dup['filename']}"):
-                                    force_reprocess_set.add(dup["filename"])
-
-                        st.session_state["_force_reprocess_set"] = force_reprocess_set
-
-                        col_btn1, col_btn2 = st.columns(2)
-                        with col_btn1:
-                            if st.button('确认并上传', type="primary", use_container_width=True):
-                                force_set = st.session_state.get("_force_reprocess_set", set())
-                                dup_filenames = {d["filename"] for d in dup_files}
-                                # 仅上传：未重复的文件 + 用户勾选重新处理的文件
-                                files_to_upload = [
-                                    f for f in supported_files
-                                    if f.name not in dup_filenames or f.name in force_set
-                                ]
-                                skipped = [d["filename"] for d in dup_files if d["filename"] not in force_set]
-                                # 清理预检查状态
-                                st.session_state.pop("_dup_check_done", None)
-                                st.session_state.pop("_dup_check_result", None)
-                                st.session_state.pop("_force_reprocess_set", None)
-                                st.session_state.pop("_dup_check_fingerprint", None)
-                                if files_to_upload:
-                                    _do_upload(files_to_upload, kn, force_set, skipped)
-                                    st.rerun()
-                                else:
-                                    st.info("没有需要上传的文件（所有重复文件均未勾选重新处理）。")
-                                    st.rerun()
-                        with col_btn2:
-                            if st.button('取消上传', use_container_width=True):
-                                st.session_state.pop("_dup_check_done", None)
-                                st.session_state.pop("_dup_check_result", None)
-                                st.session_state.pop("_force_reprocess_set", None)
-                                st.session_state.pop("_dup_check_fingerprint", None)
-                                st.info("已取消本次上传。")
-                                st.rerun()
+                if not kn:
+                    st.error("请先在左侧边栏选择或创建知识库。")
                 else:
-                    # 无重复文件：显示上传按钮，点击后直接上传
-                    if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
-                        if not kn:
-                            st.error("请先在左侧边栏选择或创建知识库。")
-                        else:
+                    # 立即触发 /check_files_exist 校验
+                    check_payload = {
+                        "knowledge_name": kn,
+                        "files": [{"filename": f.name, "size": f.size} for f in supported_files],
+                    }
+                    st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
+                               f"目标后端={api_base()}, 文件数={len(supported_files)}")
+                    with st.spinner("正在检查文件重复性..."):
+                        check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
+
+                    dup_files = []
+                    all_check_results = []
+                    if check_resp is None:
+                        st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
+                                 "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
+                    elif check_resp.status_code >= 300:
+                        st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
+                                 f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
+                    else:
+                        try:
+                            check_data = check_resp.json()
+                            all_check_results = check_data.get("files", [])
+                            dup_files = [item for item in all_check_results if item.get("is_duplicate")]
+                            st.caption(f"[DEBUG] /check_files_exist 成功: "
+                                       f"总文件数={len(all_check_results)}, "
+                                       f"重复文件数={len(dup_files)}")
+                        except (ValueError, AttributeError) as e:
+                            st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
+                                     f"原始内容={check_resp.text[:500]}")
+
+                    # 缓存校验结果（避免 rerun 时重复请求）
+                    st.session_state["_dup_check_fingerprint"] = file_fingerprint
+                    st.session_state["_dup_check_done"] = True
+                    st.session_state["_dup_check_result"] = dup_files
+                    st.session_state["_dup_check_all_results"] = all_check_results
+
+            # ===== 根据校验结果显示对应 UI =====
+            dup_files = st.session_state.get("_dup_check_result", [])
+
+            if dup_files:
+                # 有重复文件：显示确认 UI（不显示上传按钮，等用户确认）
+                st.warning(f"检测到 {len(dup_files)} 个文件在服务器侧已存在，请确认是否重新处理：")
+
+                force_reprocess_set = set()
+                with st.container(border=True):
+                    st.markdown(f'##### {icon("clipboard-list", 16, THEME["warning"])} 重复文件清单', unsafe_allow_html=True)
+                    for dup in dup_files:
+                        status_tags = []
+                        if dup.get("disk_exists") and dup.get("disk_size_match"):
+                            status_tags.append("磁盘已存在相同文件")
+                        elif dup.get("disk_exists"):
+                            status_tags.append("磁盘同名但大小不同")
+                        if dup.get("db_exists"):
+                            status_tags.append("知识库已入库")
+                        tag_text = " · ".join(status_tags) if status_tags else "未知状态"
+                        size_mb = dup.get("size", 0) / 1024 / 1024
+                        col_a, col_b = st.columns([4, 1])
+                        with col_a:
+                            st.write(f"`{dup['filename']}`  ({size_mb:.2f} MB)  ·  {tag_text}")
+                        with col_b:
+                            if st.checkbox("重新处理", key=f"_force_{dup['filename']}"):
+                                force_reprocess_set.add(dup["filename"])
+
+                    st.session_state["_force_reprocess_set"] = force_reprocess_set
+
+                    col_btn1, col_btn2 = st.columns(2)
+                    with col_btn1:
+                        if st.button('确认并上传', type="primary", use_container_width=True):
+                            force_set = st.session_state.get("_force_reprocess_set", set())
+                            dup_filenames = {d["filename"] for d in dup_files}
+                            # 仅上传：未重复的文件 + 用户勾选重新处理的文件
+                            files_to_upload = [
+                                f for f in supported_files
+                                if f.name not in dup_filenames or f.name in force_set
+                            ]
+                            skipped = [d["filename"] for d in dup_files if d["filename"] not in force_set]
                             # 清理预检查状态
                             st.session_state.pop("_dup_check_done", None)
                             st.session_state.pop("_dup_check_result", None)
+                            st.session_state.pop("_force_reprocess_set", None)
                             st.session_state.pop("_dup_check_fingerprint", None)
-                            _do_upload(supported_files, kn)
-        else:
-            st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
+                            if files_to_upload:
+                                _do_upload(files_to_upload, kn, force_set, skipped)
+                                st.rerun()
+                            else:
+                                st.info("没有需要上传的文件（所有重复文件均未勾选重新处理）。")
+                    with col_btn2:
+                        if st.button('取消上传', use_container_width=True):
+                            st.session_state.pop("_dup_check_done", None)
+                            st.session_state.pop("_dup_check_result", None)
+                            st.session_state.pop("_force_reprocess_set", None)
+                            st.session_state.pop("_dup_check_fingerprint", None)
+                            st.info("已取消本次上传。")
+                            st.rerun()
+            else:
+                # 无重复文件：显示上传按钮，点击后直接上传
+                if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
+                    if not kn:
+                        st.error("请先在左侧边栏选择或创建知识库。")
+                    else:
+                        # 清理预检查状态
+                        st.session_state.pop("_dup_check_done", None)
+                        st.session_state.pop("_dup_check_result", None)
+                        st.session_state.pop("_dup_check_fingerprint", None)
+                        _do_upload(supported_files, kn)
+    else:
+        st.warning("请先上传至少一个文件。")
 
 
 # ===================== Tab 2: 知识问答 =====================
 with tab_query:
-    st.markdown(f'{icon_md("message-circle", 20, THEME["primary"])}**检索增强问答**', unsafe_allow_html=True)
+    # —— 智能混合检索卡片（布局对齐骨架 app.py 知识检索与问答界面）——
+    with st.container(border=True):
+        st.markdown("##### 智能混合检索")
 
-    qcol1, qcol2 = st.columns([3, 2])
-    with qcol1:
-        query = st.text_input("请输入问题", placeholder="例如：公司的成立时间和地址是什么？")
-    with qcol2:
-        mode = st.radio(
-            "检索模式",
-            options=["graph_query", "normal_query", "fusion_query"],
-            format_func=lambda x: {
-                "graph_query": "图谱检索 (graph_query)",
-                "normal_query": "普通检索 (normal_query)",
-                "fusion_query": "融合检索 (fusion_query)",
-            }[x],
-            horizontal=False,
+        c1, c2 = st.columns([3, 2])
+        with c1:
+            query = st.text_input(
+                "查询表达式", placeholder="输入查询问题，例如：江淮汽车在 2025 年的核心研发方向是什么？",
+                label_visibility="collapsed",
+            )
+        with c2:
+            # 检索模式改为下拉框选择形式
+            mode = st.selectbox(
+                "检索策略",
+                options=["graph_query", "normal_query", "fusion_query"],
+                format_func=lambda x: {
+                    "graph_query": "图谱检索 (graph_query)",
+                    "normal_query": "普通检索 (normal_query)",
+                    "fusion_query": "融合检索 (fusion_query)",
+                }[x],
+                label_visibility="collapsed",
+            )
+
+        ask_btn = st.button("执行查询", type="primary", disabled=not query.strip())
+
+    # 高级检索参数：常驻展开（取消折叠），三个参数竖向依次排列、统一左对齐、间距均匀
+    with st.container(border=True):
+        st.markdown("##### 高级检索参数")
+        top_k = st.slider("召回数量（top_k）", min_value=1, max_value=20, value=5)
+        score_threshold = st.slider(
+            "分数阈值（score_threshold）", min_value=0.0, max_value=1.0, value=0.5, step=0.05
+        )
+        subgraph_depth = st.slider(
+            "子图深度（subgraph_depth，仅图谱/融合）", min_value=1, max_value=6, value=3
         )
 
-    with st.expander('高级检索参数', expanded=False):
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            top_k = st.slider("top_k（召回数量）", min_value=1, max_value=20, value=5)
-        with c2:
-            score_threshold = st.slider(
-                "score_threshold（分数阈值）", min_value=0.0, max_value=1.0, value=0.5, step=0.05
-            )
-        with c3:
-            subgraph_depth = st.slider(
-                "subgraph_depth（子图深度，仅图谱/融合）", min_value=1, max_value=6, value=3
-            )
-
-    if st.button('提问', type="primary", disabled=not query.strip()):
+    if ask_btn:
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
@@ -1917,60 +1958,48 @@ with tab_query:
 
 # ===================== Tab 3: 文件浏览与子图谱 =====================
 with tab_files:
-    st.markdown(f'{icon_md("folder-open", 20, THEME["primary"])}**浏览知识库文件、切分片段与子知识图谱**', unsafe_allow_html=True)
-
-    col_f1, col_f2 = st.columns([1, 1])
-    with col_f1:
-        if st.button('刷新文件列表', use_container_width=True):
-            st.session_state.pop("_files_cache", None)
-    with col_f2:
-        st.caption("点击按钮从后端拉取当前知识库的文件清单")
+    st.markdown("##### 文件和知识图谱浏览")
 
     kn = get_knowledge_name()
     if not kn:
         st.warning("请先在左侧边栏选择知识库。")
     else:
-        if "_files_cache" not in st.session_state:
+        # 首次或知识库变更时自动拉取文件列表（原「刷新文件列表」按钮及其说明文字已移除）
+        _files_cache_key = f"_files_cache__{kn}"
+        if _files_cache_key not in st.session_state:
             with st.spinner("正在获取文件列表..."):
                 resp = request("POST", "/list_files", json={"knowledge_name": kn}, timeout=60)
             if resp is None:
-                st.session_state["_files_cache"] = []
+                st.session_state[_files_cache_key] = []
             elif resp.status_code < 300:
                 try:
                     files = resp.json()
-                    if isinstance(files, list):
-                        st.session_state["_files_cache"] = files
-                    else:
-                        st.session_state["_files_cache"] = []
+                    st.session_state[_files_cache_key] = files if isinstance(files, list) else []
+                    if not isinstance(files, list):
                         st.error(f"响应格式异常：{resp.text}")
                 except ValueError:
-                    st.session_state["_files_cache"] = []
+                    st.session_state[_files_cache_key] = []
                     st.error(f"响应解析失败：{resp.text}")
             else:
-                st.session_state["_files_cache"] = []
+                st.session_state[_files_cache_key] = []
                 try:
                     err = resp.json().get("error_info", resp.text)
                 except ValueError:
                     err = resp.text
                 st.error(f"获取文件列表失败 (HTTP {resp.status_code})：{err}")
 
-        files = st.session_state.get("_files_cache", [])
+        files = st.session_state.get(_files_cache_key, [])
         if not files:
-            st.info("当前知识库暂无文件，或尚未拉取列表。")
+            st.info("当前知识库暂无文件。")
         else:
-            st.caption(f"共 {len(files)} 个文件")
-            selected_file = st.selectbox("选择文件查看切分片段或子图谱", options=files)
+            # 文件选择下拉框上移至标题正下方（已移除原提示文字「选择文件查看切分片段或子图谱」）
+            selected_file = st.selectbox("选择目标文件", options=files, label_visibility="collapsed")
 
-            col_v1, col_v2 = st.columns([1, 1])
-            with col_v1:
-                btn_view_content = st.button('查看文件内容', type="primary", use_container_width=True)
-            with col_v2:
-                btn_view_subgraph = st.button('查看子图谱', type="secondary", use_container_width=True)
-
-            if btn_view_content:
-                if not selected_file:
-                    st.warning("请选择一个文件。")
-                else:
+            if selected_file:
+                # 选中文件后，自动加载并展示该文件对应的文档切分片段与子知识图谱
+                # 切分片段：以文件名为缓存键，避免 rerun 重复请求
+                _chunks_key = f"_chunks_{kn}_{selected_file}"
+                if _chunks_key not in st.session_state:
                     with st.spinner("正在查询文件切分片段..."):
                         resp = request(
                             "POST", "/query_file_content",
@@ -1978,16 +2007,60 @@ with tab_files:
                             timeout=QUERY_TIMEOUT,
                         )
                     if resp is None:
-                        pass
+                        st.session_state[_chunks_key] = None
                     elif resp.status_code < 300:
                         try:
-                            chunks = resp.json()
+                            st.session_state[_chunks_key] = resp.json()
                         except ValueError:
-                            chunks = []
+                            st.session_state[_chunks_key] = None
                             st.error(f"响应解析失败：{resp.text}")
+                    else:
+                        st.session_state[_chunks_key] = None
+                        try:
+                            err = resp.json().get("error_info", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
+                chunks = st.session_state.get(_chunks_key)
 
-                        if isinstance(chunks, list) and chunks:
-                            st.markdown(f'#### {icon("list", 16, THEME["primary"])} `{selected_file}` 切分片段', unsafe_allow_html=True)
+                # 子图谱：以文件名为缓存键，避免 rerun 重复请求
+                _sg_key = f"_subgraph_{kn}_{selected_file}"
+                if _sg_key not in st.session_state:
+                    with st.spinner("正在获取子知识图谱..."):
+                        resp = request(
+                            "POST", "/get_file_subgraph",
+                            json={"file_name": selected_file, "knowledge_name": kn},
+                            timeout=QUERY_TIMEOUT,
+                        )
+                    if resp is None:
+                        st.session_state[_sg_key] = None
+                    elif resp.status_code < 300:
+                        try:
+                            st.session_state[_sg_key] = resp.json()
+                        except ValueError:
+                            st.session_state[_sg_key] = None
+                            st.error(f"响应解析失败：{resp.text}")
+                    else:
+                        st.session_state[_sg_key] = None
+                        try:
+                            err_json = resp.json()
+                            err = err_json.get("error") or err_json.get("detail") or err_json.get("error_info") or resp.text
+                        except (ValueError, AttributeError):
+                            err = resp.text
+                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+                subgraph_data = st.session_state.get(_sg_key)
+
+                # —— 文档切分片段（左）与子图谱（右）左右分栏布局 ——
+                left_col, right_col = st.columns([1, 2])
+
+                with left_col:
+                    with st.container(border=True):
+                        st.markdown("##### 文档切分片段")
+                        if chunks is None:
+                            st.info("该文件暂无切分片段。")
+                        elif isinstance(chunks, str):
+                            st.error(f"查询失败：{chunks}")
+                        elif isinstance(chunks, list) and chunks:
                             st.caption(f"共 {len(chunks)} 个片段")
                             for i, chunk in enumerate(chunks, start=1):
                                 if isinstance(chunk, dict):
@@ -2000,123 +2073,54 @@ with tab_files:
                                     if meta:
                                         st.caption("metadata")
                                         st.json(meta)
-                        elif isinstance(chunks, str):
-                            st.error(f"查询失败：{chunks}")
                         else:
                             st.info("该文件暂无切分片段。")
-                    else:
-                        try:
-                            err = resp.json().get("error_info", resp.text)
-                        except ValueError:
-                            err = resp.text
-                        st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
 
-            if btn_view_subgraph:
-                if not selected_file:
-                    st.warning("请选择一个文件。")
-                else:
-                    with st.spinner("正在获取子知识图谱..."):
-                        resp = request(
-                            "POST", "/get_file_subgraph",
-                            json={"file_name": selected_file, "knowledge_name": kn},
-                            timeout=QUERY_TIMEOUT,
-                        )
-                    if resp is None:
-                        pass
-                    elif resp.status_code < 300:
-                        try:
-                            data = resp.json()
-                        except ValueError:
-                            data = {}
-                            st.error(f"响应解析失败：{resp.text}")
-
-                        nodes = data.get("nodes", [])
-                        links = data.get("links", [])
-                        meta = data.get("meta", {})
-
-                        if nodes:
-                            st.markdown(f'#### {icon("git-fork", 16, THEME["primary"])} 子知识图谱：{meta.get("file_name", selected_file)}', unsafe_allow_html=True)
-                            st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
-                                      f"边数: {meta.get('edge_count', len(links))}")
-                            _render_graph(nodes, links, key_suffix=selected_file)
+                with right_col:
+                    with st.container(border=True):
+                        if subgraph_data is not None:
+                            nodes = subgraph_data.get("nodes", [])
+                            links = subgraph_data.get("links", [])
+                            meta = subgraph_data.get("meta", {})
+                            if nodes:
+                                st.markdown(f'##### 子图谱拓扑画布：`{meta.get("file_name", selected_file)}`')
+                                st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
+                                          f"边数: {meta.get('edge_count', len(links))}")
+                                # 放大子图谱显示框尺寸（pyvis 画布高度提升至 620px）
+                                _render_graph(nodes, links, key_suffix=selected_file, height="620px")
+                            else:
+                                st.info("该文件暂无子图谱数据。")
                         else:
-                            st.info("该文件暂无子图谱数据。")
-                    else:
-                        try:
-                            err_json = resp.json()
-                            err = err_json.get("error") or err_json.get("detail") or err_json.get("error_info") or resp.text
-                        except (ValueError, AttributeError):
-                            err = resp.text
-                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
-
-            # —— 删除文件按钮 ——
-            st.divider()
-            # 显示删除结果消息（跨 rerun 持久化）
-            if "del_file_msg" in st.session_state:
-                msg_type, msg_text = st.session_state.pop("del_file_msg")
-                if msg_type == "success":
-                    st.success(msg_text)
-                else:
-                    st.error(msg_text)
-
-            st.markdown(f'{icon_md("trash-2", 16, THEME["danger"])}**删除文件**', unsafe_allow_html=True)
-            st.caption("删除文件将同步清除磁盘文件、知识库记录、对应子图谱及向量索引。此操作不可恢复！")
-
-            col_del1, col_del2 = st.columns([1, 1])
-            with col_del1:
-                del_confirm = st.checkbox("我已知晓风险，确认删除", value=False, key="del_file_confirm")
-            with col_del2:
-                if st.button("删除选中文件", type="primary", disabled=not del_confirm or not selected_file,
-                             use_container_width=True):
-                    with st.spinner(f"正在删除 `{selected_file}` ..."):
-                        resp = request("DELETE", "/delete_file",
-                                       params={"knowledge_name": kn, "file_name": selected_file}, timeout=120)
-                    if resp is None:
-                        pass
-                    elif resp.status_code < 300:
-                        st.session_state["del_file_msg"] = ("success", f"文件 `{selected_file}` 已删除")
-                        st.session_state["kb_list"] = []
-                        st.session_state.pop("_files_cache", None)
-                        st.session_state.pop("subgraph_list", None)
-                        st.rerun()
-                    else:
-                        try:
-                            err = resp.json().get("error", resp.text)
-                        except ValueError:
-                            err = resp.text
-                        st.session_state["del_file_msg"] = ("error", f"删除失败 (HTTP {resp.status_code})：{err}")
-                        st.rerun()
+                            st.info("暂无子图谱数据。")
 
 
 # ===================== Tab 4: 图谱合并与管理 =====================
 with tab_manage:
-    st.markdown(f'{icon_md("git-merge", 20, THEME["primary"])}**子图谱合并与知识库管理**', unsafe_allow_html=True)
+    # —— 图谱拓扑合并（布局/组件序排对齐参考代码 app.py 图谱合并与管理界面）——
+    with st.container(border=True):
+        st.markdown("##### 图谱拓扑合并")
+        st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
 
-    # ── 子图谱合并面板 ──
-    st.markdown(f'### {icon("git-merge", 16, THEME["primary"])} 子图谱合并', unsafe_allow_html=True)
-    st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
+        kb_list = st.session_state.get("kb_list", [])
+        kb_names = [kb["knowledge_name"] for kb in kb_list]
 
-    kb_list = st.session_state.get("kb_list", [])
-    kb_names = [kb["knowledge_name"] for kb in kb_list]
+        # 源/目标知识库选择
+        col_m1, col_m2 = st.columns(2)
+        with col_m1:
+            if kb_names:
+                source_kb = st.selectbox("源知识库（子图谱来源）", kb_names, key="merge_source_kb")
+            else:
+                source_kb = st.text_input("源知识库名称", value=get_knowledge_name(), key="merge_source_kb")
+        with col_m2:
+            target_options = kb_names + ["（新建）"] if kb_names else ["（新建）"]
+            target_kb_display = st.selectbox("目标知识库（合并结果存入）", target_options, key="merge_target_kb")
+            if target_kb_display == "（新建）":
+                target_kb = st.text_input("新知识库名称", key="new_merge_kb")
+            else:
+                target_kb = target_kb_display
 
-    col_m1, col_m2 = st.columns(2)
-    with col_m1:
-        if kb_names:
-            source_kb = st.selectbox("源知识库（子图谱来源）", kb_names, key="merge_source_kb")
-        else:
-            source_kb = st.text_input("源知识库名称", value=get_knowledge_name(), key="merge_source_kb")
-    with col_m2:
-        target_options = kb_names + ["（新建）"] if kb_names else ["（新建）"]
-        target_kb_display = st.selectbox("目标知识库（合并结果存入）", target_options, key="merge_target_kb")
-        if target_kb_display == "（新建）":
-            target_kb = st.text_input("新知识库名称", key="new_merge_kb")
-        else:
-            target_kb = target_kb_display
-
-    # 加载子图谱列表（带错误反馈）
-    col_load1, col_load2 = st.columns([1, 3])
-    with col_load1:
-        if st.button('加载子图谱列表', key="load_subgraphs", type="secondary"):
+        # 加载子图谱列表（带错误反馈）
+        if st.button('加载子图谱列表', key="load_subgraphs", type="secondary", use_container_width=True):
             with st.spinner("正在获取子图谱列表..."):
                 resp = request("POST", "/list_subgraphs",
                                json={"knowledge_name": source_kb}, timeout=60)
@@ -2140,223 +2144,186 @@ with tab_manage:
                 except (ValueError, AttributeError):
                     err_msg = resp.text
                 st.error(f"加载子图谱列表失败 (HTTP {resp.status_code})：{err_msg}")
-    with col_load2:
-        st.caption("点击按钮从后端拉取当前源知识库的所有子图谱")
 
-    # 子图谱列表（始终展示区域，列表为空时显示提示）
-    sg_list = st.session_state.get("subgraph_list", [])
-    selected_sgs = []
+        # 子图谱列表展示与选择（始终展示区域，列表为空时显示提示）
+        sg_list = st.session_state.get("subgraph_list", [])
+        selected_sgs = []
 
-    if sg_list:
-        st.markdown("#### 可选子图谱")
-        st.caption(f"共 {len(sg_list)} 个子图谱，勾选需要合并的子图谱（至少 2 个）")
-        for sg in sg_list:
-            col_s1, col_s2 = st.columns([3, 1])
-            with col_s1:
-                checked = st.checkbox(
-                    f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
-                    key=f"sg_{sg['file_name']}"
-                )
-            with col_s2:
-                sg_fname = sg['file_name']
-                view_key = f"view_sg_{sg_fname}"
-                is_viewing = view_key in st.session_state
-                btn_label = '收起' if is_viewing else '查看'
-                if st.button(btn_label, key=f"view_btn_{sg_fname}"):
-                    if is_viewing:
-                        # 收起：清除查看状态并刷新
-                        del st.session_state[view_key]
-                        st.rerun()
-                    else:
-                        # 查看：获取子图谱数据，存入 session_state
-                        with st.spinner("正在获取子图谱..."):
-                            resp = request(
-                                "POST", "/get_file_subgraph",
-                                json={"file_name": sg_fname, "knowledge_name": source_kb},
-                                timeout=QUERY_TIMEOUT,
-                            )
-                        if resp is not None and resp.status_code < 300:
-                            try:
-                                st.session_state[view_key] = resp.json()
-                                st.rerun()
-                            except ValueError:
-                                st.error("响应解析失败")
-                        elif resp is not None:
-                            try:
-                                err = resp.json().get("error", resp.text)
-                            except (ValueError, AttributeError):
-                                err = resp.text
-                            st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
-
-            # 如果正在查看，渲染图谱（在 col_s1 下方全宽显示）
-            if view_key in st.session_state:
-                data = st.session_state.get(view_key)
-                if data:
-                    nodes = data.get("nodes", [])
-                    links = data.get("links", [])
-                    if nodes:
-                        st.markdown(f'##### {icon("git-fork", 14, THEME["primary"])} {sg_fname} 子知识图谱', unsafe_allow_html=True)
-                        st.caption(f"节点数: {len(nodes)}  |  边数: {len(links)}")
-                        _render_graph(nodes, links, key_suffix=f"view_{sg_fname}")
-                    else:
-                        st.info("该文件暂无子图谱数据。")
-
-            if checked:
-                selected_sgs.append(sg_fname)
-    else:
-        st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
-
-    # 对齐策略与合并按钮（始终可见）
-    st.markdown(f'#### {icon("settings", 16, THEME["primary"])} 合并设置', unsafe_allow_html=True)
-    strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
-    strategy_val = "exact" if strategy == "精确匹配" else "semantic"
-    merge_name = st.text_input("合并图谱名称", value="merged_graph",
-                               help="合并后的子图谱将以此名称注册到目标知识库", key="merge_name")
-
-    selected_count = len(selected_sgs)
-    st.caption(f"已选 {selected_count} 个子图谱" +
-               ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
-
-    if st.button('合并选中子图谱', type="primary",
-                 disabled=selected_count < 2, use_container_width=True):
-        if not target_kb or target_kb == "（新建）":
-            st.error("请指定目标知识库名称或选择已有库")
-        else:
-            # 如果目标库不存在，先创建
-            if kb_names and target_kb not in kb_names:
-                create_resp = request("POST", "/create_knowledge_base",
-                                       json={"knowledge_name": target_kb}, timeout=30)
-                if create_resp is not None and create_resp.status_code >= 300:
-                    try:
-                        err = create_resp.json().get("error", create_resp.text)
-                    except (ValueError, AttributeError):
-                        err = resp.text
-                    st.error(f"目标知识库创建失败：{err}")
-                    st.stop()
-
-            with st.spinner("正在合并子图谱并构建向量索引，可能需要较长时间..."):
-                resp = request("POST", "/merge_subgraphs", json={
-                    "source_knowledge_name": source_kb,
-                    "file_names": selected_sgs,
-                    "target_knowledge_name": target_kb,
-                    "alignment_strategy": strategy_val,
-                    "merged_graph_name": merge_name.strip() or "merged_graph",
-                }, timeout=UPLOAD_TIMEOUT)
-
-            if resp is None:
-                pass
-            elif resp.status_code < 300:
-                try:
-                    data = resp.json()
-                    stats = data.get("stats", {})
-                    st.success(
-                        f"合并完成！  "
-                        f"节点数: {stats.get('merged_node_count', 0)}  |  "
-                        f"边数: {stats.get('merged_edge_count', 0)}  |  "
-                        f"去重实体: {stats.get('dedup_entities', 0)}  |  "
-                        f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+        if sg_list:
+            st.markdown("#### 可选子图谱")
+            st.caption(f"共 {len(sg_list)} 个子图谱，勾选需要合并的子图谱（至少 2 个），可点击「查看」预览")
+            for sg in sg_list:
+                col_s1, col_s2 = st.columns([3, 1])
+                with col_s1:
+                    checked = st.checkbox(
+                        f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
+                        key=f"sg_{sg['file_name']}"
                     )
-                    st.caption(f"合并结果已存入知识库：{target_kb}")
-                    st.info("合并图谱已存入目标知识库主图，"
-                           "可在「文件浏览与子图谱」Tab 中选择目标知识库的文件查看子图谱。")
-                except ValueError:
-                    st.success(f"合并完成：{resp.text}")
+                with col_s2:
+                    sg_fname = sg['file_name']
+                    view_key = f"view_sg_{sg_fname}"
+                    is_viewing = view_key in st.session_state
+                    btn_label = '收起' if is_viewing else '查看'
+                    if st.button(btn_label, key=f"view_btn_{sg_fname}"):
+                        if is_viewing:
+                            del st.session_state[view_key]
+                            st.rerun()
+                        else:
+                            with st.spinner("正在获取子图谱..."):
+                                resp = request(
+                                    "POST", "/get_file_subgraph",
+                                    json={"file_name": sg_fname, "knowledge_name": source_kb},
+                                    timeout=QUERY_TIMEOUT,
+                                )
+                            if resp is not None and resp.status_code < 300:
+                                try:
+                                    st.session_state[view_key] = resp.json()
+                                    st.rerun()
+                                except ValueError:
+                                    st.error("响应解析失败")
+                            elif resp is not None:
+                                try:
+                                    err = resp.json().get("error", resp.text)
+                                except (ValueError, AttributeError):
+                                    err = resp.text
+                                st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+
+                # 如果正在查看，渲染图谱（在 col_s1 下方全宽显示）
+                if view_key in st.session_state:
+                    data = st.session_state.get(view_key)
+                    if data:
+                        nodes = data.get("nodes", [])
+                        links = data.get("links", [])
+                        if nodes:
+                            st.markdown(f'##### {icon("git-fork", 14, THEME["primary"])} {sg_fname} 子知识图谱', unsafe_allow_html=True)
+                            st.caption(f"节点数: {len(nodes)}  |  边数: {len(links)}")
+                            _render_graph(nodes, links, key_suffix=f"view_{sg_fname}")
+                        else:
+                            st.info("该文件暂无子图谱数据。")
+
+                if checked:
+                    selected_sgs.append(sg_fname)
+        else:
+            st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
+
+        # 合并设置（常驻；组件序排：子图谱多选(上) → 合并设置下拉框 → 名称输入框 → 执行按钮）
+        st.markdown(f'#### {icon("settings", 16, THEME["primary"])} 合并设置', unsafe_allow_html=True)
+        # 合并设置下拉框（实体对齐策略由 radio 改为下拉框，对齐参考代码组件形式）
+        strategy = st.selectbox("合并设置（实体对齐策略）", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
+        strategy_val = "exact" if strategy == "精确匹配" else "semantic"
+        # 名称输入框
+        merge_name = st.text_input("合并图谱名称", value="merged_graph",
+                                   help="合并后的子图谱将以此名称注册到目标知识库", key="merge_name")
+
+        selected_count = len(selected_sgs)
+        st.caption(f"已选 {selected_count} 个子图谱" +
+                   ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
+
+        # 执行图谱融合按钮
+        if st.button('执行图谱融合', type="primary",
+                     disabled=selected_count < 2, use_container_width=True):
+            if not target_kb or target_kb == "（新建）":
+                st.error("请指定目标知识库名称或选择已有库")
             else:
-                try:
-                    err = resp.json().get("error", resp.text)
-                except (ValueError, AttributeError):
-                    err = resp.text
-                st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
+                # 如果目标库不存在，先创建
+                if kb_names and target_kb not in kb_names:
+                    create_resp = request("POST", "/create_knowledge_base",
+                                           json={"knowledge_name": target_kb}, timeout=30)
+                    if create_resp is not None and create_resp.status_code >= 300:
+                        try:
+                            err = create_resp.json().get("error", create_resp.text)
+                        except (ValueError, AttributeError):
+                            err = create_resp.text
+                        st.error(f"目标知识库创建失败：{err}")
+                        st.stop()
 
-    st.divider()
+                with st.spinner("正在合并子图谱并构建向量索引，可能需要较长时间..."):
+                    resp = request("POST", "/merge_subgraphs", json={
+                        "source_knowledge_name": source_kb,
+                        "file_names": selected_sgs,
+                        "target_knowledge_name": target_kb,
+                        "alignment_strategy": strategy_val,
+                        "merged_graph_name": merge_name.strip() or "merged_graph",
+                    }, timeout=UPLOAD_TIMEOUT)
 
-    # ── 子图谱删除面板 ──
-    st.markdown(f'### {icon("trash-2", 16, THEME["danger"])} 子图谱删除', unsafe_allow_html=True)
-    st.caption("从当前知识库中删除一个或多个子图谱，对应节点和边将从合并图谱中移除。")
-
-    del_sg_list = st.session_state.get("subgraph_list", [])
-    if del_sg_list:
-        selected_del_sgs = []
-        for sg in del_sg_list:
-            if st.checkbox(f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
-                           key=f"delsg_{sg['file_name']}"):
-                selected_del_sgs.append(sg['file_name'])
-
-        del_sg_confirm = st.checkbox("我已知晓风险，确认删除选中的子图谱", value=False, key="del_sg_confirm")
-        if st.button("删除选中子图谱", type="primary",
-                     disabled=not selected_del_sgs or not del_sg_confirm, use_container_width=True):
-            kn = get_knowledge_name()
-            if not kn:
-                st.error("请先在左侧边栏选择知识库。")
-            else:
-                with st.spinner(f"正在删除 {len(selected_del_sgs)} 个子图谱..."):
-                    resp = request("POST", "/delete_subgraph", json={
-                        "knowledge_name": kn, "file_names": selected_del_sgs,
-                    }, timeout=120)
                 if resp is None:
                     pass
                 elif resp.status_code < 300:
                     try:
                         data = resp.json()
-                        stats = data.get("remaining_stats", {})
-                        st.success(f"已删除 {data.get('removed_count', 0)} 个子图谱。"
-                                   f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}")
-                        st.session_state["kb_list"] = []
-                        st.session_state.pop("subgraph_list", None)
-                        st.session_state.pop("_files_cache", None)
-                        st.rerun()
+                        stats = data.get("stats", {})
+                        st.success(
+                            f"合并完成！  "
+                            f"节点数: {stats.get('merged_node_count', 0)}  |  "
+                            f"边数: {stats.get('merged_edge_count', 0)}  |  "
+                            f"去重实体: {stats.get('dedup_entities', 0)}  |  "
+                            f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+                        )
+                        st.caption(f"合并结果已存入知识库：{target_kb}")
+                        st.info("合并图谱已存入目标知识库主图，"
+                                "可在「子图谱浏览」Tab 中选择目标知识库的文件查看子图谱。")
                     except ValueError:
-                        st.success(f"删除成功：{resp.text}")
+                        st.success(f"合并完成：{resp.text}")
                 else:
                     try:
                         err = resp.json().get("error", resp.text)
-                    except ValueError:
+                    except (ValueError, AttributeError):
                         err = resp.text
-                    st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
-    else:
-        st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
+                    st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
 
-    st.divider()
+    # —— 子图谱删除（子图谱选择下拉框 + 删除按钮，整体样式与排布对齐参考代码）——
+    with st.container(border=True):
+        st.markdown("##### 子图谱删除")
+        st.caption("从当前源知识库中删除选中的子图谱，对应节点和边将从合并图谱中移除。")
 
-    # ── 知识库管理面板 ──
-    st.markdown(f'### {icon("trash-2", 16, THEME["danger"])} 知识库管理', unsafe_allow_html=True)
-    st.warning(
-        "此操作将删除：图谱、所有向量库集合、文档片段库，以及已上传的文件目录。"
-        "操作不可恢复，请谨慎执行！"
-    )
+        del_sg_list = st.session_state.get("subgraph_list", [])
+        if del_sg_list:
+            del_sg_options = [sg['file_name'] for sg in del_sg_list]
+            # 子图谱选择下拉框（多选，对齐参考代码下拉框形式）
+            selected_del_sgs = st.multiselect(
+                "选择待删除的子图谱",
+                options=del_sg_options,
+                key="del_sg_multiselect",
+            )
 
-    confirm = st.checkbox("我已确认风险，继续执行删除", value=False)
-    if st.button('删除图谱并清空知识库', type="primary", disabled=not confirm):
-        kn = get_knowledge_name()
-        if not kn:
-            st.error("请先在左侧边栏选择知识库。")
-        else:
-            with st.spinner("正在删除图谱与知识库..."):
-                resp = request(
-                    "DELETE", "/delete_graph",
-                    params={"knowledge_name": kn}, timeout=120,
-                )
-            if resp is None:
-                pass
-            elif resp.status_code < 300:
-                try:
-                    data = resp.json()
-                    if data.get("message") == "ok":
-                        st.success("知识库已成功清空。")
-                        st.session_state["kb_list"] = []
-                        st.session_state.pop("_files_cache", None)
-                        st.session_state.pop("subgraph_list", None)
+            del_sg_confirm = st.checkbox("我已知晓风险，确认删除选中的子图谱", value=False, key="del_sg_confirm")
+            # 删除操作按钮
+            if st.button("删除选中子图谱", type="primary",
+                         disabled=not selected_del_sgs or not del_sg_confirm, use_container_width=True):
+                if not source_kb:
+                    st.error("请先选择源知识库。")
+                else:
+                    with st.spinner(f"正在删除 {len(selected_del_sgs)} 个子图谱..."):
+                        resp = request("POST", "/delete_subgraph", json={
+                            "knowledge_name": source_kb, "file_names": selected_del_sgs,
+                        }, timeout=120)
+                    if resp is None:
+                        pass
+                    elif resp.status_code < 300:
+                        try:
+                            data = resp.json()
+                            stats = data.get("remaining_stats", {})
+                            st.success(f"已删除 {data.get('removed_count', 0)} 个子图谱。"
+                                       f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}")
+                            st.session_state["kb_list"] = []
+                            st.session_state.pop("subgraph_list", None)
+                            # 失效 tab3 文件列表缓存（按知识库键）
+                            for k in list(st.session_state.keys()):
+                                if k.startswith("_files_cache__") or k.startswith("_chunks_") or k.startswith("_subgraph_"):
+                                    st.session_state.pop(k, None)
+                            st.rerun()
+                        except ValueError:
+                            st.success(f"删除成功：{resp.text}")
                     else:
-                        st.success(f"操作完成：{data}")
-                except ValueError:
-                    st.success(f"操作完成：{resp.text}")
-            else:
-                try:
-                    err = resp.json().get("error_info", resp.text)
-                except ValueError:
-                    err = resp.text
-                st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+                        try:
+                            err = resp.json().get("error", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+        else:
+            st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
 
+    # （原「知识库删除」栏目已完整移除：知识库删除统一收敛至左侧控制台「删除知识库」模块）
 
 # -----------------------------------------------------------------------------
 # 隐藏触发器按钮（放在最后，确保 DOM 中存在）
