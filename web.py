@@ -1,5 +1,4 @@
 import streamlit as st
-import streamlit.components.v1 as components
 import requests
 import json
 import re
@@ -262,7 +261,8 @@ def inject_top_bar_buttons():
     moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
     icon_svg = sun_svg if is_dark else moon_svg
 
-    components.html(f"""
+    st.iframe(f"""
+    <style>html,body{{margin:0;padding:0;overflow:hidden;background:transparent;}}</style>
     <script>
         const parentDoc = window.parent.document;
         const root = parentDoc.documentElement;
@@ -381,7 +381,7 @@ def inject_top_bar_buttons():
             if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
-    """, height=0, width=0)
+    """, height=1, width=1, tab_index=-1)
 
 
 
@@ -998,7 +998,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     vars_json   = json.dumps(vars_value)
     mode_str    = json.dumps("dark" if is_dark else "light")
 
-    components.html(f"""<!DOCTYPE html>
+    st.iframe(f"""<!DOCTYPE html>
 <html>
 <head>
 <script>
@@ -1028,7 +1028,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 </head>
 <body></body>
 </html>
-""", height=0, width=0)
+""", height=1, width=1, tab_index=-1)
 
 
 API_BASE_DEFAULT = "http://localhost:8039"
@@ -1793,7 +1793,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
         # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
         _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-        components.html(html, height=_iframe_h)
+        st.iframe(html, height=_iframe_h)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
