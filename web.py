@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import requests
 import json
 import re
@@ -261,20 +262,21 @@ def inject_top_bar_buttons():
     moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
     icon_svg = sun_svg if is_dark else moon_svg
 
-    st.html(f"""
+    components.html(f"""
     <script>
-        const root = document.documentElement;
+        const parentDoc = window.parent.document;
+        const root = parentDoc.documentElement;
 
         // 1. 左上角控制台按钮
-        let sidebarBtn = document.getElementById('custom-sidebar-toggle-btn');
+        let sidebarBtn = parentDoc.getElementById('custom-sidebar-toggle-btn');
         if (!sidebarBtn) {{
-            sidebarBtn = document.createElement('button');
+            sidebarBtn = parentDoc.createElement('button');
             sidebarBtn.id = 'custom-sidebar-toggle-btn';
             sidebarBtn.innerHTML = `
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;vertical-align:middle;"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
                 <span>控制台</span>
             `;
-            document.body.appendChild(sidebarBtn);
+            parentDoc.body.appendChild(sidebarBtn);
         }}
         sidebarBtn.style.cssText = `
             position: fixed;
@@ -305,7 +307,7 @@ def inject_top_bar_buttons():
                 '[data-testid="stHeader"] button'
             ];
             for (const selector of selectors) {{
-                const nativeBtn = document.querySelector(selector);
+                const nativeBtn = parentDoc.querySelector(selector);
                 if (nativeBtn) {{
                     nativeBtn.click();
                     break;
@@ -314,11 +316,11 @@ def inject_top_bar_buttons():
         }};
 
         // 2. 右上角圆形主题切换按钮
-        let themeBtn = document.getElementById('custom-theme-toggle-btn');
+        let themeBtn = parentDoc.getElementById('custom-theme-toggle-btn');
         if (!themeBtn) {{
-            themeBtn = document.createElement('button');
+            themeBtn = parentDoc.createElement('button');
             themeBtn.id = 'custom-theme-toggle-btn';
-            document.body.appendChild(themeBtn);
+            parentDoc.body.appendChild(themeBtn);
         }}
         themeBtn.innerHTML = `{icon_svg}`;
         themeBtn.title = "{'切换至日间模式' if is_dark else '切换至夜间模式'}";
@@ -352,7 +354,7 @@ def inject_top_bar_buttons():
 
         // 隐藏触发器按钮
         const hideBtn = (function() {{
-            const buttons = document.querySelectorAll('button');
+            const buttons = parentDoc.querySelectorAll('button');
             for (const btn of buttons) {{
                 if (btn.innerText && btn.innerText.trim() === 'toggle_theme_trigger_btn') {{
                     btn.style.position = 'absolute';
@@ -368,18 +370,18 @@ def inject_top_bar_buttons():
 
         themeBtn.onclick = () => {{
             // 先立即在 JS 端切换 CSS 变量（实现瞬时丝滑切换，不等 rerun）
-            const isDarkNow = document.documentElement.getAttribute('data-theme-mode') === 'dark';
+            const isDarkNow = parentDoc.documentElement.getAttribute('data-theme-mode') === 'dark';
             const nextIsDark = !isDarkNow;
             const darkVars = {vars_value_dark};
             const lightVars = {vars_value_light};
             const nextVars = nextIsDark ? darkVars : lightVars;
             for (const k in nextVars) {{ root.style.setProperty('--' + k, nextVars[k]); }}
-            document.documentElement.setAttribute('data-theme-mode', nextIsDark ? 'dark' : 'light');
+            parentDoc.documentElement.setAttribute('data-theme-mode', nextIsDark ? 'dark' : 'light');
             // 再触发 Streamlit rerun 同步 session_state（状态一致性）
             if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
-    """, unsafe_allow_javascript=True)
+    """, height=0, width=0)
 
 
 
@@ -996,18 +998,22 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     vars_json   = json.dumps(vars_value)
     mode_str    = json.dumps("dark" if is_dark else "light")
 
-    st.html(f"""<script>
+    components.html(f"""<!DOCTYPE html>
+<html>
+<head>
+<script>
 (function() {{
-    var root = document.documentElement;
+    var parentDoc = window.parent.document;
+    var root = parentDoc.documentElement;
 
     // 1. 仅首次创建 <style> 标签（CSS 规则不包含硬编码颜色，永远有效）
     var styleId = 'custom-theme-css-v2';
-    var styleEl = document.getElementById(styleId);
+    var styleEl = parentDoc.getElementById(styleId);
     if (!styleEl) {{
-        styleEl = document.createElement('style');
+        styleEl = parentDoc.createElement('style');
         styleEl.id = styleId;
         styleEl.textContent = `{escaped_css}`;
-        document.head.appendChild(styleEl);
+        parentDoc.head.appendChild(styleEl);
     }}
 
     // 2. 每次 run 都更新 :root 上的 CSS 自定义属性值（实现主题切换）
@@ -1018,7 +1024,11 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     // 同步 :root 主题标记，供主题按钮的 JS 端瞬时切换识别当前模式
     root.setAttribute('data-theme-mode', {mode_str});
 }})();
-</script>""", unsafe_allow_javascript=True)
+</script>
+</head>
+<body></body>
+</html>
+""", height=0, width=0)
 
 
 API_BASE_DEFAULT = "http://localhost:8039"
@@ -1783,7 +1793,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
         # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
         _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-        st.iframe(html, height=_iframe_h)
+        components.html(html, height=_iframe_h)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
