@@ -1,5 +1,4 @@
 import streamlit as st
-import streamlit.components.v1 as components
 import requests
 import json
 import re
@@ -262,7 +261,7 @@ def inject_top_bar_buttons():
     moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
     icon_svg = sun_svg if is_dark else moon_svg
 
-    components.html(f"""
+    st.html(f"""
     <script>
         const parentDoc = window.parent.document;
         const root = parentDoc.documentElement;
@@ -381,7 +380,8 @@ def inject_top_bar_buttons():
             if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
-    """, height=0, width=0)
+    """, height=0)
+
 
 
 # -----------------------------------------------------------------------------
@@ -997,7 +997,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     vars_json   = json.dumps(vars_value)
     mode_str    = json.dumps("dark" if is_dark else "light")
 
-    components.html(f"""<!DOCTYPE html>
+    st.html(f"""<!DOCTYPE html>
 <html>
 <head>
 <script>
@@ -1027,7 +1027,8 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 </head>
 <body></body>
 </html>
-""", height=0, width=0)
+""", height=0)
+
 
 API_BASE_DEFAULT = "http://localhost:8039"
 UPLOAD_TIMEOUT = 3600
@@ -1244,6 +1245,19 @@ def _get_prompts_cached(timeout: int = 10) -> dict:
 
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
+    # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
+    _is_dark = st.session_state.get("theme_mode", "dark") == "dark"
+    _btn_bg = "#1f242d" if _is_dark else "#ffffff"
+    _btn_text = "#f1f5f9" if _is_dark else "#0f172a"
+    _btn_border = "#262d3d" if _is_dark else "#e2e8f0"
+    st.markdown(f"""<style>
+    .stButton > button[kind="secondary"] {{
+        background-color: {_btn_bg} !important;
+        color: {_btn_text} !important;
+        border-color: {_btn_border} !important;
+    }}
+    </style>""", unsafe_allow_html=True)
+
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
@@ -1730,7 +1744,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
     net = PyvisNetwork(height=height, width="100%", directed=True,
                        bgcolor=graph_bg, font_color=graph_font)
     # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
-    net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}}')
+    net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}, "layout": {"improvedLayout": false}}')
 
     for node in nodes:
         attrs = node.get("attributes", {})
@@ -1778,7 +1792,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
         # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
         _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-        components.html(html, height=_iframe_h)
+        st.html(html, height=_iframe_h)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
