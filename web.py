@@ -262,7 +262,7 @@ def inject_top_bar_buttons():
     moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
     icon_svg = sun_svg if is_dark else moon_svg
 
-    components.html(f"""
+    st.iframe(srcdoc=f"""<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>
     <script>
         const parentDoc = window.parent.document;
         const root = parentDoc.documentElement;
@@ -381,7 +381,7 @@ def inject_top_bar_buttons():
             if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
-    """, height=0, width=0)
+    </body></html>""", height=0, width=0)
 
 
 
@@ -998,7 +998,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     vars_json   = json.dumps(vars_value)
     mode_str    = json.dumps("dark" if is_dark else "light")
 
-    components.html(f"""<!DOCTYPE html>
+    st.iframe(srcdoc=f"""<!DOCTYPE html>
 <html>
 <head>
 <script>
