@@ -262,7 +262,7 @@ def inject_top_bar_buttons():
     moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
     icon_svg = sun_svg if is_dark else moon_svg
 
-    st.html(f"""
+    components.html(f"""
     <script>
         const parentDoc = window.parent.document;
         const root = parentDoc.documentElement;
@@ -381,7 +381,7 @@ def inject_top_bar_buttons():
             if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
-    """)
+    """, height=0, width=0)
 
 
 
@@ -998,7 +998,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     vars_json   = json.dumps(vars_value)
     mode_str    = json.dumps("dark" if is_dark else "light")
 
-    st.html(f"""<!DOCTYPE html>
+    components.html(f"""<!DOCTYPE html>
 <html>
 <head>
 <script>
@@ -1028,7 +1028,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 </head>
 <body></body>
 </html>
-""")
+""", height=0, width=0)
 
 
 API_BASE_DEFAULT = "http://localhost:8039"
