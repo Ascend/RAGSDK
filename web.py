@@ -4,6 +4,7 @@ import json
 import re
 import time
 import threading
+import hashlib
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -1071,15 +1072,19 @@ def _load_knowledge_list():
     resp = request("POST", "/list_knowledge_bases", timeout=30)
     if resp is None:
         st.session_state["kb_list"] = []
+        st.session_state["_kb_list_load_ok"] = False
         return
     if resp.status_code < 300:
         try:
             data = resp.json()
             st.session_state["kb_list"] = data.get("knowledge_bases", [])
+            st.session_state["_kb_list_load_ok"] = True
         except ValueError:
             st.session_state["kb_list"] = []
+            st.session_state["_kb_list_load_ok"] = False
     else:
         st.session_state["kb_list"] = []
+        st.session_state["_kb_list_load_ok"] = False
 
 
 def get_knowledge_name() -> str:
@@ -1196,8 +1201,15 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     _cur = st.session_state.get(model_key, model_value)
     if not _cur and cached_models:
         _cur = cached_models[0]
-    model_text = st.text_input(label_model, value=_cur, key=model_key,
-                               placeholder="点击 🔄 自动填充，或手动输入")
+    # 仅当 key 尚未写入 session_state 时传 value=：
+    # 「拉取模型」通过 Session State API 回写 model_key 后，若仍同时传 value=
+    # 会触发 "created with a default value but also had its value set via the
+    # Session State API" 警告；条件传值行为与之前完全一致（session_state 值优先），
+    # 仅消除重复赋值警告、保证用户手动输入不被覆盖。
+    _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
+    if model_key not in st.session_state:
+        _model_kwargs["value"] = _cur
+    model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
     return url_text, model_text
 
 
@@ -1542,8 +1554,17 @@ with st.sidebar:
     # 加载知识库列表
     if "kb_list" not in st.session_state:
         st.session_state["kb_list"] = []
-    if st.button('刷新知识库列表', use_container_width=True) or not st.session_state["kb_list"]:
+    # 手动点击「刷新知识库列表」始终立即重试；自动刷新仅在列表为空时触发，
+    # 且上次拉取失败后 10s 内不再自动重试（避免后端不可达时每次点击都阻塞等待最长 30s 超时）
+    _kb_force_refresh = st.button('刷新知识库列表', use_container_width=True)
+    if _kb_force_refresh or (
+        not st.session_state["kb_list"]
+        and (st.session_state.get("_kb_list_load_ok", False)
+             or time.time() - st.session_state.get("_kb_list_last_fail", 0.0) > 10)
+    ):
         _load_knowledge_list()
+        if not st.session_state.get("kb_list") and not st.session_state.get("_kb_list_load_ok", False):
+            st.session_state["_kb_list_last_fail"] = time.time()
 
     kb_list = st.session_state.get("kb_list", [])
     kb_names = [kb["knowledge_name"] for kb in kb_list]
@@ -1722,6 +1743,15 @@ def _filter_supported_files(files):
     return supported, skipped
 
 
+# pyvis 面向本地文件/Jupyter 生成模板，含相对路径资源引用（lib/bindings/utils.js 等）。
+# 在 st.iframe 的 srcdoc 中相对 URL 会解析到应用源地址，Streamlit 对该路径返回自身
+# index.html（HTTP 200），浏览器按 JS 解析即抛 "Unexpected identifier 'Streamlit'"
+# SyntaxError；utils.js 仅服务 Jupyter 邻域高亮，与本页渲染逻辑无关，可安全移除。
+_STRIP_PYVIS_RELATIVE_RE = re.compile(
+    r"<script[^>]*\bsrc=[\"'](?:lib/|\.\./)[^\"']*[\"'][^>]*>\s*</script>"
+)
+
+
 def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = "650px"):
     """使用 pyvis 渲染交互式知识图谱。
 
@@ -1731,6 +1761,9 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
     - 节点/边 label 超长截断，完整信息在 tooltip 展示
     - 图谱下方渲染图例
     - height 可指定画布高度，用于按场景放大显示框尺寸
+    - 图谱 HTML 按「数据 + 主题 + 高度」签名缓存：数据未变化时复用上一轮生成的
+      HTML，srcdoc 字符串一致 → 浏览器不重载 iframe（vis 物理引擎不重启），
+      修复任何无关交互触发整页 rerun 导致图谱 iframe 反复重载的点击/切换卡顿
     """
     try:
         from pyvis.network import Network as PyvisNetwork
@@ -1740,62 +1773,76 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
 
     # 画布配色随主题切换（与骨架主题色板一致）
     is_dark = st.session_state.get("theme_mode", "dark") == "dark"
-    graph_bg = "#0b0e14" if is_dark else "#f8fafc"
-    graph_font = "#f1f5f9" if is_dark else "#0f172a"
-    net = PyvisNetwork(height=height, width="100%", directed=True,
-                       bgcolor=graph_bg, font_color=graph_font)
-    # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
-    net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}, "layout": {"improvedLayout": false}}')
 
-    for node in nodes:
-        attrs = node.get("attributes", {})
-        node_type = attrs.get("type", "entity")
-        style = _get_node_style(node_type)
-        full_name = node["name"]
+    # —— 内容签名：节点/边数据、主题、画布高度任一变化才重新生成 HTML ——
+    _sig = hashlib.md5(
+        json.dumps({"n": nodes, "l": links, "dark": is_dark, "h": height},
+                   ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    _cache_key = f"_graph_html_{key_suffix}"
+    _cached = st.session_state.get(_cache_key)
+    if _cached and _cached.get("sig") == _sig:
+        html = _cached["html"]
+        _iframe_h = _cached["iframe_h"]
+    else:
+        graph_bg = "#0b0e14" if is_dark else "#f8fafc"
+        graph_font = "#f1f5f9" if is_dark else "#0f172a"
+        net = PyvisNetwork(height=height, width="100%", directed=True,
+                           bgcolor=graph_bg, font_color=graph_font)
+        # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
+        net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}, "layout": {"improvedLayout": false}}')
 
-        # raw_text 节点特殊处理：label 显示"文本块"前缀
-        if node_type == "raw_text":
-            label = "文本块: " + _truncate_label(full_name, 5)
-        else:
-            label = _truncate_label(full_name, 10)
+        for node in nodes:
+            attrs = node.get("attributes", {})
+            node_type = attrs.get("type", "entity")
+            style = _get_node_style(node_type)
+            full_name = node["name"]
 
-        tooltip = _format_tooltip(full_name, attrs)
-        net.add_node(
-            full_name,
-            label=label,
-            color={"border": style["border"],
-                   "background": style["background"],
-                   "highlight": {"background": style["background"],
-                                 "border": style["border"]}},
-            shape=style["shape"],
-            size=style["size"],
-            title=tooltip,
-        )
+            # raw_text 节点特殊处理：label 显示"文本块"前缀
+            if node_type == "raw_text":
+                label = "文本块: " + _truncate_label(full_name, 5)
+            else:
+                label = _truncate_label(full_name, 10)
 
-    for link in links:
-        relation = link.get("relation", "")
-        category = _classify_relation(relation)
-        edge_color = GRAPH_THEME["edge_colors"][category]
-        label = _truncate_label(relation, 6)
-        tooltip = f"关系: {relation}\n分类: {category}"
-        net.add_edge(
-            link["source"], link["target"],
-            label=label,
-            color={"color": edge_color, "highlight": edge_color},
-            title=tooltip,
-        )
+            tooltip = _format_tooltip(full_name, attrs)
+            net.add_node(
+                full_name,
+                label=label,
+                color={"border": style["border"],
+                       "background": style["background"],
+                       "highlight": {"background": style["background"],
+                                     "border": style["border"]}},
+                shape=style["shape"],
+                size=style["size"],
+                title=tooltip,
+            )
 
-    try:
-        html = net.generate_html(notebook=False)
-        # 注入唯一标记触发 iframe 刷新
-        import uuid
-        unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
-        html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
-        # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
-        _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-        st.iframe(html, height=_iframe_h)
-    except Exception as e:
-        st.error(f"图谱渲染失败：{e}")
+        for link in links:
+            relation = link.get("relation", "")
+            category = _classify_relation(relation)
+            edge_color = GRAPH_THEME["edge_colors"][category]
+            label = _truncate_label(relation, 6)
+            tooltip = f"关系: {relation}\n分类: {category}"
+            net.add_edge(
+                link["source"], link["target"],
+                label=label,
+                color={"color": edge_color, "highlight": edge_color},
+                title=tooltip,
+            )
+
+        try:
+            html = net.generate_html(notebook=False)
+            # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
+            # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
+            html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
+            # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
+            _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
+            st.session_state[_cache_key] = {"sig": _sig, "html": html, "iframe_h": _iframe_h}
+        except Exception as e:
+            st.error(f"图谱渲染失败：{e}")
+            return
+
+    st.iframe(html, height=_iframe_h)
 
     # 渲染图例
     st.markdown(_build_graph_legend(), unsafe_allow_html=True)
