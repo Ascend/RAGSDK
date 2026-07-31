@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 from pymilvus import MilvusClient
 
-from mx_rag.document.splitter import MarkdownTextSplitter
+from mx_rag.document.splitter import MarkdownTextSplitter, MarkdownTableSplitter
 from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
 from mx_rag.retrievers import FullTextRetriever, Retriever
 from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
@@ -30,7 +30,6 @@ from sqlalchemy import URL, create_engine
 
 from mx_rag.embedding.service import TEIEmbedding
 from langchain_community.document_loaders import TextLoader
-from mx_rag.document.loader.csv_loader import CSVLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
@@ -42,7 +41,8 @@ from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file
-from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader, ImageLoader
+from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
+    XlsxLoader, PdfLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
 from mx_rag.graphrag.config_manager import ConfigManager
@@ -297,10 +297,11 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
     loader_mng.register_loader(loader_class=MarkdownLoader, file_types=[".md"])
     loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
-    loader_mng.register_loader(loader_class=ExcelLoader, file_types=[".xlsx", ".xls"])
+    loader_mng.register_loader(loader_class=XlsxLoader, file_types=[".xlsx"])
+    loader_mng.register_loader(loader_class=CsvLoader, file_types=[".csv"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
     loader_mng.register_loader(loader_class=PowerPointLoader, file_types=[".pptx"])
-    loader_mng.register_loader(loader_class=CSVLoader, file_types=[".csv"])
+
     # 图片 Loader（VLM 解析失败时的降级路径，以 base64 形式存储原图）
     loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
 
@@ -308,7 +309,7 @@ def get_loader_mng():
     # 通用文档切分器
     general_cfg = chunk_config.get("通用文档", {})
     loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
-                                 file_types=[".docx", ".txt", ".pdf", ".xlsx", ".xls", ".pptx"],
+                                 file_types=[".docx", ".txt", ".pdf",  ".pptx"],
                                  splitter_params={"separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
                                                     "chunk_size": general_cfg.get("chunk_size", 50),
                                                     "chunk_overlap": general_cfg.get("chunk_overlap", 0),
@@ -325,18 +326,15 @@ def get_loader_mng():
                                                     "chunk_overlap": md_cfg.get("chunk_overlap", 50),
                                                   }
                                  )
-    # CSV 切分器
+    # CSV XLSX 切分器
     csv_cfg = chunk_config.get("CSV", {})
-    loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
-                                 file_types=[".csv"],
-                                 splitter_params={"separator": csv_cfg.get("separator", "\n"),
+    loader_mng.register_splitter(splitter_class=MarkdownTableSplitter,
+                                 file_types=[".csv", ".xlsx"],
+                                 splitter_params={
                                                     "chunk_size": csv_cfg.get("chunk_size", 500),
-                                                    "chunk_overlap": csv_cfg.get("chunk_overlap", 50),
-                                                    "length_function": len,
-                                                    "is_separator_regex": csv_cfg.get("is_separator_regex", False)
+                                                    "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
                                                   }
                                  )
-
     return loader_mng
 
 
