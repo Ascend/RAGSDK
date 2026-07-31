@@ -1167,6 +1167,11 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
                           model_value: str, key_prefix: str) -> tuple:
     """渲染「服务URL + 模型名称 + 拉取模型按钮」组合，支持输入URL后自动加载并填充模型名称。
 
+    设计要点：
+    - 模型名称始终只渲染一个 text_input；点击「拉取模型」后通过 session_state
+      直接回写对应 key 的值并 rerun，使模型名自动填充到原输入框，不引入额外输入框。
+    - 「拉取模型」按钮仅显示一个刷新图标，无文字，按钮颜色随主题自适应。
+
     Args:
         label_url: URL 输入框标签
         label_model: 模型名称输入框标签
@@ -1177,57 +1182,49 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     Returns:
         (url_text, model_text) —— 用户输入/选择后的最新 URL 与模型名称
     """
-    cu, cb = st.columns([4, 1])
-    with cu:
-        url_text = st.text_input(label_url, value=url_value, key=f"{key_prefix}_url")
-    with cb:
-        st.markdown(
-            '<div style="height:1.85rem;"></div>',
-            unsafe_allow_html=True,
-        )
-        fetch_btn = st.button("🔄 拉取模型", key=f"{key_prefix}_fetch",
-                              use_container_width=True, help="输入服务URL后点击，自动加载可用模型列表")
-
-    # 拉取到的模型列表缓存（按 URL 缓存，避免重复请求）
-    fetched_key = f"_{key_prefix}_models"
+    model_key = f"{key_prefix}_model"
+    url_key = f"{key_prefix}_url"
+    fetched_key = f"_{key_prefix}_models"          # 拉取过的模型名列表缓存
     fetched_url_key = f"_{key_prefix}_fetched_url"
 
-    model_text = model_value
+    # —— 第 1 行：服务URL 输入框 + 小尺寸刷新按钮 ——
+    cu, cb = st.columns([14, 1])
+    with cu:
+        url_text = st.text_input(label_url, value=url_value, key=url_key)
+    with cb:
+        # 占位与 text_input 标题对齐，避免按钮浮动偏高
+        st.markdown(
+            '<div style="height:1.95rem;"></div>',
+            unsafe_allow_html=True,
+        )
+        # 仅保留刷新图标，去掉文字
+        fetch_btn = st.button("🔄", key=f"{key_prefix}_fetch",
+                              help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=False)
+
+    # —— 点击拉取：拉取模型列表，首个模型回写到 text_input 的 key ——
     if fetch_btn:
         models = _fetch_models(url_text)
         if models:
             st.session_state[fetched_key] = models
             st.session_state[fetched_url_key] = url_text
-            # 自动填充首个模型到输入框
-            model_text = models[0]
+            # 直接回写模型名输入框对应的 session_state，使其下次渲染自动填充
+            st.session_state[model_key] = models[0]
             st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
         else:
             st.session_state[fetched_key] = []
             st.session_state[fetched_url_key] = url_text
-            st.error(f"未拉取到模型列表，请检查服务URL是否可达（自动调用 /v1/models）")
+            st.error("未拉取到模型列表，请检查服务URL是否可达（自动调用 /v1/models）")
+        # 触发 rerun 使 session_state 回写值生效（填充到原输入框）
+        st.rerun()
 
-    # 若有缓存模型，提供下拉框选择并同步到输入框
+    # —— 第 2 行：单个模型名称输入框（唯一的模型输入框） ——
+    # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
     cached_models = st.session_state.get(fetched_key, [])
-    if cached_models:
-        # 当前模型不在列表中时，将其加入候选以保证可保留
-        options = list(cached_models)
-        if model_text and model_text not in options:
-            options.insert(0, model_text)
-        default_idx = options.index(model_text) if model_text in options else 0
-        cm1, cm2 = st.columns([2, 2])
-        with cm1:
-            sel = st.selectbox(
-                f"{label_model}（下拉选择已拉取模型）",
-                options=options, index=default_idx,
-                key=f"{key_prefix}_model_sel", label_visibility="collapsed",
-            )
-        with cm2:
-            model_text = st.text_input(
-                f"{label_model}（或手动输入）", value=sel, key=f"{key_prefix}_model",
-                label_visibility="collapsed",
-            )
-    else:
-        model_text = st.text_input(label_model, value=model_text, key=f"{key_prefix}_model")
+    _cur = st.session_state.get(model_key, model_value)
+    if not _cur and cached_models:
+        _cur = cached_models[0]
+    model_text = st.text_input(label_model, value=_cur, key=model_key,
+                               placeholder="点击 🔄 自动填充，或手动输入")
     return url_text, model_text
 
 
