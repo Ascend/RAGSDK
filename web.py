@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import requests
 import json
 import re
@@ -380,7 +381,7 @@ def inject_top_bar_buttons():
             if (hideBtn) {{ hideBtn.click(); }}
         }};
     </script>
-    """, height=0)
+    """)
 
 
 
@@ -1027,7 +1028,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 </head>
 <body></body>
 </html>
-""", height=0)
+""")
 
 
 API_BASE_DEFAULT = "http://localhost:8039"
@@ -1792,7 +1793,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
         html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
         # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
         _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-        st.html(html, height=_iframe_h)
+        components.html(html, height=_iframe_h)
     except Exception as e:
         st.error(f"图谱渲染失败：{e}")
 
