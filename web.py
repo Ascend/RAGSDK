@@ -1182,6 +1182,32 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     # —— 第 2 行：模型名称输入框 + 小尺寸刷新图标按钮 ——
     # 按钮与结果同处一行：点击后旁边的模型名称框立即填充，操作-结果反馈闭环更直观
     cu, cb = st.columns([6, 1])
+    with cb:
+        # 占位与 text_input 标题对齐
+        st.markdown('<div style="height:1.7rem;"></div>', unsafe_allow_html=True)
+        # 仅保留刷新图标（↻），无文字，use_container_width=True 确保图标可见
+        fetch_btn = st.button("↻", key=f"{key_prefix}_fetch",
+                              help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=True)
+
+    # —— 点击拉取：拉取模型列表，首个模型回写到 text_input 的 key ——
+    # 必须在模型名称输入框实例化之前回写 model_key（widget 实例化后禁止修改其
+    # session_state，否则抛 "cannot be modified after the widget ... is instantiated"），
+    # 因此本处理块放在 with cu: 之前执行
+    if fetch_btn:
+        models = _fetch_models(url_text)
+        if models:
+            st.session_state[fetched_key] = models
+            st.session_state[fetched_url_key] = url_text
+            # 直接回写模型名输入框对应的 session_state，使其下次渲染自动填充
+            st.session_state[model_key] = models[0]
+            st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
+        else:
+            st.session_state[fetched_key] = []
+            st.session_state[fetched_url_key] = url_text
+            st.error("未拉取到模型列表，请检查服务URL是否可达（自动调用 /v1/models）")
+        # 触发 rerun 使 session_state 回写值生效（填充到原输入框）
+        st.rerun()
+
     with cu:
         # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
         cached_models = st.session_state.get(fetched_key, [])
@@ -1197,28 +1223,6 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         if model_key not in st.session_state:
             _model_kwargs["value"] = _cur
         model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
-    with cb:
-        # 占位与 text_input 标题对齐
-        st.markdown('<div style="height:1.7rem;"></div>', unsafe_allow_html=True)
-        # 仅保留刷新图标（↻），无文字，use_container_width=True 确保图标可见
-        fetch_btn = st.button("↻", key=f"{key_prefix}_fetch",
-                              help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=True)
-
-    # —— 点击拉取：拉取模型列表，首个模型回写到 text_input 的 key ——
-    if fetch_btn:
-        models = _fetch_models(url_text)
-        if models:
-            st.session_state[fetched_key] = models
-            st.session_state[fetched_url_key] = url_text
-            # 直接回写模型名输入框对应的 session_state，使其下次渲染自动填充
-            st.session_state[model_key] = models[0]
-            st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
-        else:
-            st.session_state[fetched_key] = []
-            st.session_state[fetched_url_key] = url_text
-            st.error("未拉取到模型列表，请检查服务URL是否可达（自动调用 /v1/models）")
-        # 触发 rerun 使 session_state 回写值生效（填充到原输入框）
-        st.rerun()
 
     return url_text, model_text
 
