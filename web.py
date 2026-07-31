@@ -1,7 +1,10 @@
 import streamlit as st
-import streamlit.components.v1 as components
 import requests
+import json
+import re
 import time
+import threading
+import hashlib
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -132,24 +135,24 @@ def _truncate_label(text: str, max_len: int = 10) -> str:
 
 
 def _format_tooltip(node_name: str, attrs: dict) -> str:
-    """格式化节点 tooltip HTML，完整信息分层展示。
+    """格式化节点 tooltip 为纯文本。
 
-    注意：pyvis 将 title 传入 vis.js 时会进行 JSON 序列化，
-    HTML 中的双引号(style="...")会与 JSON 字符串边界冲突，
-    导致标签以纯文本形式显示。因此只使用无属性的基础 HTML 标签。
+    pyvis 将 title 传入 vis.js 时会进行 JSON 序列化，
+    HTML 标签（如 <b>、<br>、<hr>）会被转义为字面文本而非渲染。
+    因此使用纯文本 + 换行符（\\n）格式。
     """
     if not attrs:
-        return f"<b>{node_name}</b>"
+        return node_name
     node_type = attrs.get("type", "")
-    header = f"<b>[{node_type}]</b> <b>{node_name}</b>" if node_type else f"<b>{node_name}</b>"
+    header = f"[{node_type}] {node_name}" if node_type else node_name
     rows = []
     for k, v in attrs.items():
         # file_id 可能很长，截断显示
         if k == "file_id" and len(str(v)) > 80:
             v = str(v)[:80] + "…"
-        rows.append(f"{k}: {v}")
-    attrs_text = "<br>".join(rows)
-    return f"{header}<hr>{attrs_text}"
+        rows.append(f"  {k}: {v}")
+    attrs_text = "\n".join(rows)
+    return f"{header}\n{attrs_text}"
 
 
 def _classify_relation(relation: str) -> str:
@@ -168,7 +171,7 @@ def _get_node_style(node_type: str) -> dict:
 
 
 def _build_graph_legend() -> str:
-    """生成图谱图例 HTML。"""
+    """生成图谱图例 HTML（颜色随主题自适应：使用 CSS 变量）。"""
     # 节点类型图例
     node_items = []
     for ntype, style in GRAPH_THEME["node_colors"].items():
@@ -180,7 +183,7 @@ def _build_graph_legend() -> str:
         label = label_map.get(ntype, ntype)
         node_items.append(
             f'<span style="display:inline-flex;align-items:center;margin-right:16px;'
-            f'font-size:12px;color:{THEME["text_secondary"]};">'
+            f'font-size:12px;color:var(--text-secondary);">'
             f'<span style="display:inline-block;width:12px;height:12px;background:{color};'
             f'margin-right:4px;'
             f'{"border-radius:50%;" if shape == "dot" else "transform:rotate(45deg);" if shape == "diamond" else ""}'
@@ -196,45 +199,841 @@ def _build_graph_legend() -> str:
         label = edge_label_map.get(cat, cat)
         edge_items.append(
             f'<span style="display:inline-flex;align-items:center;margin-right:16px;'
-            f'font-size:12px;color:{THEME["text_secondary"]};">'
+            f'font-size:12px;color:var(--text-secondary);">'
             f'<span style="display:inline-block;width:16px;height:2px;background:{color};'
             f'margin-right:4px;"></span>{label}</span>'
         )
-    return (f'<div style="padding:8px 12px;background:{THEME["bg_subtle"]};'
-            f'border-radius:{THEME["radius_sm"]};margin-top:8px;">'
+    return (f'<div style="padding:8px 12px;background:var(--badge-bg);'
+            f'border:1px solid var(--border-color);'
+            f'border-radius:6px;margin-top:8px;">'
             f'<div style="margin-bottom:4px;">{"".join(node_items)}</div>'
             f'<div>{"".join(edge_items)}</div></div>')
 
 
-# ==================== 全局样式注入 ====================
-_GLOBAL_CSS = f"""
-<style>
-    /* 字体栈 */
-    .stApp {{
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-                     "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-    }}
-    /* 主标题层级 */
-    .stApp h1 {{ font-size: 28px; font-weight: 700; color: {THEME["text_primary"]}; }}
-    .stApp h2 {{ font-size: 22px; font-weight: 600; color: {THEME["text_primary"]}; }}
-    .stApp h3 {{ font-size: 18px; font-weight: 600; color: {THEME["text_primary"]}; }}
-    /* 卡片容器边框 */
-    .stApp .stContainer > div {{
-        border: 1px solid {THEME["border"]};
-        border-radius: {THEME["radius_md"]};
-        padding: 12px;
-    }}
-    /* 危险按钮红色 */
-    .stApp button[kind="primary"][data-baseweb="button"]:hover {{
-        border-color: {THEME["primary_hover"]};
-    }}
-</style>
-"""
+# ==================== 全局样式注入（已迁移至 inject_custom_css 主题系统） ====================
 
-st.set_page_config(page_title="江淮 GraphRAG 知识库", layout="wide")
+st.set_page_config(
+    page_title="江淮 GraphRAG 知识库系统",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-# 注入全局样式
-st.markdown(_GLOBAL_CSS, unsafe_allow_html=True)
+if "theme_mode" not in st.session_state:
+    st.session_state.theme_mode = "dark"
+
+
+# -----------------------------------------------------------------------------
+# JS 注入：左上角控制台按钮 + 右上角平齐圆形主题切换按钮
+# -----------------------------------------------------------------------------
+def inject_top_bar_buttons():
+    is_dark = st.session_state.theme_mode == "dark"
+
+    bg_color = "#161b22" if is_dark else "#ffffff"
+    text_color = "#f1f5f9" if is_dark else "#0f172a"
+    border_color = "#262d3d" if is_dark else "#e2e8f0"
+
+    # 两套主题变量值（用于主题切换按钮的 JS 端瞬时切换，避免切换卡顿）
+    _dark_vars = json.dumps({
+        "bg-main": "#0b0e14", "bg-card": "#161b22", "bg-input": "#0b0e14",
+        "bg-sidebar": "#11151c", "border-color": "#262d3d",
+        "text-primary": "#f1f5f9", "text-secondary": "#94a3b8", "text-muted": "#64748b",
+        "accent-color": "#3b82f6", "accent-44": "#3b82f644", "accent-55": "#3b82f655",
+        "badge-bg": "#0b0e14", "btn-hover-bg": "rgba(59, 130, 246, 0.1)",
+        "card-shadow": "0 4px 20px rgba(0, 0, 0, 0.25)",
+        "header-grad": "linear-gradient(180deg, #161b22 0%, #11151c 100%)", "btn-bg": "#1f242d",
+    })
+    _light_vars = json.dumps({
+        "bg-main": "#f8fafc", "bg-card": "#ffffff", "bg-input": "#ffffff",
+        "bg-sidebar": "#f1f5f9", "border-color": "#e2e8f0",
+        "text-primary": "#0f172a", "text-secondary": "#475569", "text-muted": "#94a3b8",
+        "accent-color": "#2563eb", "accent-44": "#2563eb44", "accent-55": "#2563eb55",
+        "badge-bg": "#f1f5f9", "btn-hover-bg": "rgba(37, 99, 235, 0.08)",
+        "card-shadow": "0 2px 12px rgba(0, 0, 0, 0.04)",
+        "header-grad": "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)", "btn-bg": "#ffffff",
+    })
+    vars_value_dark = _dark_vars
+    vars_value_light = _light_vars
+
+    # 用于初始渲染时为 :root 打上当前主题标记，供 JS 端识别"当前是否夜间"
+    _initial_mode = "dark" if is_dark else "light"
+
+    # 太阳/月亮 SVG 图标
+    sun_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>"""
+    moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
+    icon_svg = sun_svg if is_dark else moon_svg
+
+    st.iframe(f"""
+    <style>html,body{{margin:0;padding:0;overflow:hidden;background:transparent;}}</style>
+    <script>
+        const parentDoc = window.parent.document;
+        const root = parentDoc.documentElement;
+
+        // 1. 左上角控制台按钮
+        let sidebarBtn = parentDoc.getElementById('custom-sidebar-toggle-btn');
+        if (!sidebarBtn) {{
+            sidebarBtn = parentDoc.createElement('button');
+            sidebarBtn.id = 'custom-sidebar-toggle-btn';
+            sidebarBtn.innerHTML = `
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;vertical-align:middle;"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+                <span>控制台</span>
+            `;
+            parentDoc.body.appendChild(sidebarBtn);
+        }}
+        sidebarBtn.style.cssText = `
+            position: fixed;
+            top: 14px;
+            left: 16px;
+            z-index: 999999;
+            background-color: var(--bg-card);
+            color: var(--text-primary);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            padding: 6px 14px;
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0.03em;
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+            display: flex;
+            align-items: center;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        `;
+        sidebarBtn.onclick = () => {{
+            const selectors = [
+                '[data-testid="stSidebarCollapsedControl"] button',
+                '[data-testid="stSidebarCollapseButton"] button',
+                'button[aria-label="Expand sidebar"]',
+                'button[aria-label="Close sidebar"]',
+                '[data-testid="stHeader"] button'
+            ];
+            for (const selector of selectors) {{
+                const nativeBtn = parentDoc.querySelector(selector);
+                if (nativeBtn) {{
+                    nativeBtn.click();
+                    break;
+                }}
+            }}
+        }};
+
+        // 2. 右上角圆形主题切换按钮
+        let themeBtn = parentDoc.getElementById('custom-theme-toggle-btn');
+        if (!themeBtn) {{
+            themeBtn = parentDoc.createElement('button');
+            themeBtn.id = 'custom-theme-toggle-btn';
+            parentDoc.body.appendChild(themeBtn);
+        }}
+        themeBtn.innerHTML = `{icon_svg}`;
+        themeBtn.title = "{'切换至日间模式' if is_dark else '切换至夜间模式'}";
+        themeBtn.style.cssText = `
+            position: fixed;
+            top: 14px;
+            right: 20px;
+            z-index: 999999;
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background-color: var(--bg-card);
+            color: var(--text-primary);
+            border: 1px solid var(--border-color);
+            cursor: pointer;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+        `;
+        themeBtn.onmouseover = () => {{
+            themeBtn.style.borderColor = 'var(--accent-color)';
+            themeBtn.style.color = 'var(--accent-color)';
+        }};
+        themeBtn.onmouseout = () => {{
+            themeBtn.style.borderColor = 'var(--border-color)';
+            themeBtn.style.color = 'var(--text-primary)';
+        }};
+
+        // 隐藏触发器按钮
+        const hideBtn = (function() {{
+            const buttons = parentDoc.querySelectorAll('button');
+            for (const btn of buttons) {{
+                if (btn.innerText && btn.innerText.trim() === 'toggle_theme_trigger_btn') {{
+                    btn.style.position = 'absolute';
+                    btn.style.top = '-9999px';
+                    btn.style.left = '-9999px';
+                    btn.style.opacity = '0';
+                    btn.style.pointerEvents = 'none';
+                    return btn;
+                }}
+            }}
+            return null;
+        }})();
+
+        themeBtn.onclick = () => {{
+            // 先立即在 JS 端切换 CSS 变量（实现瞬时丝滑切换，不等 rerun）
+            const isDarkNow = parentDoc.documentElement.getAttribute('data-theme-mode') === 'dark';
+            const nextIsDark = !isDarkNow;
+            const darkVars = {vars_value_dark};
+            const lightVars = {vars_value_light};
+            const nextVars = nextIsDark ? darkVars : lightVars;
+            for (const k in nextVars) {{ root.style.setProperty('--' + k, nextVars[k]); }}
+            parentDoc.documentElement.setAttribute('data-theme-mode', nextIsDark ? 'dark' : 'light');
+            // 再触发 Streamlit rerun 同步 session_state（状态一致性）
+            if (hideBtn) {{ hideBtn.click(); }}
+        }};
+    </script>
+    """, height=1, width=1, tab_index=-1)
+
+
+
+# -----------------------------------------------------------------------------
+# 日/夜间模式 CSS —— CSS 自定义属性 + JS 动态切换变量值
+#    核心思路：CSS 规则一次注入（用 var() 引用动态变量），
+#    主题切换时 JS 只更新 :root 上的 CSS 变量值，无需重新注入样式。
+# -----------------------------------------------------------------------------
+def inject_custom_css():
+    is_dark = st.session_state.theme_mode == "dark"
+
+    # -- CSS 规则（只使用 var() 占位，永不硬编码颜色值）------------------------
+    css_content = """/* 全局背景与文字 */
+[data-testid="stAppViewContainer"] {
+    background-color: var(--bg-main) !important;
+    color: var(--text-primary) !important;
+}
+[data-testid="stDecoration"], [data-testid="stToolbar"], footer {
+    display: none !important;
+}
+[data-testid="stHeader"], .stAppHeader {
+    background: transparent !important;
+}
+
+/* 隐藏原生折叠按钮 */
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stSidebarCollapsedControl"] {
+    opacity: 0 !important;
+    pointer-events: none !important;
+}
+
+/* 主画布边距 */
+.main .block-container {
+    padding-top: 3.6rem !important;
+    padding-bottom: 3rem !important;
+    max-width: 1280px;
+}
+
+/* 卡片容器 */
+[data-testid="stVerticalBlockBorderWrapper"] {
+    border: 1px solid var(--border-color) !important;
+    border-radius: 8px !important;
+    box-shadow: var(--card-shadow) !important;
+    background-color: var(--bg-card) !important;
+    padding: 1.25rem !important;
+    margin-bottom: 0.85rem !important;
+    transition: border-color 0.2s ease;
+}
+[data-testid="stVerticalBlockBorderWrapper"]:hover {
+    border-color: var(--accent-color) !important;
+}
+
+/* 侧边栏样式 */
+[data-testid="stSidebar"] {
+    background-color: var(--bg-sidebar) !important;
+    border-right: 1px solid var(--border-color) !important;
+}
+.sidebar-brand {
+    padding-left: 80px;
+    padding-bottom: 1rem;
+    margin-bottom: 1.25rem;
+    border-bottom: 1px solid var(--border-color);
+}
+.sidebar-brand-title {
+    font-size: 0.875rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+.sidebar-brand-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+/* Header Dash Card 统一样式 */
+.brand-header-card {
+    background: var(--header-grad);
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    padding: 1.25rem 1.5rem;
+    margin-bottom: 1.25rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.brand-title-group {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.brand-icon {
+    width: 38px;
+    height: 38px;
+    background: var(--btn-hover-bg);
+    border: 1px solid var(--accent-44);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--accent-color);
+}
+.brand-title {
+    font-size: 1.2rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    margin: 0;
+}
+.brand-subtitle {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+    margin-top: 2px;
+}
+.metric-badge-group {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+}
+.metric-badge {
+    background: var(--badge-bg);
+    border: 1px solid var(--border-color);
+    border-radius: 6px;
+    padding: 6px 14px;
+    min-width: 90px;
+}
+.metric-badge .num {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.1;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.metric-badge .label {
+    font-size: 0.65rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    margin-top: 3px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: #10b981;
+    box-shadow: 0 0 8px #10b981;
+}
+
+/* Tab 选项卡卡片 */
+[data-testid="stTab"] {
+    font-size: 0.85rem !important;
+    font-weight: 600 !important;
+    color: var(--text-secondary) !important;
+    padding: 6px 16px !important;
+    border-radius: 6px !important;
+    border: 1px solid transparent !important;
+    background-color: transparent !important;
+    transition: all 0.15s ease;
+}
+[data-testid="stTab"][aria-selected="true"] {
+    color: var(--accent-color) !important;
+    background-color: var(--btn-hover-bg) !important;
+    border-color: var(--accent-55) !important;
+}
+
+/* =====================================================================
+   修复：精准定位并强制同步输入框/下拉框在日间/夜间模式下的颜色
+   ===================================================================== */
+
+/* 1. BaseWeb 输入/文本域容器 */
+div[data-baseweb="input"],
+div[data-baseweb="base-input"],
+div[data-baseweb="textarea"] {
+    background-color: var(--bg-input) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 6px !important;
+}
+
+/* 2. 强制覆盖底层 input/textarea 文字颜色 */
+div[data-baseweb="base-input"] input,
+div[data-baseweb="base-input"] div,
+div[data-baseweb="textarea"] textarea,
+[data-testid="stSelectbox"] input,
+[data-testid="stMultiselect"] input {
+    background-color: transparent !important;
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+div[data-baseweb="base-input"] input::placeholder,
+div[data-baseweb="textarea"] textarea::placeholder {
+    color: var(--text-muted) !important;
+}
+
+/* ---- 文本输入框 ---- */
+[data-testid="stTextInput"] {
+    border-color: var(--border-color) !important;
+}
+[data-testid="stTextInput"] div[data-baseweb="base-input"] {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stTextInput"] label {
+    color: var(--text-primary) !important;
+}
+
+/* ---- 下拉选择框（覆盖 BaseWeb Select 全嵌套层级）---- */
+[data-testid="stSelectbox"] {
+    border-color: var(--border-color) !important;
+}
+[data-testid="stSelectbox"] > div {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stSelectbox"] [data-baseweb="select"] {
+    background-color: var(--bg-input) !important;
+}
+[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stSelectbox"] [data-baseweb="select"] span,
+[data-testid="stSelectbox"] [data-baseweb="select"] div {
+    color: var(--text-primary) !important;
+}
+[data-testid="stSelectbox"] [data-baseweb="select"] input {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+[data-testid="stSelectbox"] [data-baseweb="select"] svg {
+    fill: var(--text-primary) !important;
+    color: var(--text-primary) !important;
+}
+
+/* ---- 多选下拉框 ---- */
+[data-testid="stMultiselect"] {
+    border-color: var(--border-color) !important;
+}
+[data-testid="stMultiselect"] > div {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stMultiselect"] [data-baseweb="select"] {
+    background-color: var(--bg-input) !important;
+}
+[data-testid="stMultiselect"] [data-baseweb="select"] > div {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stMultiselect"] [data-baseweb="select"] span,
+[data-testid="stMultiselect"] [data-baseweb="select"] div {
+    color: var(--text-primary) !important;
+}
+[data-testid="stMultiselect"] [data-baseweb="select"] input {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+/* 多选标签 */
+span[data-baseweb="tag"] {
+    background-color: var(--btn-hover-bg) !important;
+    border: 1px solid var(--accent-44) !important;
+    border-radius: 4px !important;
+}
+span[data-baseweb="tag"] span {
+    color: var(--accent-color) !important;
+}
+
+/* 下拉菜单面板（portal 层，全局匹配） */
+div[data-baseweb="popover"], ul[role="listbox"], div[data-baseweb="menu"] {
+    background-color: var(--bg-card) !important;
+    border: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+}
+div[data-baseweb="popover"] div {
+    color: var(--text-primary) !important;
+}
+li[role="option"] {
+    background-color: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+}
+li[role="option"]:hover, li[role="option"][aria-selected="true"] {
+    background-color: var(--btn-hover-bg) !important;
+    color: var(--accent-color) !important;
+}
+
+/* ---- 文本输入框 (React Aria / stTextInput 1.6+ 真实结构) ---- */
+[data-testid="stTextInput"] [data-testid="stTextInputRootElement"] {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stTextInput"] [data-testid="stTextInputRootElement"]:focus-within {
+    border-color: var(--accent-color) !important;
+}
+[data-testid="stTextInput"] input {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+[data-testid="stTextInput"] input::placeholder {
+    color: var(--text-muted) !important;
+    -webkit-text-fill-color: var(--text-muted) !important;
+}
+
+/* ---- 下拉选择框 (React Aria / .react-aria-ComboBox 真实结构) ---- */
+[data-testid="stSelectbox"] .react-aria-ComboBox > div {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stSelectbox"] .react-aria-ComboBox > div:focus-within {
+    border-color: var(--accent-color) !important;
+}
+[data-testid="stSelectbox"] input {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+/* ---- 多选下拉框 (stMultiSelect 真实结构) ---- */
+[data-testid="stMultiSelect"] > div > div > div:has(input) {
+    background-color: var(--bg-input) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stMultiSelect"] > div > div > div:has(input):focus-within {
+    border-color: var(--accent-color) !important;
+}
+[data-testid="stMultiSelect"] input {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+[data-testid="stMultiSelect"] input::placeholder {
+    color: var(--text-muted) !important;
+    -webkit-text-fill-color: var(--text-muted) !important;
+}
+
+/* ---- 下拉选项弹出面板 (portal 层 [role="listbox"] 真实结构) ---- */
+[role="listbox"] {
+    background-color: var(--bg-card) !important;
+}
+:has(> [role="listbox"]) {
+    background-color: var(--bg-card) !important;
+    border: 1px solid var(--border-color) !important;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15) !important;
+}
+[role="listbox"] [role="option"] {
+    background-color: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+}
+[role="listbox"] [role="option"][aria-selected="true"],
+[role="listbox"] [role="option"]:hover {
+    background-color: var(--btn-hover-bg) !important;
+    color: var(--accent-color) !important;
+}
+
+/* ---- 文件拖拽框 ---- */
+[data-testid="stFileUploader"] section {
+    background-color: var(--bg-input) !important;
+    border: 1px dashed var(--border-color) !important;
+    border-radius: 8px !important;
+}
+[data-testid="stFileUploader"] section * {
+    color: var(--text-secondary) !important;
+}
+[data-testid="stFileUploader"] section button {
+    background-color: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+}
+[data-testid="stFileUploader"] section button:hover {
+    border-color: var(--accent-color) !important;
+    color: var(--accent-color) !important;
+}
+
+/* ---- 单选框组件 ---- */
+[data-testid="stRadio"] label {
+    color: var(--text-primary) !important;
+}
+[data-testid="stRadio"] div[role="radiogroup"] > label {
+    background-color: transparent !important;
+}
+
+/* ---- 气泡框 ---- */
+div[data-testid="stPopoverBody"] {
+    background-color: var(--bg-card) !important;
+    border: 1px solid var(--border-color) !important;
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15) !important;
+}
+
+/* ---- 按钮组件 ----
+   注意：带 help 的按钮（如「拉取模型」↻ 按钮）会被 BaseWeb Tooltip 包裹层
+   插入 .stButton 与 <button> 之间，必须用后代选择器 .stButton button，
+   否则按钮不受主题控制、日间模式下仍为内置暗色背景。 */
+.stButton button {
+    border-radius: 6px !important;
+    font-weight: 600 !important;
+    font-size: 0.85rem !important;
+    background-color: var(--btn-bg) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+    transition: all 0.15s ease !important;
+}
+.stButton button:hover {
+    border-color: var(--accent-color) !important;
+    color: var(--accent-color) !important;
+    background-color: var(--btn-hover-bg) !important;
+}
+.stButton button[kind="primary"] {
+    background-color: var(--accent-color) !important;
+    color: #ffffff !important;
+    border: none !important;
+}
+
+/* ---- Markdown 文案强制颜色映射 ---- */
+.stMarkdown, .stMarkdown p, label, .stLabel p {
+    color: var(--text-primary) !important;
+}
+.stCaption, .stCaption p {
+    color: var(--text-muted) !important;
+}
+
+/* ---- 滑块 (Slider) 组件 ---- */
+[data-testid="stSlider"] label {
+    color: var(--text-primary) !important;
+}
+
+/* ---- Expander 展开组件 ---- */
+[data-testid="stExpander"] {
+    background-color: var(--bg-card) !important;
+    border: 1px solid var(--border-color) !important;
+    color: var(--text-primary) !important;
+}
+/* 折叠栏标题栏（日间模式下 emotion 硬编码夜间背景，强制覆盖为卡片底色 + 主题文字色） */
+[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"],
+[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"]:hover,
+[data-testid="stExpander"] details > summary {
+    background-color: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"] span,
+[data-testid="stExpander"] [data-testid="StyledExpanderText"] span,
+[data-testid="stExpander"] details > summary span {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+/* ---- 复选框标签（修日间模式白字与白底融合问题） ---- */
+[data-testid="stCheckbox"] label,
+[data-testid="stCheckbox"] label p,
+[data-testid="stCheckbox"] label span {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+
+/* ---- 文件片段内容自适应：过长文本换行/缩小，过宽表格可滚动不溢出 ---- */
+[data-testid="stExpander"] .stMarkdown,
+[data-testid="stExpander"] [data-testid="stMarkdownContainer"] {
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    max-width: 100% !important;
+}
+[data-testid="stExpander"] .stMarkdown p {
+    word-break: break-word !important;
+    white-space: pre-wrap !important;
+    overflow-wrap: anywhere !important;
+    font-size: 0.85rem !important;
+    line-height: 1.5 !important;
+}
+[data-testid="stExpander"] .stMarkdown table {
+    max-width: 100% !important;
+    table-layout: auto !important;
+    display: block !important;
+    overflow-x: auto !important;
+    border-collapse: collapse !important;
+}
+[data-testid="stExpander"] .stMarkdown table th,
+[data-testid="stExpander"] .stMarkdown table td {
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+    padding: 4px 8px !important;
+    font-size: 0.8rem !important;
+    white-space: nowrap !important;
+}
+[data-testid="stExpander"] [data-testid="stCodeBlock"],
+[data-testid="stExpander"] pre {
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+    overflow-wrap: anywhere !important;
+    max-width: 100% !important;
+}
+
+/* ---- 主题切换平滑过渡（仅主容器颜色变化，0.15s 短过渡避免卡顿） ---- */
+[data-testid="stAppViewContainer"],
+[data-testid="stSidebar"] {
+    transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease !important;
+}
+
+/* ==== 按钮背景强制覆盖（修复日间模式按钮仍为黑色）==== */
+.stButton button:not([kind="primary"]) {
+    background-color: var(--btn-bg) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--border-color) !important;
+}
+
+/* =====================================================================
+   二次修复：精准同步单选/内联代码/Popover按钮/虚拟下拉面板主题色
+   ===================================================================== */
+
+/* ---- 单选框选项文字（实为 <p>，emotion 硬编码夜间色） ---- */
+[data-testid="stRadio"] p,
+[data-testid="stRadio"] [data-testid="stRadioOption"] p,
+[data-testid="stRadio"] [data-testid="stWidgetLabel"] p {
+    color: var(--text-primary) !important;
+}
+
+/* ---- Markdown 内联代码（如画布标题中的 `xxx.pdf`）背景硬编码夜间色 ---- */
+:not(pre) > code {
+    background-color: var(--badge-bg) !important;
+    color: var(--accent-color) !important;
+    padding: 0.1em 0.35em !important;
+    border-radius: 3px !important;
+    border: 1px solid var(--border-color) !important;
+}
+
+/* ---- Popover 触发按钮（清除当前文档节点 / 重置整库数据库） ---- */
+button[data-testid="stPopoverButton"],
+[data-testid="stPopoverButton"] button {
+    background-color: var(--btn-bg) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+}
+button[data-testid="stPopoverButton"]:hover,
+[data-testid="stPopoverButton"] button:hover {
+    background-color: var(--btn-hover-bg) !important;
+    border-color: var(--accent-color) !important;
+    color: var(--accent-color) !important;
+}
+
+/* ---- 下拉框虚拟滚动弹出面板（ul[data-testid="stSelectboxVirtualDropdown"] 及其包裹层） ----
+   该面板被 portal 直挂到 body 下，且每一层包裹 div 仅包含此弹层，
+   故可用 :has() 安全命中全部包裹层，不影响应用主体其它容器。 */
+[data-testid="stSelectboxVirtualDropdown"],
+div:has([data-testid="stSelectboxVirtualDropdown"]) {
+    background-color: var(--bg-card) !important;
+    border-color: var(--border-color) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"],
+[data-testid="stSelectboxVirtualDropdown"] li {
+    background-color: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+}
+[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
+[data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"],
+[data-testid="stSelectboxVirtualDropdown"] li:hover {
+    background-color: var(--btn-hover-bg) !important;
+    color: var(--accent-color) !important;
+}
+
+/* ==== rerun 期间去除整片灰幕，保留 spinner（不设置额外 transforms 避免卡顿） ==== */
+[data-testid="stAppViewContainer"] [aria-busy="true"],
+[data-testid="stMain"] [aria-busy="true"] {
+    background: transparent !important;
+}
+[data-testid="stMain"]::before,
+[data-testid="stAppViewContainer"]::before {
+    background: transparent !important;
+}
+[data-testid="stSpinnerContainer"],
+[data-testid="stStatusContainer"],
+.stSpinner {
+    background: transparent !important;
+}"""
+
+    # -- 两套 CSS 变量值 ------------------------------------------------
+    if is_dark:
+        vars_value = {
+            "bg-main":       "#0b0e14",
+            "bg-card":       "#161b22",
+            "bg-input":      "#0b0e14",
+            "bg-sidebar":    "#11151c",
+            "border-color":  "#262d3d",
+            "text-primary":  "#f1f5f9",
+            "text-secondary":"#94a3b8",
+            "text-muted":    "#64748b",
+            "accent-color":  "#3b82f6",
+            "accent-44":     "#3b82f644",
+            "accent-55":     "#3b82f655",
+            "badge-bg":      "#0b0e14",
+            "btn-hover-bg":  "rgba(59, 130, 246, 0.1)",
+            "card-shadow":   "0 4px 20px rgba(0, 0, 0, 0.25)",
+            "header-grad":   "linear-gradient(180deg, #161b22 0%, #11151c 100%)",
+            "btn-bg":        "#1f242d",
+        }
+    else:
+        vars_value = {
+            "bg-main":       "#f8fafc",
+            "bg-card":       "#ffffff",
+            "bg-input":      "#ffffff",
+            "bg-sidebar":    "#f1f5f9",
+            "border-color":  "#e2e8f0",
+            "text-primary":  "#0f172a",
+            "text-secondary":"#475569",
+            "text-muted":    "#94a3b8",
+            "accent-color":  "#2563eb",
+            "accent-44":     "#2563eb44",
+            "accent-55":     "#2563eb55",
+            "badge-bg":      "#f1f5f9",
+            "btn-hover-bg":  "rgba(37, 99, 235, 0.08)",
+            "card-shadow":   "0 2px 12px rgba(0, 0, 0, 0.04)",
+            "header-grad":   "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)",
+            "btn-bg":        "#ffffff",
+        }
+
+    # -- 注入：只创建一次 <style>，每次 run 仅更新 CSS 变量值 -------------------
+    escaped_css = css_content.replace("\\", "\\\\").replace("`", "\\`")
+    vars_json   = json.dumps(vars_value)
+    mode_str    = json.dumps("dark" if is_dark else "light")
+
+    st.iframe(f"""<!DOCTYPE html>
+<html>
+<head>
+<script>
+(function() {{
+    var parentDoc = window.parent.document;
+    var root = parentDoc.documentElement;
+
+    // 1. 仅首次创建 <style> 标签（CSS 规则不包含硬编码颜色，永远有效）
+    var styleId = 'custom-theme-css-v2';
+    var styleEl = parentDoc.getElementById(styleId);
+    if (!styleEl) {{
+        styleEl = parentDoc.createElement('style');
+        styleEl.id = styleId;
+        styleEl.textContent = `{escaped_css}`;
+        parentDoc.head.appendChild(styleEl);
+    }}
+
+    // 2. 每次 run 都更新 :root 上的 CSS 自定义属性值（实现主题切换）
+    var vars = {vars_json};
+    for (var key in vars) {{
+        root.style.setProperty('--' + key, vars[key]);
+    }}
+    // 同步 :root 主题标记，供主题按钮的 JS 端瞬时切换识别当前模式
+    root.setAttribute('data-theme-mode', {mode_str});
+}})();
+</script>
+</head>
+<body></body>
+</html>
+""", height=1, width=1, tab_index=-1)
+
 
 API_BASE_DEFAULT = "http://localhost:8039"
 UPLOAD_TIMEOUT = 3600
@@ -254,6 +1053,10 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     url = f"{api_base()}{path}"
     try:
         resp = get_session().request(method, url, timeout=kwargs.pop("timeout", 60), **kwargs)
+        # 修复中文乱码：requests 默认在 Content-Type 未指定 charset 时使用 ISO-8859-1，
+        # 导致 resp.json()/resp.text 中文乱码。统一强制 UTF-8 解码。
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
         return resp
     except requests.exceptions.ConnectionError:
         st.error(f"无法连接到后端服务：{url}\n请检查：\n"
@@ -272,15 +1075,19 @@ def _load_knowledge_list():
     resp = request("POST", "/list_knowledge_bases", timeout=30)
     if resp is None:
         st.session_state["kb_list"] = []
+        st.session_state["_kb_list_load_ok"] = False
         return
     if resp.status_code < 300:
         try:
             data = resp.json()
             st.session_state["kb_list"] = data.get("knowledge_bases", [])
+            st.session_state["_kb_list_load_ok"] = True
         except ValueError:
             st.session_state["kb_list"] = []
+            st.session_state["_kb_list_load_ok"] = False
     else:
         st.session_state["kb_list"] = []
+        st.session_state["_kb_list_load_ok"] = False
 
 
 def get_knowledge_name() -> str:
@@ -288,9 +1095,197 @@ def get_knowledge_name() -> str:
     return (st.session_state.get("knowledge_name") or "").strip()
 
 
+def _resolve_models_url(base_url: str) -> str:
+    """将 OpenAI 兼容的服务地址（/v1/chat/completions、/v1/embeddings、/v1/rerank 等）
+    统一规整为查询模型列表的 /v1/models 端点。
+    """
+    url = (base_url or "").strip().rstrip("/")
+    if not url:
+        return ""
+    # 已是 /v1/models 直接返回
+    if url.endswith("/v1/models"):
+        return url
+    # 替换常见推断端点为 /v1/models
+    for seg in ("/chat/completions", "/embeddings", "/rerank", "/completions"):
+        idx = url.find(seg)
+        if idx != -1 and url[: idx].endswith("/v1"):
+            return url[: idx] + "/models"
+    # 仅含 /v1 的情况：补 /models
+    if url.endswith("/v1"):
+        return url + "/models"
+    # 末尾 /v1/xx 形式：截断到 /v1 后补 /models
+    import re as _re
+    m = _re.search(r"(/v1)(/.*)?$", url)
+    if m:
+        return url[: m.start() + 3] + "/models"
+    return url.rstrip("/") + "/v1/models"
+
+
+def _fetch_models(base_url: str, timeout: int = 8) -> Optional[list]:
+    """从 OpenAI 兼容服务拉取可用模型名称列表；失败返回 None。"""
+    models_url = _resolve_models_url(base_url)
+    if not models_url:
+        return None
+    try:
+        resp = get_session().get(models_url, timeout=timeout)
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
+        if resp.status_code < 300:
+            data = resp.json()
+            items = data.get("data", []) if isinstance(data, dict) else data
+            names = []
+            for it in items:
+                if isinstance(it, dict):
+                    n = it.get("id") or it.get("model") or it.get("name")
+                    if n:
+                        names.append(str(n))
+                elif isinstance(it, str):
+                    names.append(it)
+            return names
+        return None
+    except Exception:
+        return None
+
+
+def _model_autoload_field(label_url: str, label_model: str, url_value: str,
+                          model_value: str, key_prefix: str) -> tuple:
+    """渲染「服务URL + 模型名称 + 拉取模型按钮」组合，支持输入URL后自动加载并填充模型名称。
+
+    设计要点：
+    - 模型名称始终只渲染一个 text_input；点击「拉取模型」后通过 session_state
+      直接回写对应 key 的值并 rerun，使模型名自动填充到原输入框，不引入额外输入框。
+    - 「拉取模型」按钮仅显示一个刷新图标，无文字，按钮颜色随主题自适应。
+
+    Args:
+        label_url: URL 输入框标签
+        label_model: 模型名称输入框标签
+        url_value: URL 当前值
+        model_value: 模型名称当前值
+        key_prefix: 组件 key 前缀（保证唯一）
+
+    Returns:
+        (url_text, model_text) —— 用户输入/选择后的最新 URL 与模型名称
+    """
+    model_key = f"{key_prefix}_model"
+    url_key = f"{key_prefix}_url"
+    fetched_key = f"_{key_prefix}_models"          # 拉取过的模型名列表缓存
+    fetched_url_key = f"_{key_prefix}_fetched_url"
+
+    # —— 第 1 行：服务URL 输入框（全宽） ——
+    # 仅当 key 尚未写入 session_state 时传 value=：避免任何 rerun 把用户手动输入的
+    # URL 覆盖回配置旧值（与下方模型名称框的条件传值规则保持一致）
+    _url_kwargs = {}
+    if url_key not in st.session_state:
+        _url_kwargs["value"] = url_value
+    url_text = st.text_input(label_url, key=url_key, **_url_kwargs)
+
+    # —— 第 2 行：模型名称输入框 + 小尺寸刷新图标按钮 ——
+    # 按钮与结果同处一行：点击后旁边的模型名称框立即填充，操作-结果反馈闭环更直观
+    cu, cb = st.columns([6, 1])
+    with cb:
+        # 占位与 text_input 标题对齐
+        st.markdown('<div style="height:1.7rem;"></div>', unsafe_allow_html=True)
+        # 仅保留刷新图标（↻），无文字，use_container_width=True 确保图标可见
+        fetch_btn = st.button("↻", key=f"{key_prefix}_fetch",
+                              help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=True)
+
+    # —— 点击拉取：拉取模型列表，首个模型回写到 text_input 的 key ——
+    # 必须在模型名称输入框实例化之前回写 model_key（widget 实例化后禁止修改其
+    # session_state，否则抛 "cannot be modified after the widget ... is instantiated"），
+    # 因此本处理块放在 with cu: 之前执行
+    if fetch_btn:
+        models = _fetch_models(url_text)
+        if models:
+            st.session_state[fetched_key] = models
+            st.session_state[fetched_url_key] = url_text
+            # 直接回写模型名输入框对应的 session_state，使其下次渲染自动填充
+            st.session_state[model_key] = models[0]
+            st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
+        else:
+            st.session_state[fetched_key] = []
+            st.session_state[fetched_url_key] = url_text
+            st.error("未拉取到模型列表，请检查服务URL是否可达（自动调用 /v1/models）")
+        # 触发 rerun 使 session_state 回写值生效（填充到原输入框）
+        st.rerun()
+
+    with cu:
+        # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
+        cached_models = st.session_state.get(fetched_key, [])
+        _cur = st.session_state.get(model_key, model_value)
+        if not _cur and cached_models:
+            _cur = cached_models[0]
+        # 仅当 key 尚未写入 session_state 时传 value=：
+        # 「拉取模型」通过 Session State API 回写 model_key 后，若仍同时传 value=
+        # 会触发 "created with a default value but also had its value set via the
+        # Session State API" 警告；条件传值行为与之前完全一致（session_state 值优先），
+        # 仅消除重复赋值警告、保证用户手动输入不被覆盖。
+        _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
+        if model_key not in st.session_state:
+            _model_kwargs["value"] = _cur
+        model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
+
+    return url_text, model_text
+
+
+def _get_config_cached(timeout: int = 10) -> dict:
+    """统一从后端拉取一次 /get_config 并缓存到 session_state，避免多个配置面板各自重复请求后端，
+    显著降低首屏加载耗时与后端不可达时的串行超时等待。返回完整配置 dict（空 dict 表示未拉取/失败）。"""
+    if "_init_config" not in st.session_state:
+        cfg = {}
+        try:
+            resp = request("POST", "/get_config", timeout=timeout)
+            if resp and resp.status_code < 300:
+                cfg = resp.json() or {}
+        except Exception:
+            cfg = {}
+        st.session_state["_init_config"] = cfg
+    return st.session_state.get("_init_config", {})
+
+
+def _get_chunk_config_cached(timeout: int = 10) -> dict:
+    """统一拉取并缓存 /get_chunk_config（避免多 rerun 重复请求）。"""
+    if "_init_chunk_config" not in st.session_state:
+        cfg = {}
+        try:
+            resp = request("POST", "/get_chunk_config", timeout=timeout)
+            if resp and resp.status_code < 300:
+                cfg = resp.json().get("splitters", {}) if isinstance(resp.json(), dict) else {}
+        except Exception:
+            cfg = {}
+        st.session_state["_init_chunk_config"] = cfg
+    return st.session_state.get("_init_chunk_config", {})
+
+
+def _get_prompts_cached(timeout: int = 10) -> dict:
+    """统一拉取并缓存 /get_prompts（避免多 rerun 重复请求）。"""
+    if "_init_prompts_config" not in st.session_state:
+        cfg = {}
+        try:
+            resp = request("POST", "/get_prompts", timeout=timeout)
+            if resp and resp.status_code < 300:
+                cfg = resp.json() if isinstance(resp.json(), dict) else {}
+        except Exception:
+            cfg = {}
+        st.session_state["_init_prompts_config"] = cfg
+    return st.session_state.get("_init_prompts_config", {})
+
+
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
-    st.markdown(f'{icon_md("settings", 22, THEME["text_primary"])}**服务配置**', unsafe_allow_html=True)
+    # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
+    _is_dark = st.session_state.get("theme_mode", "dark") == "dark"
+    _btn_bg = "#1f242d" if _is_dark else "#ffffff"
+    _btn_text = "#f1f5f9" if _is_dark else "#0f172a"
+    _btn_border = "#262d3d" if _is_dark else "#e2e8f0"
+    st.markdown(f"""<style>
+    .stButton button[kind="secondary"] {{
+        background-color: {_btn_bg} !important;
+        color: {_btn_text} !important;
+        border-color: {_btn_border} !important;
+    }}
+    </style>""", unsafe_allow_html=True)
+
+    st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
     )
@@ -318,13 +1313,272 @@ with st.sidebar:
             st.error(f"连接异常: {e}")
 
     st.divider()
-    st.markdown(f'{icon_md("book-open", 22, THEME["text_primary"])}**知识图谱数据库**', unsafe_allow_html=True)
+
+    # ==================== 配置面板1: LLM 模型配置 ====================
+    with st.expander('LLM 模型配置', expanded=False):
+        # 初始化 LLM 配置缓存
+        if "llm_configs" not in st.session_state:
+            cfg = _get_config_cached()
+            st.session_state["llm_configs"] = cfg.get("llm", [])
+            if not st.session_state.get("llm_configs"):
+                st.session_state["llm_configs"] = [{
+                    "base_url": "http://192.168.9.146:2025/v1/chat/completions",
+                    "model_name": "Llama3-8B-Chinese-Chat",
+                    "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
+                }]
+
+        st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。")
+
+        updated_llm = []
+        for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
+            with st.container(border=True):
+                st.caption(f"实例 #{i+1}")
+                url, model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    llm_cfg.get("base_url", ""), llm_cfg.get("model_name", ""),
+                    key_prefix=f"llm_{i}",
+                )
+                c3, c4 = st.columns(2)
+                with c3:
+                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{i}")
+                    temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{i}")
+                with c4:
+                    tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{i}")
+                    to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{i}")
+                if len(st.session_state["llm_configs"]) > 1:
+                    if st.button("删除此实例", key=f"del_llm_{i}"):
+                        st.session_state["llm_configs"].pop(i)
+                        st.rerun()
+                updated_llm.append({
+                    "base_url": url, "model_name": model,
+                    "max_tokens": mt, "temperature": temp, "top_p": tp, "timeout": to,
+                })
+
+        if st.button("+ 添加 LLM 实例", key="add_llm", use_container_width=True):
+            st.session_state["llm_configs"].append({
+                "base_url": "http://", "model_name": "",
+                "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
+            })
+            st.rerun()
+
+        col_save, col_reset = st.columns(2)
+        with col_save:
+            if st.button("保存配置", key="save_llm", use_container_width=True):
+                resp = request("POST", "/update_config", json={"section": "llm", "data": updated_llm}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["llm_configs"] = updated_llm
+                    st.success("LLM 配置已保存并生效")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_reset:
+            if st.button("恢复默认", key="reset_llm", use_container_width=True):
+                resp = request("POST", "/reset_config", params={"section": "llm"}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state.pop("llm_configs", None)
+                    st.session_state.pop("_init_config", None)
+                    st.rerun()
+
+    # ==================== 配置面板2: Embedding / Reranker ====================
+    with st.expander('Embedding / Reranker', expanded=False):
+        if "emb_config" not in st.session_state:
+            cfg = _get_config_cached()
+            st.session_state["emb_config"] = cfg.get("embedding", {})
+            st.session_state["rerank_config"] = cfg.get("reranker", {})
+
+        st.caption("Reranker")
+        rr_url = st.text_input("服务URL", value=st.session_state.get("rerank_config", {}).get("url", ""), key="rr_url")
+        rr_model = st.text_input("模型名称", value=st.session_state.get("rerank_config", {}).get("model_name", ""), key="rr_model")
+
+        st.caption("Embedding")
+        emb_url = st.text_input("服务URL", value=st.session_state.get("emb_config", {}).get("url", ""), key="emb_url")
+        emb_model = st.text_input("模型名称", value=st.session_state.get("emb_config", {}).get("model_name", ""), key="emb_model")
+
+        col_s2, col_r2 = st.columns(2)
+        with col_s2:
+            if st.button("保存配置", key="save_emb", use_container_width=True):
+                resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {"url": rr_url, "model_name": rr_model}}, timeout=30)
+                resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {"url": emb_url, "model_name": emb_model}}, timeout=30)
+                if resp1 and resp2 and resp1.status_code < 300 and resp2.status_code < 300:
+                    st.session_state["rerank_config"] = {"url": rr_url, "model_name": rr_model}
+                    st.session_state["emb_config"] = {"url": emb_url, "model_name": emb_model}
+                    st.success("已保存")
+                else:
+                    st.error("保存失败")
+        with col_r2:
+            if st.button("恢复默认", key="reset_emb", use_container_width=True):
+                request("POST", "/reset_config", params={"section": "reranker"}, timeout=30)
+                request("POST", "/reset_config", params={"section": "embedding"}, timeout=30)
+                st.session_state.pop("emb_config", None)
+                st.session_state.pop("rerank_config", None)
+                st.session_state.pop("_init_config", None)
+                st.rerun()
+
+    # ==================== 配置面板3: 多模态解析 ====================
+    with st.expander('多模态解析', expanded=False):
+        if "mm_config" not in st.session_state:
+            cfg = _get_config_cached()
+            st.session_state["mm_config"] = cfg.get("multimodal", {})
+            st.session_state["video_configs"] = cfg.get("video", [])
+
+        mm = st.session_state.get("mm_config", {})
+        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
+        parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key="parser_url")
+        output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key="output_dir")
+        st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
+
+        st.caption("VLM 推理")
+        # 增加 VLM 服务URL 输入框，并支持拉取模型列表自动填充
+        _vlm_servers = mm.get("vlm_servers", [])
+        vlm_default_url = _vlm_servers[0][0] if _vlm_servers and _vlm_servers[0] else ""
+        vlm_url, vlm_model = _model_autoload_field(
+            "VLM 服务URL", "VLM 模型名称",
+            vlm_default_url, mm.get("vlm_model_name", ""),
+            key_prefix="vlm",
+        )
+        c5, c6 = st.columns(2)
+        with c5:
+            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key="vlm_mt")
+        with c6:
+            vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key="vlm_temp")
+        vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key="vlm_to")
+
+        col_s3, col_r3 = st.columns(2)
+        with col_s3:
+            if st.button("保存配置", key="save_mm", use_container_width=True):
+                data = {
+                    "parser_server": parser_url,
+                    "output_folder": output_dir,
+                    "vlm_servers": [[vlm_url]] if vlm_url else (mm.get("vlm_servers") or []),
+                    "vlm_model_name": vlm_model,
+                    "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
+                }
+                resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["mm_config"] = data
+                    st.success("已保存")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r3:
+            if st.button("恢复默认", key="reset_mm", use_container_width=True):
+                request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
+                st.session_state.pop("mm_config", None)
+                st.session_state.pop("_init_config", None)
+                st.rerun()
+
+    # ==================== 配置面板4: 文档切分 ====================
+    with st.expander('文档切分', expanded=False):
+        if "chunk_config" not in st.session_state:
+            st.session_state["chunk_config"] = _get_chunk_config_cached()
+
+        cc = st.session_state.get("chunk_config", {})
+        file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
+        group = cc.get(file_type, {})
+        cs = st.number_input("chunk_size", 1, 100000, value=int(group.get("chunk_size", 50)), key="chunk_cs")
+        co = st.number_input("chunk_overlap", 0, 100000, value=int(group.get("chunk_overlap", 0)), key="chunk_co")
+        if file_type != "Markdown":
+            sep = st.text_input("separator", value=group.get("separator", ""), key="chunk_sep")
+            is_regex = st.checkbox("正则分隔符", value=group.get("is_separator_regex", True), key="chunk_regex")
+
+        col_s4, col_r4 = st.columns(2)
+        with col_s4:
+            if st.button("保存配置", key="save_chunk", use_container_width=True):
+                new_group = {"chunk_size": cs, "chunk_overlap": co}
+                if file_type != "Markdown":
+                    new_group["separator"] = sep
+                    new_group["is_separator_regex"] = is_regex
+                cc[file_type] = new_group
+                resp = request("POST", "/update_chunk_config", json={"splitters": cc}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["chunk_config"] = cc
+                    st.success("切分配置已保存")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r4:
+            if st.button("恢复默认", key="reset_chunk", use_container_width=True):
+                request("POST", "/reset_chunk_config", timeout=30)
+                st.session_state.pop("chunk_config", None)
+                st.session_state.pop("_init_chunk_config", None)
+                st.rerun()
+
+    # ==================== 配置面板5: 自定义 Prompt ====================
+    with st.expander('自定义 Prompt', expanded=False):
+        if "prompts_config" not in st.session_state:
+            st.session_state["prompts_config"] = _get_prompts_cached()
+
+        pc = st.session_state.get("prompts_config", {})
+        prompt_type = st.selectbox("Prompt 类别", ["extraction", "retrieval"], key="prompt_type")
+        if prompt_type == "extraction":
+            prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"], key="prompt_field")
+        else:
+            prompt_field = st.selectbox("子类型", ["entity_extract", "rag_template"], key="prompt_field")
+
+        current_text = pc.get(prompt_type, {}).get(prompt_field, "")
+        new_text = st.text_area("Prompt 内容", value=current_text, height=200, key="prompt_text")
+        st.caption("请确保包含必要的变量占位符（如 {text}、{context}、{question}）")
+
+        col_s5, col_r5 = st.columns(2)
+        with col_s5:
+            if st.button("保存 Prompt", key="save_prompt", use_container_width=True):
+                data = {prompt_type: {prompt_field: new_text}}
+                resp = request("POST", "/update_prompts", json=data, timeout=30)
+                if resp and resp.status_code < 300:
+                    result = resp.json()
+                    if result.get("warnings"):
+                        st.warning("; ".join(result["warnings"]))
+                    st.session_state["prompts_config"] = result.get("updated", pc)
+                    if prompt_type in st.session_state["prompts_config"]:
+                        st.session_state["prompts_config"][prompt_type][prompt_field] = new_text
+                    st.success("Prompt 已保存")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r5:
+            if st.button("恢复默认", key="reset_prompt", use_container_width=True):
+                request("POST", "/reset_prompts", timeout=30)
+                st.session_state.pop("prompts_config", None)
+                st.session_state.pop("_init_prompts_config", None)
+                st.rerun()
+
+    # ==================== 全局操作 + 知识库管理 ====================
+    st.divider()
+
+    col_g1, col_g2 = st.columns(2)
+    with col_g1:
+        if st.button("导出配置", use_container_width=True):
+            resp = request("POST", "/get_config", timeout=10)
+            if resp and resp.status_code < 300:
+                cfg_json = resp.json()
+                st.download_button("下载配置JSON", data=json.dumps(cfg_json, ensure_ascii=False, indent=2),
+                                   file_name="ragsdk_config.json", mime="application/json")
+    with col_g2:
+        if st.button("全部恢复默认", use_container_width=True):
+            request("POST", "/reset_config", timeout=30)
+            request("POST", "/reset_chunk_config", timeout=30)
+            request("POST", "/reset_prompts", timeout=30)
+            for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "chunk_config", "prompts_config",
+                     "_init_config", "_init_chunk_config", "_init_prompts_config"]:
+                st.session_state.pop(k, None)
+            st.success("已全部恢复默认")
+            st.rerun()
+
+    st.caption("修改配置后需点击各面板的「保存配置」方可生效。")
+
+    st.divider()
+    st.markdown(f'{icon_md("book-open", 22, "currentColor")}**知识图谱数据库**', unsafe_allow_html=True)
 
     # 加载知识库列表
     if "kb_list" not in st.session_state:
         st.session_state["kb_list"] = []
-    if st.button('刷新知识库列表', use_container_width=True) or not st.session_state["kb_list"]:
+    # 手动点击「刷新知识库列表」始终立即重试；自动刷新仅在列表为空时触发，
+    # 且上次拉取失败后 10s 内不再自动重试（避免后端不可达时每次点击都阻塞等待最长 30s 超时）
+    _kb_force_refresh = st.button('刷新知识库列表', use_container_width=True)
+    if _kb_force_refresh or (
+        not st.session_state["kb_list"]
+        and (st.session_state.get("_kb_list_load_ok", False)
+             or time.time() - st.session_state.get("_kb_list_last_fail", 0.0) > 10)
+    ):
         _load_knowledge_list()
+        if not st.session_state.get("kb_list") and not st.session_state.get("_kb_list_load_ok", False):
+            st.session_state["_kb_list_last_fail"] = time.time()
 
     kb_list = st.session_state.get("kb_list", [])
     kb_names = [kb["knowledge_name"] for kb in kb_list]
@@ -351,7 +1605,6 @@ with st.sidebar:
         st.caption("暂无知识库，可手动输入名称或创建新库")
 
     # 新建数据库
-    # 显示创建结果消息（跨 rerun 持久化，st.rerun 后仍可见）
     if "kb_create_msg" in st.session_state:
         msg_type, msg_text = st.session_state.pop("kb_create_msg")
         if msg_type == "success":
@@ -359,10 +1612,18 @@ with st.sidebar:
         else:
             st.error(msg_text)
 
-    with st.expander('新建数据库'):
+    # 新建知识库
+    if "kb_create_msg" in st.session_state:
+        msg_type, msg_text = st.session_state.pop("kb_create_msg")
+        if msg_type == "success":
+            st.success(msg_text)
+        else:
+            st.error(msg_text)
+
+    with st.expander('新建知识库'):
         with st.form("create_kb_form"):
             new_name = st.text_input("数据库名称（字母/数字/下划线）", "")
-            submitted = st.form_submit_button("确认创建")
+            submitted = st.form_submit_button("确认创建", type="primary")
             if submitted and new_name:
                 resp = request("POST", "/create_knowledge_base",
                                json={"knowledge_name": new_name}, timeout=30)
@@ -382,38 +1643,96 @@ with st.sidebar:
                 st.session_state["kb_create_msg"] = ("error", "请输入数据库名称")
                 st.rerun()
 
-    st.divider()
-    with st.expander("接口说明"):
-        st.markdown(
-            """
-            - `POST /upload_file` 上传文件/压缩包入库
-            - `POST /graph_query` 图谱检索问答
-            - `POST /normal_query` 向量+BM25 检索问答
-            - `POST /fusion_query` 图谱+向量融合问答
-            - `POST /list_files` 列出知识库文件
-            - `POST /query_file_content` 查询文件切分片段
-            - `POST /get_file_subgraph` 查看文件子图谱
-            - `POST /list_subgraphs` 列出所有子图谱
-            - `POST /merge_subgraphs` 合并子图谱
-            - `POST /create_knowledge_base` 创建知识库
-            - `POST /list_knowledge_bases` 列出知识库
-            - `DELETE /delete_graph` 清空知识库
-            """
-        )
+    # 删除知识库（与「新建知识库」同区域、同层级，组件/间距/对齐完全统一）
+    if "kb_del_msg" in st.session_state:
+        msg_type, msg_text = st.session_state.pop("kb_del_msg")
+        if msg_type == "success":
+            st.success(msg_text)
+        else:
+            st.error(msg_text)
+
+    with st.expander('删除知识库'):
+        del_kb_names = [kb["knowledge_name"] for kb in st.session_state.get("kb_list", [])]
+        if del_kb_names:
+            del_kb = st.selectbox("选择待删除数据库", del_kb_names, key="del_kb_select")
+        else:
+            del_kb = st.text_input("数据库名称", value=get_knowledge_name(), key="del_kb_input")
+        if st.button("删除知识库", type="primary"):
+            if not del_kb:
+                st.session_state["kb_del_msg"] = ("error", "请选择或输入待删除的知识库名称")
+                st.rerun()
+            else:
+                with st.spinner(f"正在删除知识库 '{del_kb}' ..."):
+                    resp = request("DELETE", "/delete_knowledge_base",
+                                   params={"knowledge_name": del_kb}, timeout=120)
+                if resp is None:
+                    pass
+                elif resp.status_code < 300:
+                    st.session_state["kb_del_msg"] = ("success", f"知识库 '{del_kb}' 已删除")
+                    st.session_state["kb_list"] = []
+                    if st.session_state.get("knowledge_name") == del_kb:
+                        st.session_state.pop("knowledge_name", None)
+                    # 失效该知识库的 tab3 文件列表与相关缓存（按知识库键）
+                    st.session_state.pop(f"_files_cache__{del_kb}", None)
+                    for k in list(st.session_state.keys()):
+                        if k.startswith(f"_chunks_{del_kb}_") or k.startswith(f"_subgraph_{del_kb}_"):
+                            st.session_state.pop(k, None)
+                    st.session_state.pop("subgraph_list", None)
+                    st.rerun()
+                else:
+                    try:
+                        err = resp.json().get("error", resp.text)
+                    except ValueError:
+                        err = resp.text
+                    st.session_state["kb_del_msg"] = ("error", f"删除失败 (HTTP {resp.status_code})：{err}")
+                    st.rerun()
 
 
-# --------------------------- 主区域 ---------------------------
-st.markdown(f'{icon_md("book-open", 26, THEME["primary"])}**江淮 GraphRAG 知识库前端**', unsafe_allow_html=True)
-st.caption("基于 dify_graph_jianghuai.py FastAPI 接口构建 · 支持多模态解析、子图谱可视化与图谱合并")
+# --------------------------- 主区域：Header 标题与数据 Banner ---------------------------
+_kb_list = st.session_state.get("kb_list", [])
+_current_kn = st.session_state.get("knowledge_name", "")
+_files_count = 0
+for _kb in _kb_list:
+    if _kb.get("knowledge_name") == _current_kn:
+        _files_count = _kb.get("document_count", 0)
+        break
+_kb_count = len(_kb_list)
 
-tab_upload, tab_query, tab_files, tab_manage = st.tabs(
-    ['文件上传', '知识问答', '文件浏览与子图谱', '图谱合并与管理']
-)
+st.markdown(f"""
+    <div class="brand-header-card">
+        <div class="brand-title-group">
+            <div class="brand-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
+            </div>
+            <div>
+                <div class="brand-title">江淮 GraphRAG 知识图谱系统</div>
+                <div class="brand-subtitle">多模态解析 · 实体提取 · 混合路径检索</div>
+            </div>
+        </div>
+        <div class="metric-badge-group">
+            <div class="metric-badge">
+                <div class="num">{_files_count}</div>
+                <div class="label">FILES</div>
+            </div>
+            <div class="metric-badge">
+                <div class="num">{_kb_count}</div>
+                <div class="label">DATABASES</div>
+            </div>
+            <div class="metric-badge">
+                <div class="num" style="color: #10b981;">ONLINE</div>
+                <div class="label"><span class="status-dot"></span>ENGINE</div>
+            </div>
+        </div>
+    </div>
+""", unsafe_allow_html=True)
+
+tab1, tab2, tab3, tab4 = st.tabs(["文件上传", "知识检索与问答", "子图谱浏览", "图谱合并管理"])
+tab_upload, tab_query, tab_files, tab_manage = tab1, tab2, tab3, tab4
 
 
 # 支持的文件扩展名（含压缩包）
 SUPPORTED_EXTS = {
-    "txt", "md", "docx", "pdf", "pptx", "xlsx",
+    "txt", "md", "docx", "pdf", "pptx", "xlsx", "csv",
     "jpg", "jpeg", "png",
     "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm",
     "zip", "tar", "gz", "tgz",
@@ -438,7 +1757,16 @@ def _filter_supported_files(files):
     return supported, skipped
 
 
-def _render_graph(nodes: list, links: list, key_suffix: str = ""):
+# pyvis 面向本地文件/Jupyter 生成模板，含相对路径资源引用（lib/bindings/utils.js 等）。
+# 在 st.iframe 的 srcdoc 中相对 URL 会解析到应用源地址，Streamlit 对该路径返回自身
+# index.html（HTTP 200），浏览器按 JS 解析即抛 "Unexpected identifier 'Streamlit'"
+# SyntaxError；utils.js 仅服务 Jupyter 邻域高亮，与本页渲染逻辑无关，可安全移除。
+_STRIP_PYVIS_RELATIVE_RE = re.compile(
+    r"<script[^>]*\bsrc=[\"'](?:lib/|\.\./)[^\"']*[\"'][^>]*>\s*</script>"
+)
+
+
+def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = "650px"):
     """使用 pyvis 渲染交互式知识图谱。
 
     优化点：
@@ -446,6 +1774,10 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
     - 边按 relation 语义分类着色
     - 节点/边 label 超长截断，完整信息在 tooltip 展示
     - 图谱下方渲染图例
+    - height 可指定画布高度，用于按场景放大显示框尺寸
+    - 图谱 HTML 按「数据 + 主题 + 高度」签名缓存：数据未变化时复用上一轮生成的
+      HTML，srcdoc 字符串一致 → 浏览器不重载 iframe（vis 物理引擎不重启），
+      修复任何无关交互触发整页 rerun 导致图谱 iframe 反复重载的点击/切换卡顿
     """
     try:
         from pyvis.network import Network as PyvisNetwork
@@ -453,262 +1785,479 @@ def _render_graph(nodes: list, links: list, key_suffix: str = ""):
         st.error("缺少 pyvis 依赖，请运行：pip install pyvis")
         return
 
-    net = PyvisNetwork(height="460px", width="100%", directed=True,
-                       bgcolor=THEME["graph_bg"], font_color=THEME["graph_font"])
-    # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
-    net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}}')
+    # 画布配色随主题切换（与骨架主题色板一致）
+    is_dark = st.session_state.get("theme_mode", "dark") == "dark"
 
-    for node in nodes:
-        attrs = node.get("attributes", {})
-        node_type = attrs.get("type", "entity")
-        style = _get_node_style(node_type)
-        full_name = node["name"]
+    # —— 内容签名：节点/边数据、主题、画布高度任一变化才重新生成 HTML ——
+    _sig = hashlib.md5(
+        json.dumps({"n": nodes, "l": links, "dark": is_dark, "h": height},
+                   ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    _cache_key = f"_graph_html_{key_suffix}"
+    _cached = st.session_state.get(_cache_key)
+    if _cached and _cached.get("sig") == _sig:
+        html = _cached["html"]
+        _iframe_h = _cached["iframe_h"]
+    else:
+        graph_bg = "#0b0e14" if is_dark else "#f8fafc"
+        graph_font = "#f1f5f9" if is_dark else "#0f172a"
+        net = PyvisNetwork(height=height, width="100%", directed=True,
+                           bgcolor=graph_bg, font_color=graph_font)
+        # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
+        net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}, "layout": {"improvedLayout": false}}')
 
-        # raw_text 节点特殊处理：label 显示"文本块"前缀
-        if node_type == "raw_text":
-            label = "文本块: " + _truncate_label(full_name, 5)
-        else:
-            label = _truncate_label(full_name, 10)
+        for node in nodes:
+            attrs = node.get("attributes", {})
+            node_type = attrs.get("type", "entity")
+            style = _get_node_style(node_type)
+            full_name = node["name"]
 
-        tooltip = _format_tooltip(full_name, attrs)
-        net.add_node(
-            full_name,
-            label=label,
-            color={"border": style["border"],
-                   "background": style["background"],
-                   "highlight": {"background": style["background"],
-                                 "border": style["border"]}},
-            shape=style["shape"],
-            size=style["size"],
-            title=tooltip,
-        )
+            # raw_text 节点特殊处理：label 显示"文本块"前缀
+            if node_type == "raw_text":
+                label = "文本块: " + _truncate_label(full_name, 5)
+            else:
+                label = _truncate_label(full_name, 10)
 
-    for link in links:
-        relation = link.get("relation", "")
-        category = _classify_relation(relation)
-        edge_color = GRAPH_THEME["edge_colors"][category]
-        label = _truncate_label(relation, 6)
-        tooltip = f"<b>关系</b>: {relation}<br><b>分类</b>: {category}"
-        net.add_edge(
-            link["source"], link["target"],
-            label=label,
-            color={"color": edge_color, "highlight": edge_color},
-            title=tooltip,
-        )
+            tooltip = _format_tooltip(full_name, attrs)
+            net.add_node(
+                full_name,
+                label=label,
+                color={"border": style["border"],
+                       "background": style["background"],
+                       "highlight": {"background": style["background"],
+                                     "border": style["border"]}},
+                shape=style["shape"],
+                size=style["size"],
+                title=tooltip,
+            )
 
-    try:
-        html = net.generate_html(notebook=False)
-        # 注入唯一标记触发 iframe 刷新
-        import uuid
-        unique_marker = f"<!-- graph_id: {key_suffix}_{uuid.uuid4().hex[:8]} -->"
-        html = html.replace("</body>", f"{unique_marker}</body>", 1) if "</body>" in html else unique_marker + html
-        components.html(html, height=510)
-    except Exception as e:
-        st.error(f"图谱渲染失败：{e}")
+        for link in links:
+            relation = link.get("relation", "")
+            category = _classify_relation(relation)
+            edge_color = GRAPH_THEME["edge_colors"][category]
+            label = _truncate_label(relation, 6)
+            tooltip = f"关系: {relation}\n分类: {category}"
+            net.add_edge(
+                link["source"], link["target"],
+                label=label,
+                color={"color": edge_color, "highlight": edge_color},
+                title=tooltip,
+            )
+
+        try:
+            html = net.generate_html(notebook=False)
+            # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
+            # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
+            html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
+            # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
+            _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
+            st.session_state[_cache_key] = {"sig": _sig, "html": html, "iframe_h": _iframe_h}
+        except Exception as e:
+            st.error(f"图谱渲染失败：{e}")
+            return
+
+    st.iframe(html, height=_iframe_h)
 
     # 渲染图例
     st.markdown(_build_graph_legend(), unsafe_allow_html=True)
 
 
 # ===================== Tab 1: 文件上传 =====================
-with tab_upload:
-    st.markdown(f'{icon_md("upload", 20, THEME["primary"])}**上传文件到知识库**', unsafe_allow_html=True)
-    st.caption(
-        "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
-        "mp4 / avi / mov / mkv / flv / wmv / webm / **zip / tar / gz / tgz**；"
-        "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
-    )
-    st.info(
-        "**多文件上传**：可混合上传不同类型文件；"
-        "**压缩包上传**：上传 zip/tar/gz，自动解压并对包内合规文件执行解析。"
+
+
+def _do_upload(files_to_upload, knowledge_name: str,
+               force_reprocess_set: Optional[set] = None,
+               skipped_files: Optional[list] = None):
+    """执行实际上传流程（从原上传按钮分支抽取，供无重复/确认后两条路径复用）。
+
+    Args:
+        files_to_upload: 实际要上传的文件列表（streamlit UploadedFile）
+        knowledge_name: 知识库名
+        force_reprocess_set: 需要强制重处理的文件名集合（对应后端 force_reprocess 参数）
+        skipped_files: 因重复被用户跳过的文件名列表（用于结果汇总展示）
+    """
+    force_reprocess_set = force_reprocess_set or set()
+    skipped_files = skipped_files or []
+
+    total = len(files_to_upload)
+    total_size_mb = sum(f.size for f in files_to_upload) / 1024 / 1024
+    # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
+    progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
+    status_container = st.status("批量上传任务进行中...", expanded=True)
+    time.sleep(0.2)  # 让初始状态渲染
+
+    # 诊断日志：显示上传阶段参数
+    status_container.write(
+        f"[DEBUG] _do_upload 开始: 文件数={total}, "
+        f"force_reprocess_set={force_reprocess_set}, "
+        f"skipped_files={skipped_files}"
     )
 
-    col_u1, col_u2 = st.columns([3, 1])
-    with col_u2:
+    # ===== 阶段1：一次性上传所有文件到后端（线程 + 主线程动画）=====
+    status_container.update(label=f"正在上传 {total} 个文件到服务器...")
+    progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
+    time.sleep(0.1)
+
+    # 构造多文件 payload，一次 POST 上传
+    files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
+    # 构造查询参数：knowledge_name + force_reprocess（逗号分隔）
+    params = {"knowledge_name": knowledge_name}
+    if force_reprocess_set:
+        params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
+    # 诊断日志：显示实际请求参数
+    status_container.write(f"[DEBUG] POST /upload_file params={params}")
+
+    # POST 是阻塞调用（包含上传+解析+构建全过程），用线程执行，主线程动画显示进度
+    upload_url = f"{api_base()}/upload_file"
+    upload_result = {"resp": None, "error": None}
+
+    def _do_upload_post():
+        try:
+            upload_result["resp"] = requests.post(
+                upload_url, files=files_payload, params=params,
+                timeout=UPLOAD_TIMEOUT,
+            )
+        except requests.exceptions.ConnectionError as e:
+            upload_result["error"] = f"connection_error:{e}"
+        except requests.exceptions.Timeout as e:
+            upload_result["error"] = f"timeout:{e}"
+        except Exception as e:
+            upload_result["error"] = str(e)
+
+    # 启动上传线程
+    t = threading.Thread(target=_do_upload_post, daemon=True)
+    t.start()
+
+    # 主线程：循环动画显示进度（POST 期间进度从 0.15 渐进到 0.45）
+    progress_stages = [
+        (0.18, "正在上传文件到服务器..."),
+        (0.25, "服务器已接收，正在多模态解析（MinerU/VLM）..."),
+        (0.32, "正在切分文档，准备知识图谱构建..."),
+        (0.38, "正在构建知识图谱与向量索引..."),
+        (0.42, "仍在构建中，大文件解析耗时较长，请耐心等待..."),
+        (0.45, "即将完成，请稍候..."),
+    ]
+    stage_idx = 0
+    while t.is_alive():
+        val, msg = progress_stages[stage_idx % len(progress_stages)]
+        progress_bar.progress(val, text=msg)
+        status_container.update(label=msg)
+        t.join(timeout=3.0)  # 等待 3 秒或线程结束
+        stage_idx += 1
+
+    # 线程结束，获取结果
+    if upload_result["error"]:
+        st.error(f"上传失败：{upload_result['error']}")
+        progress_bar.empty()
+        status_container.update(label="上传失败", state="error")
+        return
+    resp = upload_result.get("resp")
+
+    # 上传+解析+构建完成
+    progress_bar.progress(0.50, text=f"服务器处理完成，正在汇总结果...")
+    status_container.update(label=f"服务器已完成 {total} 个文件的解析与构建")
+
+    all_details = []
+    success_count = 0
+    fail_count = 0
+
+    if resp is not None and resp.status_code < 300:
+        try:
+            data = resp.json()
+            all_details = data.get("details", [])
+            success_count = sum(1 for d in all_details if d.get("error_info") is None)
+            fail_count = len(all_details) - success_count
+            status_container.write(
+                f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
+            )
+        except ValueError:
+            all_details.append({
+                "file": "批量上传", "info": resp.text, "error_info": None
+            })
+            success_count = 1
+            status_container.write("批量上传完成")
+    else:
+        err_msg = "连接失败"
+        if resp is not None:
+            try:
+                resp_json = resp.json()
+                details = resp_json.get("details", [])
+                if details:
+                    err_msg = details[0].get("error_info") or \
+                             resp_json.get("error_info") or \
+                             resp_json.get("error") or \
+                             resp_json.get("detail") or \
+                             resp.text
+                else:
+                    err_msg = resp_json.get("error_info") or \
+                             resp_json.get("error") or \
+                             resp_json.get("detail") or \
+                             resp.text
+            except (ValueError, AttributeError):
+                err_msg = resp.text
+        all_details.append({
+            "file": "批量上传", "info": None,
+            "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
+                          f"[后端地址: {api_base()}]: {err_msg}"
+        })
+        fail_count = total
+        status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+
+    # ===== 阶段2：全部完成 =====
+    progress_bar.progress(
+        1.0,
+        text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
+    )
+    status_container.update(
+        label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
+        state="complete"
+    )
+    time.sleep(0.4)
+
+    progress_bar.empty()
+
+    # ===== 结果汇总展示 =====
+    # 先展示被跳过的重复文件
+    if skipped_files:
+        for fname in skipped_files:
+            st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
+
+    if fail_count > 0:
+        st.warning(
+            f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
+            f"请在下方查看失败文件的详细原因。"
+        )
+    else:
+        st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
+
+    # 展示各文件结果（含失败文字说明）
+    st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
+    for item in all_details:
+        fname = item.get("file", "")
+        info = item.get("info")
+        err = item.get("error_info")
+        has_archive = item.get("archive_details", False)
+        if err is None:
+            st.success(f'`{fname}`：{info}')
+        else:
+            # 失败文件给出明确的文字说明
+            st.error(f'`{fname}`：{err}')
+        if has_archive:
+            st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
+
+    # 上传完成后失效知识库列表缓存，使侧边栏文档数在下次渲染时更新
+    st.session_state["kb_list"] = []
+
+
+with tab_upload:
+    # —— 数据导入卡片（布局严格对齐骨架 app.py 文件上传界面）——
+    with st.container(border=True):
+        st.markdown("##### 数据导入")
+        st.caption(
+            "支持 PDF, DOCX, TXT, PNG, MP4 等格式，系统将自动切片并建立实体关联图谱。"
+            "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
+            "mp4 / avi / mov / mkv / flv / wmv / webm / zip / tar / gz / tgz；"
+            "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
+        )
+
         uploaded_files = st.file_uploader(
-            "选择文件或拖拽文件夹",
+            "拖拽或选择文件",
             type=list(SUPPORTED_EXTS),
             accept_multiple_files=True,
             label_visibility="collapsed",
         )
 
-    with col_u1:
-        if uploaded_files:
-            supported_files, skipped_files = _filter_supported_files(uploaded_files)
+        col1, col2 = st.columns([1, 4])
+        with col1:
+            start_btn = st.button("构建子图谱", type="primary", use_container_width=True)
+        with col2:
+            kn = get_knowledge_name()
+            st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
-            if skipped_files:
-                st.warning(f"已跳过 {len(skipped_files)} 个不支持的文件："
-                          f"{', '.join(skipped_files[:5])}{'...' if len(skipped_files) > 5 else ''}")
+    # —— 文件清单与重复校验（无重复时由「构建子图谱」按钮触发上传）——
+    if uploaded_files:
+        supported_files, skipped_files = _filter_supported_files(uploaded_files)
 
-            if not supported_files:
-                st.warning("没有可上传的受支持文件，请重新选择。")
+        if skipped_files:
+            st.warning(f"已跳过 {len(skipped_files)} 个不支持的文件："
+                      f"{', '.join(skipped_files[:5])}{'...' if len(skipped_files) > 5 else ''}")
+
+        if not supported_files:
+            st.warning("没有可上传的受支持文件，请重新选择。")
+        else:
+            total_size = sum(f.size for f in supported_files) / 1024 / 1024
+            st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
+            with st.expander('文件清单', expanded=False):
+                for f in supported_files:
+                    size_mb = f.size / 1024 / 1024
+                    st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
+
+            # ===== 文件选择后立即触发重复校验（不等点击上传按钮）=====
+            # 用文件指纹（文件名+大小）判断是否需要重新校验，避免每次 rerun 重复请求
+            file_fingerprint = tuple(sorted((f.name, f.size) for f in supported_files))
+            need_recheck = (
+                st.session_state.get("_dup_check_fingerprint") != file_fingerprint
+                or not st.session_state.get("_dup_check_done")
+            )
+
+            if need_recheck:
+                # 文件列表变化，清除旧状态并重新校验
+                st.session_state.pop("_dup_check_done", None)
+                st.session_state.pop("_dup_check_result", None)
+                st.session_state.pop("_force_reprocess_set", None)
+                st.session_state.pop("_dup_check_all_results", None)
+
+                if not kn:
+                    st.error("请先在左侧边栏选择或创建知识库。")
+                else:
+                    # 立即触发 /check_files_exist 校验
+                    check_payload = {
+                        "knowledge_name": kn,
+                        "files": [{"filename": f.name, "size": f.size} for f in supported_files],
+                    }
+                    st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
+                               f"目标后端={api_base()}, 文件数={len(supported_files)}")
+                    with st.spinner("正在检查文件重复性..."):
+                        check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
+
+                    dup_files = []
+                    all_check_results = []
+                    if check_resp is None:
+                        st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
+                                 "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
+                    elif check_resp.status_code >= 300:
+                        st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
+                                 f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
+                    else:
+                        try:
+                            check_data = check_resp.json()
+                            all_check_results = check_data.get("files", [])
+                            dup_files = [item for item in all_check_results if item.get("is_duplicate")]
+                            st.caption(f"[DEBUG] /check_files_exist 成功: "
+                                       f"总文件数={len(all_check_results)}, "
+                                       f"重复文件数={len(dup_files)}")
+                        except (ValueError, AttributeError) as e:
+                            st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
+                                     f"原始内容={check_resp.text[:500]}")
+
+                    # 缓存校验结果（避免 rerun 时重复请求）
+                    st.session_state["_dup_check_fingerprint"] = file_fingerprint
+                    st.session_state["_dup_check_done"] = True
+                    st.session_state["_dup_check_result"] = dup_files
+                    st.session_state["_dup_check_all_results"] = all_check_results
+
+            # ===== 根据校验结果显示对应 UI =====
+            dup_files = st.session_state.get("_dup_check_result", [])
+
+            if dup_files:
+                # 有重复文件：显示确认 UI（不显示上传按钮，等用户确认）
+                st.warning(f"检测到 {len(dup_files)} 个文件在服务器侧已存在，请确认是否重新处理：")
+
+                force_reprocess_set = set()
+                with st.container(border=True):
+                    st.markdown(f'##### {icon("clipboard-list", 16, THEME["warning"])} 重复文件清单', unsafe_allow_html=True)
+                    for dup in dup_files:
+                        status_tags = []
+                        if dup.get("disk_exists") and dup.get("disk_size_match"):
+                            status_tags.append("磁盘已存在相同文件")
+                        elif dup.get("disk_exists"):
+                            status_tags.append("磁盘同名但大小不同")
+                        if dup.get("db_exists"):
+                            status_tags.append("知识库已入库")
+                        tag_text = " · ".join(status_tags) if status_tags else "未知状态"
+                        size_mb = dup.get("size", 0) / 1024 / 1024
+                        col_a, col_b = st.columns([4, 1])
+                        with col_a:
+                            st.write(f"`{dup['filename']}`  ({size_mb:.2f} MB)  ·  {tag_text}")
+                        with col_b:
+                            if st.checkbox("重新处理", key=f"_force_{dup['filename']}"):
+                                force_reprocess_set.add(dup["filename"])
+
+                    st.session_state["_force_reprocess_set"] = force_reprocess_set
+
+                    col_btn1, col_btn2 = st.columns(2)
+                    with col_btn1:
+                        if st.button('确认并上传', type="primary", use_container_width=True):
+                            force_set = st.session_state.get("_force_reprocess_set", set())
+                            dup_filenames = {d["filename"] for d in dup_files}
+                            # 仅上传：未重复的文件 + 用户勾选重新处理的文件
+                            files_to_upload = [
+                                f for f in supported_files
+                                if f.name not in dup_filenames or f.name in force_set
+                            ]
+                            skipped = [d["filename"] for d in dup_files if d["filename"] not in force_set]
+                            # 清理预检查状态
+                            st.session_state.pop("_dup_check_done", None)
+                            st.session_state.pop("_dup_check_result", None)
+                            st.session_state.pop("_force_reprocess_set", None)
+                            st.session_state.pop("_dup_check_fingerprint", None)
+                            if files_to_upload:
+                                _do_upload(files_to_upload, kn, force_set, skipped)
+                                st.rerun()
+                            else:
+                                st.info("没有需要上传的文件（所有重复文件均未勾选重新处理）。")
+                    with col_btn2:
+                        if st.button('取消上传', use_container_width=True):
+                            st.session_state.pop("_dup_check_done", None)
+                            st.session_state.pop("_dup_check_result", None)
+                            st.session_state.pop("_force_reprocess_set", None)
+                            st.session_state.pop("_dup_check_fingerprint", None)
+                            st.info("已取消本次上传。")
+                            st.rerun()
             else:
-                total_size = sum(f.size for f in supported_files) / 1024 / 1024
-                st.info(f"待上传 {len(supported_files)} 个文件，共 {total_size:.2f} MB")
-                with st.expander('文件清单', expanded=False):
-                    for f in supported_files:
-                        size_mb = f.size / 1024 / 1024
-                        st.write(f"- `{f.name}`  ({size_mb:.2f} MB)")
-
-                # 诊断提示：显示当前后端地址
-                st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{get_knowledge_name() or "(未选择)"}`')
-
+                # 无重复文件：显示上传按钮，点击后直接上传
                 if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
-                    kn = get_knowledge_name()
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
-                        total = len(supported_files)
-                        # 初始进度设为5%，避免0%时的纯白空白状态
-                        progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件...")
-                        # 状态详情容器，展示每个文件的处理步骤
-                        status_container = st.status("上传任务进行中...", expanded=True)
-                        all_details = []
-                        success_count = 0
-                        time.sleep(0.2)  # 让初始状态渲染
-
-                        for idx, f in enumerate(supported_files):
-                            file_size_mb = f.size / 1024 / 1024
-                            # 阶段1：上传中 —— 显示当前文件名和序号
-                            upload_pct = 0.05 + (idx / total) * 0.90
-                            progress_bar.progress(
-                                upload_pct,
-                                text=f"正在上传 [{idx + 1}/{total}]: {f.name} ({file_size_mb:.2f} MB)"
-                            )
-                            status_container.update(
-                                label=f"正在处理第 {idx + 1}/{total} 个文件: {f.name}"
-                            )
-                            time.sleep(0.1)  # 让Streamlit有机会重绘进度条
-
-                            # 逐文件上传
-                            files = [("files", (f.name, f.getvalue()))]
-                            resp = request(
-                                "POST", "/upload_file", files=files,
-                                params={"knowledge_name": kn}, timeout=UPLOAD_TIMEOUT,
-                            )
-                            if resp is not None and resp.status_code < 300:
-                                try:
-                                    data = resp.json()
-                                    details = data.get("details", [])
-                                    all_details.extend(details)
-                                    file_ok = sum(
-                                        1 for d in details if d.get("error_info") is None
-                                    )
-                                    success_count += file_ok
-                                    status_container.write(
-                                        f"✓ {f.name} 上传成功"
-                                    )
-                                except ValueError:
-                                    all_details.append({
-                                        "file": f.name, "info": resp.text, "error_info": None
-                                    })
-                                    success_count += 1
-                                    status_container.write(
-                                        f"✓ {f.name} 上传成功"
-                                    )
-                            else:
-                                err_msg = "连接失败"
-                                if resp is not None:
-                                    try:
-                                        resp_json = resp.json()
-                                        # 后端 /upload_file 返回 {info, details}，
-                                        # 逐文件错误在 details[i].error_info 中
-                                        details = resp_json.get("details", [])
-                                        if details:
-                                            # 取第一个 detail 的 error_info
-                                            err_msg = details[0].get("error_info") or \
-                                                     resp_json.get("error_info") or \
-                                                     resp_json.get("error") or \
-                                                     resp_json.get("detail") or \
-                                                     resp.text
-                                        else:
-                                            err_msg = resp_json.get("error_info") or \
-                                                     resp_json.get("error") or \
-                                                     resp_json.get("detail") or \
-                                                     resp.text
-                                    except (ValueError, AttributeError):
-                                        err_msg = resp.text
-                                all_details.append({
-                                    "file": f.name, "info": None,
-                                    "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
-                                                  f"[后端地址: {api_base()}]: {err_msg}"
-                                })
-                                status_container.write(
-                                    f"✗ {f.name} 上传失败: {err_msg[:80]}"
-                                )
-
-                            # 阶段2：当前文件完成 —— 进度推进
-                            done_pct = 0.05 + ((idx + 1) / total) * 0.90
-                            progress_bar.progress(
-                                done_pct,
-                                text=f"已完成 [{idx + 1}/{total}]: {f.name}"
-                            )
-                            time.sleep(0.15)  # 让完成状态短暂显示，提供节奏感
-
-                        # 阶段3：全部完成 —— 进度条到100%，平滑过渡
-                        progress_bar.progress(
-                            1.0,
-                            text=f"全部完成：{success_count}/{total} 个文件成功"
-                        )
-                        status_container.update(
-                            label=f"上传任务完成：{success_count}/{total} 成功",
-                            state="complete"
-                        )
-                        time.sleep(0.4)  # 让100%状态短暂展示，再清除
-
-                        progress_bar.empty()
-                        st.success(f"批量上传完成：{success_count}/{total} 成功")
-
-                        # 展示各文件结果
-                        st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
-                        for item in all_details:
-                            fname = item.get("file", "")
-                            info = item.get("info")
-                            err = item.get("error_info")
-                            has_archive = item.get("archive_details", False)
-                            if err is None:
-                                st.success(f'`{fname}`：{info}')
-                            else:
-                                st.error(f'`{fname}`：{err}')
-                            if has_archive:
-                                st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
-        else:
-            st.warning("请在右侧选择待上传的文件或拖拽文件夹。")
+                        # 清理预检查状态
+                        st.session_state.pop("_dup_check_done", None)
+                        st.session_state.pop("_dup_check_result", None)
+                        st.session_state.pop("_dup_check_fingerprint", None)
+                        _do_upload(supported_files, kn)
+    else:
+        st.warning("请先上传至少一个文件。")
 
 
 # ===================== Tab 2: 知识问答 =====================
 with tab_query:
-    st.markdown(f'{icon_md("message-circle", 20, THEME["primary"])}**检索增强问答**', unsafe_allow_html=True)
+    # —— 智能混合检索卡片（布局对齐骨架 app.py 知识检索与问答界面）——
+    with st.container(border=True):
+        st.markdown("##### 智能混合检索")
 
-    qcol1, qcol2 = st.columns([3, 2])
-    with qcol1:
-        query = st.text_input("请输入问题", placeholder="例如：公司的成立时间和地址是什么？")
-    with qcol2:
-        mode = st.radio(
-            "检索模式",
-            options=["graph_query", "normal_query", "fusion_query"],
-            format_func=lambda x: {
-                "graph_query": "图谱检索 (graph_query)",
-                "normal_query": "普通检索 (normal_query)",
-                "fusion_query": "融合检索 (fusion_query)",
-            }[x],
-            horizontal=False,
+        c1, c2 = st.columns([3, 2])
+        with c1:
+            query = st.text_input(
+                "查询表达式", placeholder="输入查询问题，例如：江淮汽车在 2025 年的核心研发方向是什么？",
+                label_visibility="collapsed",
+            )
+        with c2:
+            # 检索模式改为下拉框选择形式
+            mode = st.selectbox(
+                "检索策略",
+                options=["graph_query", "normal_query", "fusion_query"],
+                format_func=lambda x: {
+                    "graph_query": "图谱检索 (graph_query)",
+                    "normal_query": "普通检索 (normal_query)",
+                    "fusion_query": "融合检索 (fusion_query)",
+                }[x],
+                label_visibility="collapsed",
+            )
+
+        ask_btn = st.button("执行查询", type="primary", disabled=not query.strip())
+
+    # 高级检索参数：常驻展开（取消折叠），三个参数竖向依次排列、统一左对齐、间距均匀
+    with st.container(border=True):
+        st.markdown("##### 高级检索参数")
+        top_k = st.slider("召回数量（top_k）", min_value=1, max_value=20, value=5)
+        score_threshold = st.slider(
+            "分数阈值（score_threshold）", min_value=0.0, max_value=1.0, value=0.5, step=0.05
+        )
+        subgraph_depth = st.slider(
+            "子图深度（subgraph_depth，仅图谱/融合）", min_value=1, max_value=6, value=3
         )
 
-    with st.expander('高级检索参数', expanded=False):
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            top_k = st.slider("top_k（召回数量）", min_value=1, max_value=20, value=5)
-        with c2:
-            score_threshold = st.slider(
-                "score_threshold（分数阈值）", min_value=0.0, max_value=1.0, value=0.5, step=0.05
-            )
-        with c3:
-            subgraph_depth = st.slider(
-                "subgraph_depth（子图深度，仅图谱/融合）", min_value=1, max_value=6, value=3
-            )
-
-    if st.button('提问', type="primary", disabled=not query.strip()):
+    if ask_btn:
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
@@ -767,60 +2316,48 @@ with tab_query:
 
 # ===================== Tab 3: 文件浏览与子图谱 =====================
 with tab_files:
-    st.markdown(f'{icon_md("folder-open", 20, THEME["primary"])}**浏览知识库文件、切分片段与子知识图谱**', unsafe_allow_html=True)
-
-    col_f1, col_f2 = st.columns([1, 1])
-    with col_f1:
-        if st.button('刷新文件列表', use_container_width=True):
-            st.session_state.pop("_files_cache", None)
-    with col_f2:
-        st.caption("点击按钮从后端拉取当前知识库的文件清单")
+    st.markdown("##### 文件和知识图谱浏览")
 
     kn = get_knowledge_name()
     if not kn:
         st.warning("请先在左侧边栏选择知识库。")
     else:
-        if "_files_cache" not in st.session_state:
+        # 首次或知识库变更时自动拉取文件列表（原「刷新文件列表」按钮及其说明文字已移除）
+        _files_cache_key = f"_files_cache__{kn}"
+        if _files_cache_key not in st.session_state:
             with st.spinner("正在获取文件列表..."):
                 resp = request("POST", "/list_files", json={"knowledge_name": kn}, timeout=60)
             if resp is None:
-                st.session_state["_files_cache"] = []
+                st.session_state[_files_cache_key] = []
             elif resp.status_code < 300:
                 try:
                     files = resp.json()
-                    if isinstance(files, list):
-                        st.session_state["_files_cache"] = files
-                    else:
-                        st.session_state["_files_cache"] = []
+                    st.session_state[_files_cache_key] = files if isinstance(files, list) else []
+                    if not isinstance(files, list):
                         st.error(f"响应格式异常：{resp.text}")
                 except ValueError:
-                    st.session_state["_files_cache"] = []
+                    st.session_state[_files_cache_key] = []
                     st.error(f"响应解析失败：{resp.text}")
             else:
-                st.session_state["_files_cache"] = []
+                st.session_state[_files_cache_key] = []
                 try:
                     err = resp.json().get("error_info", resp.text)
                 except ValueError:
                     err = resp.text
                 st.error(f"获取文件列表失败 (HTTP {resp.status_code})：{err}")
 
-        files = st.session_state.get("_files_cache", [])
+        files = st.session_state.get(_files_cache_key, [])
         if not files:
-            st.info("当前知识库暂无文件，或尚未拉取列表。")
+            st.info("当前知识库暂无文件。")
         else:
-            st.caption(f"共 {len(files)} 个文件")
-            selected_file = st.selectbox("选择文件查看切分片段或子图谱", options=files)
+            # 文件选择下拉框上移至标题正下方（已移除原提示文字「选择文件查看切分片段或子图谱」）
+            selected_file = st.selectbox("选择目标文件", options=files, label_visibility="collapsed")
 
-            col_v1, col_v2 = st.columns([1, 1])
-            with col_v1:
-                btn_view_content = st.button('查看文件内容', type="primary", use_container_width=True)
-            with col_v2:
-                btn_view_subgraph = st.button('查看子图谱', type="secondary", use_container_width=True)
-
-            if btn_view_content:
-                if not selected_file:
-                    st.warning("请选择一个文件。")
-                else:
+            if selected_file:
+                # 选中文件后，自动加载并展示该文件对应的文档切分片段与子知识图谱
+                # 切分片段：以文件名为缓存键，避免 rerun 重复请求
+                _chunks_key = f"_chunks_{kn}_{selected_file}"
+                if _chunks_key not in st.session_state:
                     with st.spinner("正在查询文件切分片段..."):
                         resp = request(
                             "POST", "/query_file_content",
@@ -828,16 +2365,60 @@ with tab_files:
                             timeout=QUERY_TIMEOUT,
                         )
                     if resp is None:
-                        pass
+                        st.session_state[_chunks_key] = None
                     elif resp.status_code < 300:
                         try:
-                            chunks = resp.json()
+                            st.session_state[_chunks_key] = resp.json()
                         except ValueError:
-                            chunks = []
+                            st.session_state[_chunks_key] = None
                             st.error(f"响应解析失败：{resp.text}")
+                    else:
+                        st.session_state[_chunks_key] = None
+                        try:
+                            err = resp.json().get("error_info", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
+                chunks = st.session_state.get(_chunks_key)
 
-                        if isinstance(chunks, list) and chunks:
-                            st.markdown(f'#### {icon("list", 16, THEME["primary"])} `{selected_file}` 切分片段', unsafe_allow_html=True)
+                # 子图谱：以文件名为缓存键，避免 rerun 重复请求
+                _sg_key = f"_subgraph_{kn}_{selected_file}"
+                if _sg_key not in st.session_state:
+                    with st.spinner("正在获取子知识图谱..."):
+                        resp = request(
+                            "POST", "/get_file_subgraph",
+                            json={"file_name": selected_file, "knowledge_name": kn},
+                            timeout=QUERY_TIMEOUT,
+                        )
+                    if resp is None:
+                        st.session_state[_sg_key] = None
+                    elif resp.status_code < 300:
+                        try:
+                            st.session_state[_sg_key] = resp.json()
+                        except ValueError:
+                            st.session_state[_sg_key] = None
+                            st.error(f"响应解析失败：{resp.text}")
+                    else:
+                        st.session_state[_sg_key] = None
+                        try:
+                            err_json = resp.json()
+                            err = err_json.get("error") or err_json.get("detail") or err_json.get("error_info") or resp.text
+                        except (ValueError, AttributeError):
+                            err = resp.text
+                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+                subgraph_data = st.session_state.get(_sg_key)
+
+                # —— 文档切分片段（左）与子图谱（右）左右分栏布局 ——
+                left_col, right_col = st.columns([1, 2])
+
+                with left_col:
+                    with st.container(border=True):
+                        st.markdown("##### 文档切分片段")
+                        if chunks is None:
+                            st.info("该文件暂无切分片段。")
+                        elif isinstance(chunks, str):
+                            st.error(f"查询失败：{chunks}")
+                        elif isinstance(chunks, list) and chunks:
                             st.caption(f"共 {len(chunks)} 个片段")
                             for i, chunk in enumerate(chunks, start=1):
                                 if isinstance(chunk, dict):
@@ -850,85 +2431,54 @@ with tab_files:
                                     if meta:
                                         st.caption("metadata")
                                         st.json(meta)
-                        elif isinstance(chunks, str):
-                            st.error(f"查询失败：{chunks}")
                         else:
                             st.info("该文件暂无切分片段。")
-                    else:
-                        try:
-                            err = resp.json().get("error_info", resp.text)
-                        except ValueError:
-                            err = resp.text
-                        st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
 
-            if btn_view_subgraph:
-                if not selected_file:
-                    st.warning("请选择一个文件。")
-                else:
-                    with st.spinner("正在获取子知识图谱..."):
-                        resp = request(
-                            "POST", "/get_file_subgraph",
-                            json={"file_name": selected_file, "knowledge_name": kn},
-                            timeout=QUERY_TIMEOUT,
-                        )
-                    if resp is None:
-                        pass
-                    elif resp.status_code < 300:
-                        try:
-                            data = resp.json()
-                        except ValueError:
-                            data = {}
-                            st.error(f"响应解析失败：{resp.text}")
-
-                        nodes = data.get("nodes", [])
-                        links = data.get("links", [])
-                        meta = data.get("meta", {})
-
-                        if nodes:
-                            st.markdown(f'#### {icon("git-fork", 16, THEME["primary"])} 子知识图谱：{meta.get("file_name", selected_file)}', unsafe_allow_html=True)
-                            st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
-                                      f"边数: {meta.get('edge_count', len(links))}")
-                            _render_graph(nodes, links, key_suffix=selected_file)
+                with right_col:
+                    with st.container(border=True):
+                        if subgraph_data is not None:
+                            nodes = subgraph_data.get("nodes", [])
+                            links = subgraph_data.get("links", [])
+                            meta = subgraph_data.get("meta", {})
+                            if nodes:
+                                st.markdown(f'##### 子图谱拓扑画布：`{meta.get("file_name", selected_file)}`')
+                                st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
+                                          f"边数: {meta.get('edge_count', len(links))}")
+                                # 放大子图谱显示框尺寸（pyvis 画布高度提升至 620px）
+                                _render_graph(nodes, links, key_suffix=selected_file, height="620px")
+                            else:
+                                st.info("该文件暂无子图谱数据。")
                         else:
-                            st.info("该文件暂无子图谱数据。")
-                    else:
-                        try:
-                            err_json = resp.json()
-                            err = err_json.get("error") or err_json.get("detail") or err_json.get("error_info") or resp.text
-                        except (ValueError, AttributeError):
-                            err = resp.text
-                        st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
+                            st.info("暂无子图谱数据。")
 
 
 # ===================== Tab 4: 图谱合并与管理 =====================
 with tab_manage:
-    st.markdown(f'{icon_md("git-merge", 20, THEME["primary"])}**子图谱合并与知识库管理**', unsafe_allow_html=True)
+    # —— 图谱拓扑合并（布局/组件序排对齐参考代码 app.py 图谱合并与管理界面）——
+    with st.container(border=True):
+        st.markdown("##### 图谱拓扑合并")
+        st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
 
-    # ── 子图谱合并面板 ──
-    st.markdown(f'### {icon("git-merge", 16, THEME["primary"])} 子图谱合并', unsafe_allow_html=True)
-    st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
+        kb_list = st.session_state.get("kb_list", [])
+        kb_names = [kb["knowledge_name"] for kb in kb_list]
 
-    kb_list = st.session_state.get("kb_list", [])
-    kb_names = [kb["knowledge_name"] for kb in kb_list]
+        # 源/目标知识库选择
+        col_m1, col_m2 = st.columns(2)
+        with col_m1:
+            if kb_names:
+                source_kb = st.selectbox("源知识库（子图谱来源）", kb_names, key="merge_source_kb")
+            else:
+                source_kb = st.text_input("源知识库名称", value=get_knowledge_name(), key="merge_source_kb")
+        with col_m2:
+            target_options = kb_names + ["（新建）"] if kb_names else ["（新建）"]
+            target_kb_display = st.selectbox("目标知识库（合并结果存入）", target_options, key="merge_target_kb")
+            if target_kb_display == "（新建）":
+                target_kb = st.text_input("新知识库名称", key="new_merge_kb")
+            else:
+                target_kb = target_kb_display
 
-    col_m1, col_m2 = st.columns(2)
-    with col_m1:
-        if kb_names:
-            source_kb = st.selectbox("源知识库（子图谱来源）", kb_names, key="merge_source_kb")
-        else:
-            source_kb = st.text_input("源知识库名称", value=get_knowledge_name(), key="merge_source_kb")
-    with col_m2:
-        target_options = kb_names + ["（新建）"] if kb_names else ["（新建）"]
-        target_kb_display = st.selectbox("目标知识库（合并结果存入）", target_options, key="merge_target_kb")
-        if target_kb_display == "（新建）":
-            target_kb = st.text_input("新知识库名称", key="new_merge_kb")
-        else:
-            target_kb = target_kb_display
-
-    # 加载子图谱列表（带错误反馈）
-    col_load1, col_load2 = st.columns([1, 3])
-    with col_load1:
-        if st.button('加载子图谱列表', key="load_subgraphs", type="secondary"):
+        # 加载子图谱列表（带错误反馈）
+        if st.button('加载子图谱列表', key="load_subgraphs", type="secondary", use_container_width=True):
             with st.spinner("正在获取子图谱列表..."):
                 resp = request("POST", "/list_subgraphs",
                                json={"knowledge_name": source_kb}, timeout=60)
@@ -952,168 +2502,194 @@ with tab_manage:
                 except (ValueError, AttributeError):
                     err_msg = resp.text
                 st.error(f"加载子图谱列表失败 (HTTP {resp.status_code})：{err_msg}")
-    with col_load2:
-        st.caption("点击按钮从后端拉取当前源知识库的所有子图谱")
 
-    # 子图谱列表（始终展示区域，列表为空时显示提示）
-    sg_list = st.session_state.get("subgraph_list", [])
-    selected_sgs = []
+        # 子图谱列表展示与选择（始终展示区域，列表为空时显示提示）
+        sg_list = st.session_state.get("subgraph_list", [])
+        selected_sgs = []
 
-    if sg_list:
-        st.markdown("#### 可选子图谱")
-        st.caption(f"共 {len(sg_list)} 个子图谱，勾选需要合并的子图谱（至少 2 个）")
-        for sg in sg_list:
-            col_s1, col_s2 = st.columns([3, 1])
-            with col_s1:
-                checked = st.checkbox(
-                    f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
-                    key=f"sg_{sg['file_name']}"
-                )
-            with col_s2:
-                sg_fname = sg['file_name']
-                view_key = f"view_sg_{sg_fname}"
-                is_viewing = view_key in st.session_state
-                btn_label = '收起' if is_viewing else '查看'
-                if st.button(btn_label, key=f"view_btn_{sg_fname}"):
-                    if is_viewing:
-                        # 收起：清除查看状态并刷新
-                        del st.session_state[view_key]
-                        st.rerun()
-                    else:
-                        # 查看：获取子图谱数据，存入 session_state
-                        with st.spinner("正在获取子图谱..."):
-                            resp = request(
-                                "POST", "/get_file_subgraph",
-                                json={"file_name": sg_fname, "knowledge_name": source_kb},
-                                timeout=QUERY_TIMEOUT,
-                            )
-                        if resp is not None and resp.status_code < 300:
-                            try:
-                                st.session_state[view_key] = resp.json()
-                                st.rerun()
-                            except ValueError:
-                                st.error("响应解析失败")
-                        elif resp is not None:
-                            try:
-                                err = resp.json().get("error", resp.text)
-                            except (ValueError, AttributeError):
-                                err = resp.text
-                            st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
-
-            # 如果正在查看，渲染图谱（在 col_s1 下方全宽显示）
-            if view_key in st.session_state:
-                data = st.session_state.get(view_key)
-                if data:
-                    nodes = data.get("nodes", [])
-                    links = data.get("links", [])
-                    if nodes:
-                        st.markdown(f'##### {icon("git-fork", 14, THEME["primary"])} {sg_fname} 子知识图谱', unsafe_allow_html=True)
-                        st.caption(f"节点数: {len(nodes)}  |  边数: {len(links)}")
-                        _render_graph(nodes, links, key_suffix=f"view_{sg_fname}")
-                    else:
-                        st.info("该文件暂无子图谱数据。")
-
-            if checked:
-                selected_sgs.append(sg_fname)
-    else:
-        st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
-
-    # 对齐策略与合并按钮（始终可见）
-    st.markdown(f'#### {icon("settings", 16, THEME["primary"])} 合并设置', unsafe_allow_html=True)
-    strategy = st.radio("实体对齐策略", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
-    strategy_val = "exact" if strategy == "精确匹配" else "semantic"
-
-    selected_count = len(selected_sgs)
-    st.caption(f"已选 {selected_count} 个子图谱" +
-               ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
-
-    if st.button('合并选中子图谱', type="primary",
-                 disabled=selected_count < 2, use_container_width=True):
-        if not target_kb or target_kb == "（新建）":
-            st.error("请指定目标知识库名称或选择已有库")
-        else:
-            # 如果目标库不存在，先创建
-            if kb_names and target_kb not in kb_names:
-                create_resp = request("POST", "/create_knowledge_base",
-                                       json={"knowledge_name": target_kb}, timeout=30)
-                if create_resp is not None and create_resp.status_code >= 300:
-                    try:
-                        err = create_resp.json().get("error", create_resp.text)
-                    except (ValueError, AttributeError):
-                        err = create_resp.text
-                    st.error(f"目标知识库创建失败：{err}")
-                    st.stop()
-
-            with st.spinner("正在合并子图谱并构建向量索引，可能需要较长时间..."):
-                resp = request("POST", "/merge_subgraphs", json={
-                    "source_knowledge_name": source_kb,
-                    "file_names": selected_sgs,
-                    "target_knowledge_name": target_kb,
-                    "alignment_strategy": strategy_val,
-                }, timeout=UPLOAD_TIMEOUT)
-
-            if resp is None:
-                pass
-            elif resp.status_code < 300:
-                try:
-                    data = resp.json()
-                    stats = data.get("stats", {})
-                    st.success(
-                        f"合并完成！  "
-                        f"节点数: {stats.get('merged_node_count', 0)}  |  "
-                        f"边数: {stats.get('merged_edge_count', 0)}  |  "
-                        f"去重实体: {stats.get('dedup_entities', 0)}  |  "
-                        f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+        if sg_list:
+            st.markdown("#### 可选子图谱")
+            st.caption(f"共 {len(sg_list)} 个子图谱，勾选需要合并的子图谱（至少 2 个），可点击「查看」预览")
+            for sg in sg_list:
+                col_s1, col_s2 = st.columns([3, 1])
+                with col_s1:
+                    checked = st.checkbox(
+                        f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
+                        key=f"sg_{sg['file_name']}"
                     )
-                    st.caption(f"合并结果已存入知识库：{target_kb}")
-                    st.info("合并图谱已存入目标知识库主图，"
-                           "可在「文件浏览与子图谱」Tab 中选择目标知识库的文件查看子图谱。")
-                except ValueError:
-                    st.success(f"合并完成：{resp.text}")
-            else:
-                try:
-                    err = resp.json().get("error", resp.text)
-                except (ValueError, AttributeError):
-                    err = resp.text
-                st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
+                with col_s2:
+                    sg_fname = sg['file_name']
+                    view_key = f"view_sg_{sg_fname}"
+                    is_viewing = view_key in st.session_state
+                    btn_label = '收起' if is_viewing else '查看'
+                    if st.button(btn_label, key=f"view_btn_{sg_fname}"):
+                        if is_viewing:
+                            del st.session_state[view_key]
+                            st.rerun()
+                        else:
+                            with st.spinner("正在获取子图谱..."):
+                                resp = request(
+                                    "POST", "/get_file_subgraph",
+                                    json={"file_name": sg_fname, "knowledge_name": source_kb},
+                                    timeout=QUERY_TIMEOUT,
+                                )
+                            if resp is not None and resp.status_code < 300:
+                                try:
+                                    st.session_state[view_key] = resp.json()
+                                    st.rerun()
+                                except ValueError:
+                                    st.error("响应解析失败")
+                            elif resp is not None:
+                                try:
+                                    err = resp.json().get("error", resp.text)
+                                except (ValueError, AttributeError):
+                                    err = resp.text
+                                st.warning(f"获取子图谱失败 (HTTP {resp.status_code})：{err}")
 
-    st.divider()
+                # 如果正在查看，渲染图谱（在 col_s1 下方全宽显示）
+                if view_key in st.session_state:
+                    data = st.session_state.get(view_key)
+                    if data:
+                        nodes = data.get("nodes", [])
+                        links = data.get("links", [])
+                        if nodes:
+                            st.markdown(f'##### {icon("git-fork", 14, THEME["primary"])} {sg_fname} 子知识图谱', unsafe_allow_html=True)
+                            st.caption(f"节点数: {len(nodes)}  |  边数: {len(links)}")
+                            _render_graph(nodes, links, key_suffix=f"view_{sg_fname}")
+                        else:
+                            st.info("该文件暂无子图谱数据。")
 
-    # ── 知识库管理面板 ──
-    st.markdown(f'### {icon("trash-2", 16, THEME["danger"])} 知识库管理', unsafe_allow_html=True)
-    st.warning(
-        "此操作将删除：图谱、所有向量库集合、文档片段库，以及已上传的文件目录。"
-        "操作不可恢复，请谨慎执行！"
-    )
-
-    confirm = st.checkbox("我已确认风险，继续执行删除", value=False)
-    if st.button('删除图谱并清空知识库', type="primary", disabled=not confirm):
-        kn = get_knowledge_name()
-        if not kn:
-            st.error("请先在左侧边栏选择知识库。")
+                if checked:
+                    selected_sgs.append(sg_fname)
         else:
-            with st.spinner("正在删除图谱与知识库..."):
-                resp = request(
-                    "DELETE", "/delete_graph",
-                    params={"knowledge_name": kn}, timeout=120,
-                )
-            if resp is None:
-                pass
-            elif resp.status_code < 300:
-                try:
-                    data = resp.json()
-                    if data.get("message") == "ok":
-                        st.success("知识库已成功清空。")
-                        st.session_state["kb_list"] = []
-                        st.session_state.pop("_files_cache", None)
-                        st.session_state.pop("subgraph_list", None)
-                    else:
-                        st.success(f"操作完成：{data}")
-                except ValueError:
-                    st.success(f"操作完成：{resp.text}")
+            st.info("暂无子图谱数据。请先点击「加载子图谱列表」，或先在「文件上传」Tab 上传文件构建图谱。")
+
+        # 合并设置（常驻；组件序排：子图谱多选(上) → 合并设置下拉框 → 名称输入框 → 执行按钮）
+        st.markdown(f'#### {icon("settings", 16, THEME["primary"])} 合并设置', unsafe_allow_html=True)
+        # 合并设置下拉框（实体对齐策略由 radio 改为下拉框，对齐参考代码组件形式）
+        strategy = st.selectbox("合并设置（实体对齐策略）", ["精确匹配", "语义近似（可选）"], key="merge_strategy")
+        strategy_val = "exact" if strategy == "精确匹配" else "semantic"
+        # 名称输入框
+        merge_name = st.text_input("合并图谱名称", value="merged_graph",
+                                   help="合并后的子图谱将以此名称注册到目标知识库", key="merge_name")
+
+        selected_count = len(selected_sgs)
+        st.caption(f"已选 {selected_count} 个子图谱" +
+                   ("（需至少选择 2 个才能合并）" if selected_count < 2 else " — 可执行合并"))
+
+        # 执行图谱融合按钮
+        if st.button('执行图谱融合', type="primary",
+                     disabled=selected_count < 2, use_container_width=True):
+            if not target_kb or target_kb == "（新建）":
+                st.error("请指定目标知识库名称或选择已有库")
             else:
-                try:
-                    err = resp.json().get("error_info", resp.text)
-                except ValueError:
-                    err = resp.text
-                st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+                # 如果目标库不存在，先创建
+                if kb_names and target_kb not in kb_names:
+                    create_resp = request("POST", "/create_knowledge_base",
+                                           json={"knowledge_name": target_kb}, timeout=30)
+                    if create_resp is not None and create_resp.status_code >= 300:
+                        try:
+                            err = create_resp.json().get("error", create_resp.text)
+                        except (ValueError, AttributeError):
+                            err = create_resp.text
+                        st.error(f"目标知识库创建失败：{err}")
+                        st.stop()
+
+                with st.spinner("正在合并子图谱并构建向量索引，可能需要较长时间..."):
+                    resp = request("POST", "/merge_subgraphs", json={
+                        "source_knowledge_name": source_kb,
+                        "file_names": selected_sgs,
+                        "target_knowledge_name": target_kb,
+                        "alignment_strategy": strategy_val,
+                        "merged_graph_name": merge_name.strip() or "merged_graph",
+                    }, timeout=UPLOAD_TIMEOUT)
+
+                if resp is None:
+                    pass
+                elif resp.status_code < 300:
+                    try:
+                        data = resp.json()
+                        stats = data.get("stats", {})
+                        st.success(
+                            f"合并完成！  "
+                            f"节点数: {stats.get('merged_node_count', 0)}  |  "
+                            f"边数: {stats.get('merged_edge_count', 0)}  |  "
+                            f"去重实体: {stats.get('dedup_entities', 0)}  |  "
+                            f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+                        )
+                        st.caption(f"合并结果已存入知识库：{target_kb}")
+                        st.info("合并图谱已存入目标知识库主图，"
+                                "可在「子图谱浏览」Tab 中选择目标知识库的文件查看子图谱。")
+                    except ValueError:
+                        st.success(f"合并完成：{resp.text}")
+                else:
+                    try:
+                        err = resp.json().get("error", resp.text)
+                    except (ValueError, AttributeError):
+                        err = resp.text
+                    st.error(f"合并失败 (HTTP {resp.status_code})：{err}")
+
+    # —— 子图谱删除（子图谱选择下拉框 + 删除按钮，整体样式与排布对齐参考代码）——
+    with st.container(border=True):
+        st.markdown("##### 子图谱删除")
+        st.caption("从当前源知识库中删除选中的子图谱，对应节点和边将从合并图谱中移除。")
+
+        del_sg_list = st.session_state.get("subgraph_list", [])
+        if del_sg_list:
+            del_sg_options = [sg['file_name'] for sg in del_sg_list]
+            # 子图谱选择下拉框（多选，对齐参考代码下拉框形式）
+            selected_del_sgs = st.multiselect(
+                "选择待删除的子图谱",
+                options=del_sg_options,
+                key="del_sg_multiselect",
+            )
+
+            del_sg_confirm = st.checkbox("我已知晓风险，确认删除选中的子图谱", value=False, key="del_sg_confirm")
+            # 删除操作按钮
+            if st.button("删除选中子图谱", type="primary",
+                         disabled=not selected_del_sgs or not del_sg_confirm, use_container_width=True):
+                if not source_kb:
+                    st.error("请先选择源知识库。")
+                else:
+                    with st.spinner(f"正在删除 {len(selected_del_sgs)} 个子图谱..."):
+                        resp = request("POST", "/delete_subgraph", json={
+                            "knowledge_name": source_kb, "file_names": selected_del_sgs,
+                        }, timeout=120)
+                    if resp is None:
+                        pass
+                    elif resp.status_code < 300:
+                        try:
+                            data = resp.json()
+                            stats = data.get("remaining_stats", {})
+                            st.success(f"已删除 {data.get('removed_count', 0)} 个子图谱。"
+                                       f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}")
+                            st.session_state["kb_list"] = []
+                            st.session_state.pop("subgraph_list", None)
+                            # 失效 tab3 文件列表缓存（按知识库键）
+                            for k in list(st.session_state.keys()):
+                                if k.startswith("_files_cache__") or k.startswith("_chunks_") or k.startswith("_subgraph_"):
+                                    st.session_state.pop(k, None)
+                            st.rerun()
+                        except ValueError:
+                            st.success(f"删除成功：{resp.text}")
+                    else:
+                        try:
+                            err = resp.json().get("error", resp.text)
+                        except ValueError:
+                            err = resp.text
+                        st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+        else:
+            st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
+
+    # （原「知识库删除」栏目已完整移除：知识库删除统一收敛至左侧控制台「删除知识库」模块）
+
+# -----------------------------------------------------------------------------
+# 隐藏触发器按钮（放在最后，确保 DOM 中存在）
+# -----------------------------------------------------------------------------
+if st.button("toggle_theme_trigger_btn", key="hidden_theme_btn"):
+    st.session_state.theme_mode = "light" if st.session_state.theme_mode == "dark" else "dark"
+    st.rerun()
+
+# 注入自定义按钮与样式（必须在隐藏按钮之后）
+inject_top_bar_buttons()
+inject_custom_css()

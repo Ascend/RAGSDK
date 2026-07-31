@@ -18,9 +18,11 @@ See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
 
+import itertools
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Union
 
 from json_repair import repair_json
 from langchain_core.documents import Document
@@ -177,13 +179,16 @@ class LLMRelationExtractor:
     )
     def __init__(
             self,
-            llm: Text2TextLLM,
+            llm: Union[Text2TextLLM, List[Text2TextLLM]],
             pad_token: str,
             language: Lang = Lang.CH,
             max_workers=None,
             triple_instructions: Optional[dict] = None,
     ):
         self.llm = llm
+        self._llm_pool = list(llm) if isinstance(llm, list) else [llm]
+        self._llm_cycle = itertools.cycle(self._llm_pool)
+        self._llm_lock = threading.Lock()
         self.pad_token = pad_token
         self.language = language
         self.max_workers = max_workers
@@ -196,10 +201,18 @@ class LLMRelationExtractor:
             "event_relation": triple_instructions.get("event_relation"),
         }
 
-    def _call_llm_with_retry(self, prompt: str, max_retries: int = 3) -> str:
-        """Call LLM with retry logic."""
+    def _get_next_llm(self) -> Text2TextLLM:
+        """Get the next LLM in round-robin order for load balancing across multiple LLM servers."""
+        with self._llm_lock:
+            return next(self._llm_cycle)
+
+    def _call_llm_with_retry(
+            self, prompt: str, max_retries: int = 3, llm: Optional[Text2TextLLM] = None
+    ) -> str:
+        """Call LLM with retry logic. If `llm` is not specified, pick one from the pool in round-robin order."""
+        target_llm = llm if llm is not None else self._get_next_llm()
         for attempt in range(1, max_retries + 1):
-            response = self.llm.chat(prompt)
+            response = target_llm.chat(prompt)
             if response != "":
                 return response
             logger.warning(f"Failed to get response, retry {attempt}")
@@ -207,8 +220,8 @@ class LLMRelationExtractor:
         logger.warning(f'No response from LLM after {max_retries} attempts.')
         return ""
 
-    def extract_and_repair_info(self, prompt: str, key: str):
-        llm_response = self._call_llm_with_retry(prompt)
+    def extract_and_repair_info(self, llm: Text2TextLLM, prompt: str, key: str):
+        llm_response = self._call_llm_with_retry(prompt, llm=llm)
         if llm_response == "":
             return llm_response, []
 
@@ -216,13 +229,14 @@ class LLMRelationExtractor:
                            "event_entity": fix_entity_event_json_string,
                            "event_relation": fix_event_relation_json_string}
 
-        relations = self._process_relations([llm_response], repair_functions[key])
+        relations = self._process_relations([llm_response], repair_functions[key], llm=llm)
         return llm_response, relations
 
     def extract_info_retry(self, prompt: str, key: str):
         max_retries = 3
+        llm = self._get_next_llm()
         for attempt in range(1, max_retries + 1):
-            llm_response, relations = self.extract_and_repair_info(prompt, key)
+            llm_response, relations = self.extract_and_repair_info(llm, prompt, key)
             if llm_response != "" and len(relations) == 1:
                 return llm_response, relations[0]
             logger.warning(f"Failed to extract and modify info, retry {attempt}")
@@ -279,10 +293,11 @@ class LLMRelationExtractor:
         ]
 
     def _process_relations(
-            self, outputs: List[str], repair_function: Callable
+            self, outputs: List[str], repair_function: Callable, llm: Optional[Text2TextLLM] = None
     ) -> List[List[dict]]:
+        target_llm = llm if llm is not None else self.llm
         if self.language == Lang.CH:
             return generate_relations_cn(
-                self.llm, self.pad_token, outputs, repair_function
+                target_llm, self.pad_token, outputs, repair_function
             )
-        return generate_relations_en(self.llm, outputs)
+        return generate_relations_en(target_llm, outputs)

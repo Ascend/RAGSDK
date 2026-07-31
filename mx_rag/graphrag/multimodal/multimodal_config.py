@@ -26,6 +26,9 @@ from mx_rag.utils.file_check import SecDirCheck
 
 SUPPORTED_IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "PNG"]
 MAX_FILE_SIZE_10M = 100 * 1024 * 1024
+# MinerU 解析输出目录的文件数上限：一个复杂 PDF 可能输出数百个图片+md 文件，
+# 且 output_folder 为共享目录不会自动清理，512 过小，调整为 10000
+MAX_OUTPUT_FILE_NUM = 10000
 
 @dataclass
 class MultimodalConfig:
@@ -52,7 +55,7 @@ class MultimodalConfig:
         if not self.output_folder:
             self.output_folder = os.path.join(os.path.dirname(__file__), "multimodal_output")
             os.makedirs(self.output_folder, 0o750, exist_ok=True)
-        SecDirCheck(self.output_folder, MAX_FILE_SIZE_10M).check()
+        SecDirCheck(self.output_folder, MAX_FILE_SIZE_10M, max_file_num=MAX_OUTPUT_FILE_NUM).check()
         if not self.parser_server:
             raise ValueError("parser_server must be a non-empty str")
         if not self.vlm_servers and not self.vlm_model_path:

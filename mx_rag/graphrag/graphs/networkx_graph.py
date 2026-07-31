@@ -189,6 +189,15 @@ class NetworkxGraph(GraphStore):
         """
         return self.graph.has_edge(u, v)
 
+    def edit_edge(self, u, v, k, v1, v2):
+        if self.graph.edges[u, v].get(k) is None:  # insert mode
+            self.graph.edges[u, v][k] = v1
+        else:
+            if v1 is None: # append mode
+                self.graph.edges[u, v][k] += ',' + v2
+            else: # replace mode
+                self.graph.edges[u, v][k] = v2
+
     def get_edge_attributes(
             self, u: str, v: str, key: Optional[str] = None
     ) -> Union[Dict[str, Any], Any]:

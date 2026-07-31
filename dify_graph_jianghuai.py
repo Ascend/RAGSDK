@@ -5,6 +5,7 @@ import shutil
 import asyncio
 import zipfile
 import tarfile
+from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass, field
 
@@ -29,6 +30,7 @@ from sqlalchemy import URL, create_engine
 
 from mx_rag.embedding.service import TEIEmbedding
 from langchain_community.document_loaders import TextLoader
+from mx_rag.document.loader.csv_loader import CSVLoader
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
@@ -43,6 +45,7 @@ from mx_rag.utils.common import read_graph_file
 from mx_rag.document.loader import DocxLoader, PdfLoader, ExcelLoader, PowerPointLoader, MarkdownLoader, ImageLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
+from mx_rag.graphrag.config_manager import ConfigManager
 
 import sys
 
@@ -70,10 +73,11 @@ logger.add(
 )
 
 logger.success("start to run the server")
+
 # --------------------------- 配置 ---------------------------
 CONFIG = {
     "token": "12345678",
-    "llm": {
+    "llm": [{
         "base_url": "http://192.168.9.146:2025/v1/chat/completions",
         "model_name": "Llama3-8B-Chinese-Chat",
         "max_tokens": 8192,
@@ -81,6 +85,15 @@ CONFIG = {
         "top_p": 0.9,
         "timeout": 180
     },
+    {
+        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
+        "model_name": "Llama3-8B-Chinese-Chat",
+        "max_tokens": 8192,
+        "temperature": 0.01,
+        "top_p": 0.9,
+        "timeout": 180
+    }
+    ],
     "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
     "embedding": {"url": "http://192.168.9.146:9123/v1/embeddings", "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
@@ -102,19 +115,25 @@ CONFIG = {
         "vlm_model_name": "qwen2.5-vl-7b-instruct",
         "output_folder": "./multimodal_output",
         "merge_type": "replace",
+        # ── 图片解析引擎切换（开闭原则：默认 vlm 保持现有行为，可切 mineru）──
+        # "vlm"    : 使用原有 Qwen2.5-VL 多轮推理（默认，兜底）
+        # "mineru" : 复用 MinerU 8382 服务解析图片（推荐，精度更高）
+        "image_parser": "mineru",
+        # ── MinerU 图片解析专用输出子目录（与文档解析输出隔离）──
+        "image_output_folder": "./multimodal_output/images",
     },
     # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
     "video": {
         "enabled": True,
-        "service_url": "http://192.168.9.144:8001",
-        "base_timeout": 300,
-        "per_mb_timeout": 0.5,
-        "max_timeout": 3600,
-        "max_retries": 2,
-        "retry_delay": 5.0,
-        "segment_interval": 2.0,
-        "sample_fps": 1.0,
-        "concurrency": 3,
+        "service_url": "http://192.168.9.146:8001",
+        # "base_timeout": 300,
+        # "per_mb_timeout": 0.5,
+        # "max_timeout": 3600,
+        # "max_retries": 2,
+        # "retry_delay": 5.0,
+        # "segment_interval": 2.0,
+        # "sample_fps": 1.0,
+        # "concurrency": 3,
         # 路径映射：本地上传路径 → 视频服务可访问路径
         # 部署现状：ragsdk 在 146，上传目录 /home/data/files；视频服务在 144，
         # 同一共享存储在 144 侧挂载为 /home/yym（与 curl 实测一致）。
@@ -123,11 +142,14 @@ CONFIG = {
         # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
         "path_mapping": {
             "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/yym",
+            "remote_prefix": "/home/yym/VideoRAG/data",
         },
     },
 }
 
+
+# --------------------------- 配置管理器（热更新支持） ---------------------------
+_config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
 
 query_entity_exact_prompt = """
 ## 目标
@@ -164,8 +186,9 @@ app.add_middleware(
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
-    return TEIEmbedding(url=CONFIG["embedding"]["url"], client_param=ClientParam(use_http=True),
-                        token=CONFIG["token"], model_name=CONFIG["embedding"]["model_name"])
+    emb_cfg = _config_manager.get_embedding_config()
+    return TEIEmbedding(url=emb_cfg["url"], client_param=ClientParam(use_http=True),
+                        token=CONFIG["token"], model_name=emb_cfg["model_name"])
 
 # 获取向量模型对象
 def get_embedding_dim():
@@ -176,8 +199,28 @@ def get_embedding_dim():
 # 获取排序模型对象
 def get_reranker():
     # 初始化embedding客户端对象
-    return TEIReranker(url=CONFIG["reranker"]["url"], client_param=ClientParam(use_http=True),
-                        token=CONFIG["token"], model_name=CONFIG["reranker"]["model_name"])
+    rerank_cfg = _config_manager.get_reranker_config()
+    return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
+                        token=CONFIG["token"], model_name=rerank_cfg["model_name"])
+
+def get_llms():
+    """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
+    llms = []
+    llm_configs = _config_manager.get_llm_configs()
+    for llm_config in llm_configs:
+        llm = Text2TextLLM(
+            base_url=llm_config["base_url"],
+            model_name=llm_config["model_name"],
+            llm_config=LLMParameterConfig(
+                max_tokens=llm_config["max_tokens"],
+                temperature=llm_config["temperature"],
+                top_p=llm_config["top_p"]
+            ),
+            client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
+            token=CONFIG["token"]
+        )
+        llms.append(llm)
+    return llms
 
 def get_opengauss_vector(collection_name):
     dim = get_embedding_dim()
@@ -246,6 +289,9 @@ def get_all_vector_store(knowledge_name: str):
 def get_loader_mng():
     # 初始化文档加载切分管理器
     loader_mng = LoaderMng()
+    # 从配置管理器加载用户自定义切分参数
+    chunk_config = _config_manager.load_chunk_config()
+
     # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
     # 接口类自定义实现文档解析功能
     loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
@@ -254,24 +300,40 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=ExcelLoader, file_types=[".xlsx", ".xls"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
     loader_mng.register_loader(loader_class=PowerPointLoader, file_types=[".pptx"])
+    loader_mng.register_loader(loader_class=CSVLoader, file_types=[".csv"])
     # 图片 Loader（VLM 解析失败时的降级路径，以 base64 形式存储原图）
     loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
 
     # 注册文档切分器，可自定义实现langchain_text_splitters.base.TextSplitter基类对文档进行切分
+    # 通用文档切分器
+    general_cfg = chunk_config.get("通用文档", {})
     loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
                                  file_types=[".docx", ".txt", ".pdf", ".xlsx", ".xls", ".pptx"],
-                                 splitter_params={"separator": r"(?<=[.?!。！？])\s*",  # 正向零宽断言，匹配标点符号后的位置
-                                                    "chunk_size": 50,  # 每个块的最大大小
-                                                    "chunk_overlap": 0,  # 块之间的重叠部分
-                                                    "length_function": len,  # 使用len函数计算长度
-                                                    "is_separator_regex": True  # 分隔符是正则表达式
+                                 splitter_params={"separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
+                                                    "chunk_size": general_cfg.get("chunk_size", 50),
+                                                    "chunk_overlap": general_cfg.get("chunk_overlap", 0),
+                                                    "length_function": len,
+                                                    "is_separator_regex": general_cfg.get("is_separator_regex", True)
                                                   }
                                  )
+    # Markdown 切分器
+    md_cfg = chunk_config.get("Markdown", {})
     loader_mng.register_splitter(splitter_class=MarkdownTextSplitter,
                                  file_types=[".md"],
                                  splitter_params={
-                                                    "chunk_size": 200,  # 每个块的最大大小
-                                                    "chunk_overlap": 50,  # 块之间的重叠部分
+                                                    "chunk_size": md_cfg.get("chunk_size", 200),
+                                                    "chunk_overlap": md_cfg.get("chunk_overlap", 50),
+                                                  }
+                                 )
+    # CSV 切分器
+    csv_cfg = chunk_config.get("CSV", {})
+    loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
+                                 file_types=[".csv"],
+                                 splitter_params={"separator": csv_cfg.get("separator", "\n"),
+                                                    "chunk_size": csv_cfg.get("chunk_size", 500),
+                                                    "chunk_overlap": csv_cfg.get("chunk_overlap", 50),
+                                                    "length_function": len,
+                                                    "is_separator_regex": csv_cfg.get("is_separator_regex", False)
                                                   }
                                  )
 
@@ -318,18 +380,7 @@ _pipeline_cache: Dict[str, "GraphRAGPipeline"] = {}
 
 
 def init_global_pipeline(knowledge_name: str):
-    # LLM
-    llm = Text2TextLLM(
-        base_url=CONFIG["llm"]["base_url"],
-        model_name=CONFIG["llm"]["model_name"],
-        llm_config=LLMParameterConfig(
-            max_tokens=CONFIG["llm"]["max_tokens"],
-            temperature=CONFIG["llm"]["temperature"],
-            top_p=CONFIG["llm"]["top_p"]
-        ),
-        client_param=ClientParam(timeout=CONFIG["llm"]["timeout"], use_http=True),
-        token=CONFIG["token"]
-    )
+    llms = get_llms()
     # 模型
     # rerank_model = get_reranker()
     embedding_model = get_embedding()
@@ -339,7 +390,7 @@ def init_global_pipeline(knowledge_name: str):
     safe_kb = re.sub(r'\W', '_', knowledge_name)
     graph_name = f"dify_graph_{safe_kb}"
     pipeline = GraphRAGPipeline(
-        os.path.abspath(CONFIG["work_dir"]), llm, embedding_model, get_embedding_dim(),
+        os.path.abspath(CONFIG["work_dir"]), llms, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=graph_name,
         node_vector_store=get_graph_node_vector_store(knowledge_name),
@@ -397,8 +448,8 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 
 
 def _get_multimodal_config():
-    """从 CONFIG 读取多模态配置，创建 MultimodalConfig 实例"""
-    mm_cfg = CONFIG["multimodal"]
+    """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
+    mm_cfg = _config_manager.get_multimodal_config()
     output_folder = mm_cfg.get("output_folder")
     # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
     if output_folder and not os.path.isabs(output_folder):
@@ -413,12 +464,27 @@ def _get_multimodal_config():
         vlm_model_name=mm_cfg["vlm_model_name"],
         output_folder=output_folder,
         merge_type=mm_cfg.get("merge_type", "replace"),
+        # 以下为可选配置项，若 CONFIG 未设置则使用 MultimodalConfig 默认值
+        vlm_model_path=mm_cfg.get("vlm_model_path"),
+        vlm_headers=mm_cfg.get("vlm_headers", {"Content-Type": "application/json"}),
+        emb_model_path=mm_cfg.get("emb_model_path"),
+        emb_server_url=mm_cfg.get("emb_server_url"),
+        emb_model_name=mm_cfg.get("emb_model_name"),
+        filter_type=mm_cfg.get("filter_type", 4),
+        truncate_dim=mm_cfg.get("truncate_dim", 512),
+        num_workers_per_server=mm_cfg.get("num_workers_per_server", 8),
+        batch_size=mm_cfg.get("batch_size", 64),
+        prompt_path=mm_cfg.get("prompt_path"),
+        vlm_result_name=mm_cfg.get("vlm_result_name", "tmp"),
+        device=mm_cfg.get("device", "npu:0"),
+        timeout=mm_cfg.get("vlm_timeout", mm_cfg.get("timeout", 300)),
     )
 
 
 def _check_multimodal_needed(file_path):
     """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx、图片及视频格式）"""
-    if not CONFIG.get("multimodal", {}).get("enabled", False):
+    mm_cfg = _config_manager.get_multimodal_config()
+    if not mm_cfg.get("enabled", False):
         return False
     multimodal_exts = {
         ".pdf", ".pptx", ".docx", ".xlsx",
@@ -442,12 +508,94 @@ def _is_image_file(file_path):
     return file_ext in IMAGE_EXTENSIONS
 
 
+def _html_table_to_markdown(text: str) -> str:
+    """将文本中的 HTML 表格（<table>...<tr>...<td>...</td>...</tr>...</table>）转换为 Markdown 表格。
+
+    用于清洗 VLM 输出——部分 VLM 会无视 prompt 中"禁止 HTML"的要求输出 HTML 表格。
+    采用字符串扫描实现，不引入 BeautifulSoup 等重度依赖。
+    支持自闭合标签 <td/> 和列数补齐（空单元格用空字符串填充）。
+    """
+    import re
+    # 匹配 <table ...>...</table>（非贪婪，允许属性）
+    table_pattern = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
+    row_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
+    cell_pattern = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+    # 自闭合标签 <td/> <td /> <th/>
+    self_closing_pattern = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
+
+    def _convert_table(match):
+        inner = match.group(1)
+        rows = row_pattern.findall(inner)
+        if not rows:
+            return match.group(0)
+        md_rows = []
+        max_cols = 0
+        for row in rows:
+            # 先把自闭合标签 <td/> 替换为 <td></td>，确保正则能匹配到空单元格
+            row_normalized = self_closing_pattern.sub(
+                lambda m: m.group(0).replace("/>", "></t" + m.group(0)[2] + ">"), row
+            )
+            cells = cell_pattern.findall(row_normalized)
+            # 清理单元格内 HTML 标签和首尾空白
+            cells = [re.sub(r"<[^>]+>", "", c).strip() for c in cells]
+            if cells:
+                md_rows.append(cells)
+                max_cols = max(max_cols, len(cells))
+        if not md_rows:
+            return match.group(0)
+        # 补齐列数：所有行对齐到最大列数，缺失的单元格用空字符串填充
+        for cells in md_rows:
+            while len(cells) < max_cols:
+                cells.append("")
+        # 转为 Markdown 表格行
+        md_lines = ["| " + " | ".join(cells) + " |" for cells in md_rows]
+        # 在第一行（表头）后插入分隔行 |---|---|...
+        separator = "| " + " | ".join(["---"] * max_cols) + " |"
+        md_lines.insert(1, separator)
+        return "\n".join(md_lines)
+
+    return table_pattern.sub(_convert_table, text)
+
+
+def _strip_chain_of_thought(text: str) -> str:
+    """剥离 VLM 输出中的思维链过程文字。
+
+    部分模型会无视 prompt 输出"第一步：判断图片类型..."等过程性段落，
+    这些是检索噪声，需剔除。策略：删除以"第X步："开头的行及其后续说明段落，
+    保留 Markdown 表格（| 开头）和正常描述段落。
+    """
+    import re
+    lines = text.split("\n")
+    result_lines = []
+    skip_mode = False
+    for line in lines:
+        stripped = line.strip()
+        # 检测"第X步："引导行（中英文数字）
+        if re.match(r"^第[一二三四五六七八九十0-9]+步[：:]", stripped):
+            skip_mode = True
+            continue
+        # 检测其他常见过程性引导
+        if re.match(r"^(判断图片类型|按类型提取|提取与整理|校验|核查)[：:]", stripped):
+            skip_mode = True
+            continue
+        # 遇到表格行（| 开头）或非空非引导行时，结束跳过模式
+        if stripped.startswith("|") or (stripped and not skip_mode):
+            skip_mode = False
+            result_lines.append(line)
+        elif not stripped:
+            # 空行：若在跳过模式中则忽略，否则保留
+            if not skip_mode:
+                result_lines.append(line)
+        # 在 skip_mode 中的非空非表格行继续跳过
+    return "\n".join(result_lines)
+
+
 async def _process_image_to_md(file_path):
     """对单张图片执行 VLM 多轮推理生成精确描述，并写入 .md 文件供后续切分入库流程使用。
 
     流程：
       1. 调用 VLMInferenceEngine 对图片执行多轮推理（init_prompt → fine_prompt）
-      2. 清洗描述文本（合并换行为空格），确保 ![](描述) 格式在单行内
+      2. 清洗描述文本：剥离思维链过程、HTML表格转Markdown、截断检测
       3. 写入与图片同名的 .md 文件（md_splitter 已支持该格式作为 image_caption 受保护块）
     返回：生成的 .md 文件路径；失败时返回 None
     """
@@ -479,11 +627,20 @@ async def _process_image_to_md(file_path):
             logger.warning(f"VLM produced empty description for image: {file_path}")
             return None
 
-        # 清洗描述文本：保留换行结构（表格行边界、列表项分隔至关重要）
-        # 仅统一换行符为 \n，去除每行首尾空格，删除连续空行
-        lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        # ===== 清洗阶段 =====
+        # 1. 统一换行符
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+        # 2. HTML 表格转 Markdown 表格（VLM 可能无视 prompt 要求输出 HTML）
+        text = _html_table_to_markdown(text)
+
+        # 3. 剥离思维链过程文字（"第一步："/"第二步："/"第X步："引导段落）
+        #    这些过程性说明是检索噪声，需剔除只保留最终数据
+        text = _strip_chain_of_thought(text)
+
+        # 4. 常规清洗：去每行首尾空格、合并连续空行、行内合并连续空格（保留表格 | 对齐）
+        lines = text.split("\n")
         cleaned_lines = [line.rstrip() for line in lines]
-        # 合并连续空行为单个空行，保留段落结构
         deduped_lines = []
         prev_empty = False
         for line in cleaned_lines:
@@ -492,8 +649,12 @@ async def _process_image_to_md(file_path):
                     deduped_lines.append("")
                 prev_empty = True
             else:
-                # 行内合并连续空格，但保留缩进和表格 | 对齐
-                deduped_lines.append(" ".join(line.split()))
+                # 表格行（以 | 开头或包含多个 |）保留原始对齐，不合并空格
+                # 非表格行合并连续空格
+                if line.lstrip().startswith("|") or line.count("|") >= 2:
+                    deduped_lines.append(line)
+                else:
+                    deduped_lines.append(" ".join(line.split()))
                 prev_empty = False
         cleaned_text = "\n".join(deduped_lines).strip()
 
@@ -501,8 +662,25 @@ async def _process_image_to_md(file_path):
             logger.warning(f"cleaned description is empty for image: {file_path}")
             return None
 
+        # 5. 截断检测：若结果以 "..." / "......" / "等等" 结尾，记录 warning 便于运维定位
+        stripped_tail = cleaned_text.rstrip()
+        if stripped_tail.endswith(("......", "...", "等等", "等")):
+            logger.warning(
+                f"image description may be truncated for: {file_path}, "
+                f"tail={stripped_tail[-20:]}"
+            )
+
+        # 6. 保底检查：若清洗后仍含 HTML 表格标签，强制再转换一次
+        #    防止多轮推理中后续轮次把已转换的 Markdown 又变回 HTML
+        if "<table" in cleaned_text.lower():
+            logger.warning(
+                f"HTML table residue detected after cleaning for: {file_path}, "
+                f"forcing second conversion"
+            )
+            cleaned_text = _html_table_to_markdown(cleaned_text)
+
         # 写入 .md 文件：
-        # - 若提取结果含 Markdown 表格语法（|），直接写入结构化内容，保留表格便于检索
+        # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
         # - 否则用 ![](描述) 格式以兼容 image_caption 切分保护逻辑
         md_path = os.path.splitext(file_path)[0] + ".md"
         with open(md_path, "w", encoding="utf-8") as f:
@@ -523,6 +701,96 @@ async def _process_image_to_md(file_path):
         return None
 
 
+async def _process_image_via_mineru(file_path: str):
+    """使用 MinerU 服务解析图片为 Markdown（复用 8382 端口的 DocumentParser）。
+
+    与 _process_image_to_md 并列，由 _process_multimodal_upload 根据
+    CONFIG["multimodal"]["image_parser"] 分流调用。
+
+    流程：
+      1. 复用 mx_rag.graphrag.multimodal.parser.DocumentParser 提交 MinerU 任务
+         （POST /tasks → 轮询 GET /tasks/{id} → 下载 ZIP → 解压）
+      2. 读取 MinerU 输出的 .md，复用 _html_table_to_markdown + _strip_chain_of_thought 清洗
+      3. 重命名为 {图片名}.md，与 VLM 路径产出格式一致，下游 MarkdownLoader 无感知
+
+    Args:
+        file_path: 图片文件绝对路径
+
+    Returns:
+        成功时返回生成的 .md 文件绝对路径；失败时返回 None（由调用方降级到 VLM）
+    """
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 图片解析专用输出目录，与文档解析输出隔离，避免文件污染
+        mm_cfg = _config_manager.get_multimodal_config()
+        image_output_folder = mm_cfg.get(
+            "image_output_folder",
+            os.path.join(multimodal_config.output_folder, "images"),
+        )
+        image_output_folder = os.path.abspath(image_output_folder)
+        os.makedirs(image_output_folder, exist_ok=True)
+
+        # 构造图片解析专用 config（仅覆盖 output_folder，其余参数复用）
+        from copy import deepcopy
+        image_config = deepcopy(multimodal_config)
+        image_config.output_folder = image_output_folder
+
+        # 复用 DocumentParser（MinerU 客户端，已封装任务提交/轮询/下载/解压）
+        # 注：parse 是同步阻塞操作（含 HTTP 轮询），用 asyncio.to_thread 包装避免阻塞事件循环
+        from mx_rag.graphrag.multimodal.parser import DocumentParser
+        parser = DocumentParser(image_config)
+        md_files, _image_files = await asyncio.to_thread(parser.parse, [file_path])
+
+        if not md_files:
+            logger.warning(f"MinerU produced no markdown for image: {file_path}")
+            return None
+
+        # 按 basename 精确匹配本次图片对应的 .md，避免取到 image_output_folder 中
+        # 上一次解析遗留的历史 .md 文件（image_output_folder 为共享目录，不会自动清理）
+        expected_md_name = Path(file_path).stem + ".md"
+        matched = [m for m in md_files if Path(m).name == expected_md_name]
+        if matched:
+            source_md = matched[0]
+            logger.info(f"MinerU image md matched by filename: {source_md} "
+                        f"(total candidates: {len(md_files)})")
+        else:
+            # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+            # 取 image_output_folder 下最新修改的 .md（按 mtime 排序）
+            md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+            source_md = md_files_by_mtime[0]
+            logger.warning(
+                f"MinerU image md no match for '{expected_md_name}', "
+                f"using latest by mtime: {source_md}, all candidates: {md_files}"
+            )
+
+        # MinerU 输出的 .md 文件名可能与原图片名不一致，统一重命名为 {图片名}.md
+        # 以兼容下游 md_splitter 的 image_caption 保护逻辑（与 VLM 路径行为一致）
+        target_md = os.path.splitext(file_path)[0] + ".md"
+
+        # 读取 MinerU 输出，复用现有清洗逻辑（HTML→Markdown、剥离思维链）
+        with open(source_md, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+
+        # 清洗：HTML 表格转 Markdown（MinerU 输出表格为 HTML 格式嵌入 Markdown）
+        cleaned_content = _html_table_to_markdown(raw_content)
+        # 保底剥离思维链（MinerU 一般不输出，保底防御）
+        cleaned_content = _strip_chain_of_thought(cleaned_content)
+
+        if not cleaned_content.strip():
+            logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
+            return None
+
+        # 写入与图片同名的 .md 文件，下游链路零感知
+        with open(target_md, "w", encoding="utf-8") as f:
+            f.write(cleaned_content.strip() + "\n")
+
+        logger.info(f"MinerU image description generated, markdown file: {target_md}")
+        return target_md
+    except Exception as e:
+        logger.error(f"MinerU image parsing failed for {file_path}: {e}")
+        return None
+
+
 # ── 视频处理：常量、数据结构、工具函数（与 _process_image_to_md 同级）──
 
 # 大文件流式写入块大小
@@ -532,6 +800,14 @@ VIDEO_MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
 # 视频上传并发控制（可通过环境变量 VIDEO_UPLOAD_CONCURRENCY 调整）
 VIDEO_UPLOAD_CONCURRENCY = int(os.environ.get("VIDEO_UPLOAD_CONCURRENCY", "3"))
 _video_upload_semaphore = asyncio.Semaphore(VIDEO_UPLOAD_CONCURRENCY)
+
+# ── 批量上传并行控制 ──
+# 解析阶段并行度：限制同时解析（VLM/MinerU/切分）的文件数，防止内存/VLM服务过载
+# 可通过环境变量 PARSE_CONCURRENCY 调整
+PARSE_CONCURRENCY = int(os.environ.get("PARSE_CONCURRENCY", "4"))
+_parse_semaphore = asyncio.Semaphore(PARSE_CONCURRENCY)
+# 入库阶段互斥锁：build_graph 共享 pipeline.docs/self.graph，必须串行
+_ingest_lock = asyncio.Lock()
 
 
 def _parse_duration(value: Any) -> float:
@@ -631,20 +907,23 @@ def _is_video_file(file_path: str) -> bool:
     return file_ext in VIDEO_EXTENSIONS
 
 
-def _get_video_service_config() -> VideoServiceConfig:
-    """从 CONFIG 读取视频处理服务配置，构造 VideoServiceConfig 实例"""
-    vc = CONFIG["video"]
-    return VideoServiceConfig(
-        service_url=vc["service_url"],
-        base_timeout=vc.get("base_timeout", 300),
-        per_mb_timeout=vc.get("per_mb_timeout", 0.5),
-        max_timeout=vc.get("max_timeout", 3600),
-        max_retries=vc.get("max_retries", 2),
-        retry_delay=vc.get("retry_delay", 5.0),
-        segment_interval=vc.get("segment_interval", 60.0),
-        sample_fps=vc.get("sample_fps", 1.0),
-        path_mapping=vc.get("path_mapping", {}),
-    )
+def _get_video_service_configs() -> List[VideoServiceConfig]:
+    """从 ConfigManager 读取视频处理服务配置列表，支持多实例并发"""
+    video_list = _config_manager.get_video_configs()
+    configs = []
+    for vc in video_list:
+        configs.append(VideoServiceConfig(
+            service_url=vc["service_url"],
+            base_timeout=vc.get("base_timeout", 300),
+            per_mb_timeout=vc.get("per_mb_timeout", 0.5),
+            max_timeout=vc.get("max_timeout", 3600),
+            max_retries=vc.get("max_retries", 2),
+            retry_delay=vc.get("retry_delay", 5.0),
+            segment_interval=vc.get("segment_interval", 60.0),
+            sample_fps=vc.get("sample_fps", 1.0),
+            path_mapping=vc.get("path_mapping", {}),
+        ))
+    return configs
 
 
 def _map_video_path(local_path: str, config: VideoServiceConfig) -> str:
@@ -845,7 +1124,10 @@ async def _process_video_to_documents(file_path: str, file_size: int) -> Optiona
     优化点：透传 VideoServiceTimeoutError，避免被通用 except 吞掉为 None → 502。
     """
     try:
-        config = _get_video_service_config()
+        configs = _get_video_service_configs()
+        if not configs:
+            raise UploadError(HTTPStatus.BAD_GATEWAY, "No video service configured")
+        config = configs[0]  # 使用第一个视频服务实例
         result = await _call_video_service(file_path, file_size, config)
 
         if result is None:
@@ -883,7 +1165,7 @@ class UploadError(Exception):
 
 # 上传文件白名单与大小限制
 _UPLOAD_ALLOWED_EXTENSIONS = {
-    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx",
+    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".csv",
     ".jpg", ".jpeg", ".png",
     ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     ".zip", ".tar", ".gz", ".tgz",
@@ -901,6 +1183,41 @@ logger.info(f"[DIAG] _UPLOAD_ALLOWED_EXTENSIONS loaded {len(_UPLOAD_ALLOWED_EXTE
             f"{sorted(_UPLOAD_ALLOWED_EXTENSIONS)}")
 logger.info(f"[DIAG] ARCHIVE_EXTENSIONS = {sorted(ARCHIVE_EXTENSIONS)}")
 logger.info(f"[DIAG] .zip in whitelist? {'.zip' in _UPLOAD_ALLOWED_EXTENSIONS}")
+
+
+def _repair_filename_encoding(filename: str) -> str:
+    """修复 multipart 上传时中文文件名编码错误。
+
+    问题：requests 库在前端将中文文件名编码为 GBK 字节放入 Content-Disposition 头，
+    python-multipart 在后端按 latin-1/CP437 解码，导致乱码。
+
+    修复策略：尝试多种 src→dst 编码路径，若结果包含中文字符则视为修复成功。
+    """
+    if not filename or filename.isascii():
+        return filename
+    # 已经是正常中文（直接可读），无需修复
+    if any('\u4e00' <= c <= '\u9fff' for c in filename):
+        return filename
+    # 尝试多种编码修复路径
+    for src_enc, dst_enc in [
+        ('latin-1', 'utf-8'),
+        ('latin-1', 'gbk'),
+        ('cp437', 'gbk'),
+        ('cp437', 'utf-8'),
+        ('cp1252', 'gbk'),
+    ]:
+        try:
+            repaired = filename.encode(src_enc).decode(dst_enc)
+            # 验证结果是否包含常见中文字符
+            if any('\u4e00' <= c <= '\u9fff' for c in repaired):
+                logger.info(f"filename encoding repaired: {src_enc}→{dst_enc}, "
+                            f"'{filename}' → '{repaired}'")
+                return repaired
+        except (UnicodeEncodeError, UnicodeDecodeError, LookupError):
+            continue
+    # 无法修复，返回原始文件名
+    logger.warning(f"filename encoding repair failed for: {filename}")
+    return filename
 
 
 def _validate_upload_extension(filename: str) -> str:
@@ -1044,23 +1361,52 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
             })
             return results
 
-        # 对每个解压文件执行解析
-        sub_succeeded = 0
+        # 对每个解压文件执行解析（并行解析阶段 + 串行入库阶段）
+        parse_tasks = []
+        skipped_files = []  # 扩展名不合规的文件
         for fpath in extracted_files:
             fname = os.path.basename(fpath)
             try:
                 _validate_upload_extension(fname)
             except UploadError as e:
-                results.append({
+                skipped_files.append({
                     "file": fname,
                     "info": None,
                     "error_info": f"压缩包内文件跳过: {e.error_info}",
                 })
                 continue
-            r_filename, r_info, r_err = await _upload_file_from_path(fpath, knowledge_name, fname)
-            results.append({"file": r_filename, "info": r_info, "error_info": r_err})
-            if r_info and not r_err:
+            # 解析阶段：并行执行（受 _parse_semaphore 限流）
+            async def _parse_one(fp=fpath, fn=fname):
+                async with _parse_semaphore:
+                    # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
+                    dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
+                    upload_dir_abs = os.path.abspath(upload_file_dir)
+                    if not dest_path.startswith(upload_dir_abs):
+                        return {"filename": fn, "error_info": "解析失败: Invalid file path"}
+                    dest_dir = os.path.dirname(dest_path)
+                    if dest_dir and not os.path.exists(dest_dir):
+                        os.makedirs(dest_dir, exist_ok=True)
+                    if os.path.abspath(fp) != os.path.abspath(dest_path):
+                        shutil.copy2(fp, dest_path)
+                    file_size = os.path.getsize(dest_path)
+                    return await _parse_file_from_disk(dest_path, file_size, knowledge_name, fn)
+
+            parse_tasks.append(_parse_one())
+
+        # 并行解析所有合规文件
+        parse_results = await asyncio.gather(*parse_tasks) if parse_tasks else []
+
+        # 串行入库（_ingest_lock 保护，防止 pipeline 共享资源竞争）
+        sub_succeeded = 0
+        ingest_results = []
+        for pr in parse_results:
+            ir = await _ingest_file(pr, knowledge_name)
+            ingest_results.append(ir)
+            if ir.get("info") and not ir.get("error_info"):
                 sub_succeeded += 1
+
+        results.extend(skipped_files)
+        results.extend(ingest_results)
 
         results.insert(0, {
             "file": file.filename,
@@ -1080,18 +1426,146 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
     return results
 
 
+# ── 分阶段并行：解析阶段（可并行）与入库阶段（需串行） ──
+
+
+async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
+                                 original_name: str = None,
+                                 force_reprocess: bool = False) -> dict:
+    """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
+
+    纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
+    返回 dict：
+        - 成功: {filename, file_obj, texts, meta_data, docs, skipped, error_info=None}
+        - 跳过(已入库): {filename, ..., skipped=True, error_info=None}
+        - 失败: {filename, error_info="解析失败: ..."}
+
+    Args:
+        force_reprocess: True 时跳过 check_document_exist 检查，强制重新处理。
+            用于用户在前端确认对重复文件重新执行构建流程的场景。
+    """
+    filename = original_name or os.path.basename(file_path)
+    result = {"filename": filename, "error_info": None, "skipped": False}
+    try:
+        # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
+        file_path, docs = await _process_multimodal_upload(file_path, file_size)
+        file_obj = Path(file_path)
+
+        # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
+        #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
+        if docs is None:
+            docs = await asyncio.to_thread(_load_and_split_documents, file_obj)
+
+        # 5. 验证埋点
+        _log_split_chunks(docs)
+
+        # 6. 准备文本与元数据
+        texts, meta_data = _prepare_texts_and_metadata(docs)
+        if not texts:
+            result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
+            return result
+
+        # 7. 检查文件是否已入库（force_reprocess=True 时跳过检查，强制重处理）
+        if not force_reprocess:
+            knowledge_db = get_knowledge_db(knowledge_name)
+            db_exists = knowledge_db.check_document_exist(os.path.basename(file_path))
+            logger.info(f"[_parse_file_from_disk] check_document_exist: "
+                        f"file={os.path.basename(file_path)}, "
+                        f"db_exists={db_exists}, "
+                        f"force_reprocess={force_reprocess}")
+            if db_exists:
+                logger.warning(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                               f"exists in knowledge db, skip ingest")
+                result["skipped"] = True
+                result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
+                return result
+            logger.info(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                        f"not in knowledge db, proceed to ingest")
+        else:
+            logger.info(f"[_parse_file_from_disk] force_reprocess=True, "
+                        f"skip check_document_exist for {os.path.basename(file_path)}")
+
+        result["file_obj"] = file_obj
+        result["texts"] = texts
+        result["meta_data"] = meta_data
+        result["docs"] = docs
+        return result
+    except UploadError as e:
+        result["error_info"] = f"解析失败: {e.error_info}"
+        return result
+    except Exception as e:
+        logger.exception(f"parse stage failed for {filename}: {e}")
+        result["error_info"] = f"解析失败: {e}"
+        return result
+
+
+async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
+    """入库阶段：存储向量 + 构建知识图谱。
+
+    存在共享资源竞争（pipeline.docs/self.graph），用 _ingest_lock 保护串行执行。
+    add_file 和 build_graph 是同步阻塞操作，用 asyncio.to_thread 包装避免阻塞事件循环。
+    返回 {filename, info, error_info}。
+    """
+    filename = parse_result["filename"]
+    # 跳过入库的情况（文件已存在）
+    if parse_result.get("skipped"):
+        return {"file": filename, "info": parse_result.get("info"), "error_info": None}
+
+    if parse_result.get("error_info"):
+        return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
+
+    async with _ingest_lock:
+        file_obj = parse_result["file_obj"]
+        texts = parse_result["texts"]
+        meta_data = parse_result["meta_data"]
+        docs = parse_result["docs"]
+
+        def _do_ingest():
+            """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
+            emb = get_embedding()
+            knowledge_db = get_knowledge_db(knowledge_name)
+            knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+            pipeline = get_pipeline(knowledge_name)
+            pipeline.docs = docs
+
+            # 注入自定义图谱抽取 Prompt（若用户配置了）
+            prompts_cfg = _config_manager.load_prompts()
+            extraction_prompts = prompts_cfg.get("extraction", {})
+            if extraction_prompts.get("entity_relation") or extraction_prompts.get("event_entity") or extraction_prompts.get("event_relation"):
+                import mx_rag.graphrag.prompts.extract_graph as extract_graph_module
+                original_instructions = extract_graph_module.TRIPLE_INSTRUCTIONS_CN
+                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = {
+                    "entity_relation": extraction_prompts.get("entity_relation", original_instructions["entity_relation"]),
+                    "event_entity": extraction_prompts.get("event_entity", original_instructions["event_entity"]),
+                    "event_relation": extraction_prompts.get("event_relation", original_instructions["event_relation"]),
+                }
+                logger.info("Applied custom extraction prompts for build_graph")
+
+            pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
+
+        try:
+            await asyncio.to_thread(_do_ingest)
+            logger.info(f"ingest file {filename} to knowledge successfully")
+            return {"file": filename, "info": f"upload file:{filename} successfully", "error_info": None}
+        except Exception as e:
+            logger.exception(f"ingest stage failed for {filename}: {e}")
+            return {"file": filename, "info": None, "error_info": f"入库失败: {e}"}
+
+
 async def _upload_file_from_path(src_path: str, knowledge_name: str, original_name: str = None):
-    """处理已在磁盘上的文件（如从压缩包解压出的文件），返回 (filename, result_info, error_info)。"""
+    """处理已在磁盘上的文件（兼容接口），返回 (filename, result_info, error_info)。
+
+    内部调用分阶段函数：解析阶段 → 入库阶段。
+    """
     filename = original_name or os.path.basename(src_path)
     logger.info(f"processing extracted file: {filename}, knowledge_name: {knowledge_name}")
     try:
         # 1. 校验扩展名
-        file_ext = _validate_upload_extension(filename)
+        _validate_upload_extension(filename)
 
         # 2. 拷贝到上传目录
         dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
         upload_dir_abs = os.path.abspath(upload_file_dir)
-        # 防路径穿越：dest_path 必须在 upload_file_dir 之下
         if not dest_path.startswith(upload_dir_abs):
             raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
         dest_dir = os.path.dirname(dest_path)
@@ -1101,40 +1575,10 @@ async def _upload_file_from_path(src_path: str, knowledge_name: str, original_na
             shutil.copy2(src_path, dest_path)
         file_size = os.path.getsize(dest_path)
 
-        # 3. 多模态预处理
-        file_path, docs = await _process_multimodal_upload(dest_path, file_size)
-        file_obj = Path(file_path)
-
-        # 4. 加载并切分（视频分支跳过）
-        if docs is None:
-            docs = _load_and_split_documents(file_obj)
-
-        # 5. 验证埋点
-        _log_split_chunks(docs)
-
-        # 6. 准备文本与元数据
-        texts, meta_data = _prepare_texts_and_metadata(docs)
-        if not texts:
-            raise UploadError(
-                HTTPStatus.BAD_REQUEST,
-                "No valid text chunks produced from the file, please check file content",
-            )
-
-        # 7. 检查文件是否已入库
-        knowledge_db = get_knowledge_db(knowledge_name)
-        if knowledge_db.check_document_exist(os.path.basename(file_path)):
-            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
-            return filename, "file already exists in knowledge db", None
-
-        # 8. 存储并构建图谱
-        emb = get_embedding()
-        knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
-        pipeline = get_pipeline(knowledge_name)
-        pipeline.docs = docs
-        pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
-
-        logger.info(f"upload file {filename} to knowledge successfully")
-        return filename, f"upload file:{filename} successfully", None
+        # 解析阶段 + 入库阶段
+        parse_result = await _parse_file_from_disk(dest_path, file_size, knowledge_name, filename)
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        return ingest_result.get("file", filename), ingest_result.get("info"), ingest_result.get("error_info")
     except UploadError as e:
         return filename, None, e.error_info
     except Exception as e:
@@ -1202,25 +1646,80 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
         return file_path, docs
 
     if _is_image_file(file_path):
-        # 图片分支：VLM 推理生成 Markdown
-        md_path = await _process_image_to_md(file_path)
-        if md_path:
-            logger.info(f"image-to-markdown completed, using: {md_path}")
-            return md_path, None
+        # 图片分支：根据 image_parser 配置分流（默认 mineru，可回滚为 vlm）
+        # 注：image_parser 为内部配置，前端不暴露，仅后端控制独立图片文件的解析引擎选择
+        mm_cfg = _config_manager.get_multimodal_config()
+        image_parser = mm_cfg.get("image_parser", "vlm")
+        md_path = None
+        if image_parser == "mineru":
+            # 新链路：MinerU 解析（复用 8382 服务）
+            md_path = await _process_image_via_mineru(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (MinerU) completed, using: {md_path}")
+                return md_path, None
+            # MinerU 失败 → 降级到 VLM 兜底
+            logger.warning("MinerU image parsing failed, fallback to VLM")
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (VLM fallback) completed, using: {md_path}")
+                return md_path, None
+        else:
+            # 原链路：VLM 多轮推理（保持现有行为）
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown completed, using: {md_path}")
+                return md_path, None
+        # 终极兜底：ImageLoader base64 入库
         logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
         return file_path, None
 
     # 文档分支：Mineru 解析 + VLM caption
+    #    multimodal_prepare.extract 是同步阻塞操作，用 to_thread 避免阻塞事件循环
     try:
         multimodal_config = _get_multimodal_config()
-        multimodal_prepare = MultimodalPrepare(multimodal_config)
-        multimodal_prepare.extract([file_path])
-        output_folder = multimodal_config.output_folder
-        md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
-        if md_files:
-            logger.info(f"multimodal parsing completed, using markdown: {md_files[0]}")
-            return md_files[0], None
-        logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+        # 使用 per-file 子目录避免 output_folder 累积文件触发 SecDirCheck 限制（max 512 files）
+        # 同时避免并发解析互相污染结果
+        import uuid as _uuid
+        from copy import deepcopy as _deepcopy
+        per_file_output = os.path.join(
+            multimodal_config.output_folder, f"parse_{_uuid.uuid4().hex[:8]}"
+        )
+        os.makedirs(per_file_output, exist_ok=True)
+        try:
+            file_config = _deepcopy(multimodal_config)
+            file_config.output_folder = per_file_output
+
+            multimodal_prepare = MultimodalPrepare(file_config)
+            await asyncio.to_thread(multimodal_prepare.extract, [file_path])
+            output_folder = per_file_output
+            md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
+            if md_files:
+                # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
+                # 上一次解析遗留的历史 .md 文件（output_folder 为共享目录，不会自动清理）
+                expected_md_name = Path(file_path).stem + ".md"
+                matched = [m for m in md_files if Path(m).name == expected_md_name]
+                if matched:
+                    selected_md = matched[0]
+                    logger.info(f"multimodal parsing completed, using markdown: {selected_md} "
+                                f"(matched by filename, total candidates: {len(md_files)})")
+                else:
+                    # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+                    # 取 output_folder 下最新修改的 .md（按 mtime 排序）
+                    md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+                    selected_md = md_files_by_mtime[0]
+                    logger.warning(
+                        f"multimodal parsing completed but no md matched '{expected_md_name}', "
+                        f"using latest by mtime: {selected_md}, all candidates: {md_files}"
+                    )
+                # 复制解析结果到持久化目录，避免临时目录清理后丢失
+                target_md = os.path.splitext(file_path)[0] + ".md"
+                shutil.copy2(selected_md, target_md)
+                logger.info(f"multimodal markdown copied to: {target_md}")
+                return target_md, None
+            logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+        finally:
+            # 清理 per-file 临时目录，防止长期累积触发 SecDirCheck 限制
+            shutil.rmtree(per_file_output, ignore_errors=True)
     except Exception as e:
         logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
     return file_path, None
@@ -1266,8 +1765,10 @@ def _prepare_texts_and_metadata(docs: list):
 
 
 async def _upload_single_file(file: UploadFile, knowledge_name: str):
-    """处理单个文件的上传入库，返回 (filename, result_info, error_info)。
-    error_info 为 None 表示成功；result_info 为成功时的描述。
+    """处理单个文件的上传入库（兼容接口），返回 (filename, result_info, error_info)。
+
+    内部调用分阶段函数：解析阶段 → 入库阶段。
+    批量上传请直接使用 upload_file 入口（支持并行解析）。
     """
     logger.info(f"start to upload file: {file.filename}, knowledge_name: {knowledge_name}")
     try:
@@ -1285,40 +1786,10 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
         finally:
             file.file.close()
 
-        # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
-        file_path, docs = await _process_multimodal_upload(file_path, file_size)
-        file_obj = Path(file_path)
-
-        # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
-        if docs is None:
-            docs = _load_and_split_documents(file_obj)
-
-        # 5. 验证埋点：打印切分片段信息
-        _log_split_chunks(docs)
-
-        # 6. 准备文本与元数据
-        texts, meta_data = _prepare_texts_and_metadata(docs)
-        if not texts:
-            raise UploadError(
-                HTTPStatus.BAD_REQUEST,
-                "No valid text chunks produced from the file, please check file content",
-            )
-
-        # 7. 检查文件是否已入库
-        knowledge_db = get_knowledge_db(knowledge_name)
-        if knowledge_db.check_document_exist(os.path.basename(file_path)):
-            logger.warning(f"file {os.path.basename(file_path)} exists in knowledge db")
-            return file.filename, f"file already exists in knowledge db", None
-
-        # 8. 存储并构建图谱
-        emb = get_embedding()
-        knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
-        pipeline = get_pipeline(knowledge_name)
-        pipeline.docs = docs
-        pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
-
-        logger.info(f"upload file {file.filename} to knowledge successfully")
-        return file.filename, f"upload file:{file.filename} successfully", None
+        # 解析阶段 + 入库阶段
+        parse_result = await _parse_file_from_disk(file_path, file_size, knowledge_name, file.filename)
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        return ingest_result.get("file", file.filename), ingest_result.get("info"), ingest_result.get("error_info")
     except UploadError as e:
         return file.filename, None, e.error_info
     except Exception as e:
@@ -1327,14 +1798,27 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
 
 
 @app.post("/upload_file")
-async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = "test"):
+async def upload_file(files: List[UploadFile]= File(...),
+                      knowledge_name: str = "test",
+                      force_reprocess: Optional[str] = None):
     """批量上传文件入库并构建图谱。
 
-    每个文件独立处理，互不中断；单个文件失败不影响其余文件。
-    支持压缩包上传（zip/tar/gz）：自动解压后对包内合规文件执行对应类型解析。
+    采用分阶段并行策略提升解析效率：
+      阶段1（并行）：所有文件并行解析（VLM/MinerU/切分），受 _parse_semaphore 限流
+      阶段2（串行）：解析成功的文件顺序入库（build_graph 共享 pipeline，需 _ingest_lock 保护）
+
+    单个文件失败不影响其余文件；压缩包自动解压后对包内文件同样并行解析。
     返回每个文件的处理结果。
+
+    Args:
+        force_reprocess: 可选，逗号分隔的文件名列表。对这些文件跳过
+            check_document_exist 检查，强制重新执行 add_file + build_graph。
+            用于前端检测到重复文件后用户确认重新处理的场景。
     """
-    logger.info(f"start to upload {len(files)} file(s), knowledge_name: {knowledge_name}")
+    logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
+                f"knowledge_name={knowledge_name}, "
+                f"force_reprocess_raw={force_reprocess!r}")
+    logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
 
     if not files:
         return JSONResponse(
@@ -1342,33 +1826,110 @@ async def upload_file(files: List[UploadFile]= File(...), knowledge_name: str = 
             content={"error_info": "No files provided"},
         )
 
-    results = []
+    # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
+    force_reprocess_set = set()
+    if force_reprocess:
+        force_reprocess_set = {
+            os.path.basename(name.strip())
+            for name in force_reprocess.split(",")
+            if name.strip()
+        }
+    logger.info(f"[/upload_file] force_reprocess_set={force_reprocess_set}")
+
     total = len(files)
-    for idx, file in enumerate(files):
-        progress = f"[{idx + 1}/{total}]"
-        # 诊断日志：打印每个文件的原始文件名和内容类型
-        logger.info(f"[DIAG] {progress} processing file: filename='{file.filename}', "
+    results = []
+
+    # ===== 分类：压缩包 vs 普通文件 =====
+    archive_files = []
+    normal_files = []
+    for file in files:
+        # 修复 multipart 上传时中文文件名编码错误
+        # requests 库将中文文件名编码为 GBK 字节，python-multipart 按 latin-1/CP437 解码导致乱码
+        file.filename = _repair_filename_encoding(file.filename)
+        logger.info(f"[DIAG] processing file: filename='{file.filename}', "
                     f"content_type='{file.content_type}'")
+        if _is_archive_file(file.filename):
+            archive_files.append(file)
+        else:
+            normal_files.append(file)
+
+    # ===== 阶段1A：普通文件并行解析 =====
+    # 先保存到磁盘，再并行解析
+    async def _save_and_parse(file: UploadFile) -> dict:
+        """保存文件到磁盘 + 解析阶段（受 _parse_semaphore 限流）。
+
+        磁盘复用：若 /home/data/files/{filename} 已存在且大小一致，跳过写盘直接复用。
+        force 透传：force_reprocess_set 中的文件跳过 check_document_exist。
+        """
         try:
-            # 压缩包分支：解压后递归解析
-            if _is_archive_file(file.filename):
-                logger.info(f"{progress} 解压压缩包: {file.filename}")
-                sub_results = await _extract_archive(file, knowledge_name)
-                results.extend(sub_results)
+            file_ext = _validate_upload_extension(file.filename)
+            filename = file.filename
+
+            # ===== 磁盘复用判断：避免重复文件重复写盘 =====
+            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+            upload_dir_abs = os.path.abspath(upload_file_dir)
+            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
+            reuse_disk = disk_exists and disk_size_match
+
+            logger.info(f"[_save_and_parse] file={filename}, upload_size={file.size}, "
+                        f"disk_exists={disk_exists}, "
+                        f"disk_size_actual={os.path.getsize(disk_path) if disk_exists else -1}, "
+                        f"disk_size_match={disk_size_match}, reuse_disk={reuse_disk}")
+
+            if reuse_disk:
+                # 磁盘已存在相同文件（同名同大小），跳过写盘直接复用
+                logger.info(f"[_save_and_parse] reuse existing disk file, skip write: {disk_path}")
+                file_path, file_size = disk_path, os.path.getsize(disk_path)
+                file.file.close()
             else:
-                filename, result_info, error_info = await _upload_single_file(file, knowledge_name)
-                results.append({"file": filename, "info": result_info, "error_info": error_info})
+                try:
+                    file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+                except UploadError:
+                    raise
+                except Exception as e:
+                    logger.error(f"write file {filename} failed: {e}")
+                    raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
+                finally:
+                    file.file.close()
+
+            async with _parse_semaphore:
+                # force 透传：用户确认重新处理的文件跳过 check_document_exist
+                force = os.path.basename(filename) in force_reprocess_set
+                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
+                            f"force_reprocess={force}, "
+                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}")
+                return await _parse_file_from_disk(
+                    file_path, file_size, knowledge_name, filename,
+                    force_reprocess=force,
+                )
         except UploadError as e:
-            results.append({
-                "file": file.filename, "info": None,
-                "error_info": f"{progress} 上传校验失败: {e.error_info}",
-            })
+            return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
-            logger.exception(f"{progress} 文件 {file.filename} 处理异常")
-            results.append({
-                "file": file.filename, "info": None,
-                "error_info": f"{progress} 解析失败: {e}",
-            })
+            logger.exception(f"parse stage failed for {file.filename}: {e}")
+            return {"filename": file.filename, "error_info": f"解析失败: {e}"}
+
+    # 普通文件并行解析
+    normal_parse_results = []
+    if normal_files:
+        logger.info(f"parallel parsing {len(normal_files)} normal file(s)...")
+        normal_parse_results = await asyncio.gather(*[_save_and_parse(f) for f in normal_files])
+
+    # ===== 阶段1B：压缩包解压 + 包内文件并行解析 =====
+    archive_results = []
+    for file in archive_files:
+        logger.info(f"extracting archive: {file.filename}")
+        sub_results = await _extract_archive(file, knowledge_name)
+        archive_results.extend(sub_results)
+
+    # ===== 阶段2：串行入库（_ingest_lock 保护） =====
+    logger.info(f"sequential ingesting {len(normal_parse_results)} parsed file(s)...")
+    for parse_result in normal_parse_results:
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        results.append(ingest_result)
+
+    # 压缩包结果（已在 _extract_archive 内完成入库）
+    results.extend(archive_results)
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"batch upload finished: {success_count}/{total} succeeded")
@@ -1393,13 +1954,18 @@ async def retrieve(arg: RetrievalParam):
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
 
     pipeline = get_pipeline(arg.knowledge_name)
+
+    # 使用可能自定义的实体提取 Prompt
+    prompts_cfg = _config_manager.load_prompts()
+    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", query_entity_exact_prompt)
+
     raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
                                             retrieval_top_k=top_k,
                                             reranker_top_k=top_k,
                                             subgraph_depth=subgraph_depth,
                                             use_text=False,
-                                            entity_extract_prompt=query_entity_exact_prompt)
+                                            entity_extract_prompt=entity_extract_prompt)
     reranker = get_reranker()
     scores = reranker.rerank(arg.query, raw_text_nodes)
     final_contexts = []
@@ -1410,11 +1976,13 @@ async def retrieve(arg: RetrievalParam):
     logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    # 使用可能自定义的 RAG Template
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    prompt = rag_template.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
+        response = pipeline.primary_llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
@@ -1451,11 +2019,14 @@ async def retrieve(arg: RetrievalParam):
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
     pipeline = get_pipeline(arg.knowledge_name)
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    # 使用可能自定义的 RAG Template
+    prompts_cfg = _config_manager.load_prompts()
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    prompt = rag_template.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
+        response = pipeline.primary_llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
@@ -1480,13 +2051,17 @@ async def retrieve(arg: RetrievalParam):
     q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
 
     pipeline = get_pipeline(arg.knowledge_name)
+    # 使用可能自定义的实体提取 Prompt
+    prompts_cfg = _config_manager.load_prompts()
+    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", query_entity_exact_prompt)
+
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
                                                  retrieval_top_k=top_k,
                                                  reranker_top_k=top_k,
                                                  subgraph_depth=2,
                                                  use_text=False,
-                                                 entity_extract_prompt=query_entity_exact_prompt)
+                                                 entity_extract_prompt=entity_extract_prompt)
 
     graph_chunks = [info['content'] for info in sub_graph['chunks']]
 
@@ -1502,11 +2077,13 @@ async def retrieve(arg: RetrievalParam):
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
-    prompt = TEXT_RAG_TEMPLATE.format(context=knowledge_context, question=arg.query)
+    # 使用可能自定义的 RAG Template
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    prompt = rag_template.format(context=knowledge_context, question=arg.query)
     max_retries = 3
     response = ""
     for attempt in range(1, max_retries + 1):
-        response = pipeline.llm.chat(prompt)
+        response = pipeline.primary_llm.chat(prompt)
         if response.strip():
             break
         logger.warning(f"Failed to get response, retry {attempt}")
@@ -1549,6 +2126,72 @@ async def list_files(param: ListFileParam):
     docs = knowledge_db.get_all_documents()
     files = [doc.document_name for doc in docs]
     return JSONResponse(content=files)
+
+
+class CheckFilesExistItem(BaseModel):
+    filename: str
+    size: int  # 字节数
+
+
+class CheckFilesExistParam(BaseModel):
+    knowledge_name: str = "test"
+    files: List[CheckFilesExistItem]
+
+
+@app.post("/check_files_exist")
+async def check_files_exist(param: CheckFilesExistParam):
+    """检查待上传文件在服务器侧的重复状态（磁盘 + 知识库双维度）。
+
+    供前端在上传前调用，用于展示重复文件提示并让用户确认是否重新处理。
+    判定标准：
+      - 磁盘维度: /home/data/files/{filename} 存在 且 大小一致
+      - 知识库维度: check_document_exist(filename) 为 True
+      - is_duplicate = (disk_exists and disk_size_match) or db_exists
+    """
+    logger.info(f"[/check_files_exist] 收到请求: knowledge_name={param.knowledge_name}, "
+                f"file_count={len(param.files)}, "
+                f"files={[(f.filename, f.size) for f in param.files]}")
+    knowledge_db = get_knowledge_db(param.knowledge_name)
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    logger.info(f"[/check_files_exist] upload_file_dir={upload_file_dir}, "
+                f"upload_dir_abs={upload_dir_abs}, "
+                f"dir_exists={os.path.exists(upload_dir_abs)}")
+    results = []
+    for item in param.files:
+        # 修复中文文件名编码错误（与 upload_file 一致）
+        filename = _repair_filename_encoding(os.path.basename(item.filename))
+        disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+
+        disk_exists = False
+        disk_size_match = False
+        disk_size_actual = -1
+        if disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path):
+            disk_exists = True
+            disk_size_actual = os.path.getsize(disk_path)
+            disk_size_match = (disk_size_actual == item.size)
+
+        db_exists = knowledge_db.check_document_exist(filename)
+
+        # 「相同文件」最终判定：磁盘同名同大小 或 知识库已入库
+        is_duplicate = (disk_exists and disk_size_match) or db_exists
+
+        logger.info(f"[/check_files_exist] file={filename}, "
+                    f"upload_size={item.size}, "
+                    f"disk_exists={disk_exists}, "
+                    f"disk_size_actual={disk_size_actual}, "
+                    f"disk_size_match={disk_size_match}, "
+                    f"db_exists={db_exists}, "
+                    f"is_duplicate={is_duplicate}")
+
+        results.append({
+            "filename": filename,
+            "size": item.size,
+            "disk_exists": disk_exists,
+            "disk_size_match": disk_size_match,
+            "db_exists": db_exists,
+            "is_duplicate": is_duplicate,
+        })
+    return JSONResponse(content={"files": results})
 
 
 
@@ -1687,6 +2330,56 @@ def _safe_filename(file_id: str) -> str:
     name, ext = os.path.splitext(base)
     safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
     return safe
+
+
+def _match_file_in_relations(file_name: str, file_id: str) -> bool:
+    """判断子图谱文件名是否匹配 relations 中的 file_id。
+
+    由于 _safe_filename 会将 '.md' 转为 '_md' 等变换，子图谱列表返回的文件名（如
+    '人形机器人_md'）与 relations 中原始的 file_id（如 '人形机器人.md'）存在差异。
+    此函数同时尝试多种匹配策略：
+      1. 精确 basename 匹配
+      2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
+      3. 对 file_name 做反向猜测（_ → .）后匹配
+      4. file_name 作为子串包含在 file_id 中
+      5. 同时做 safe 变换后比较（双向标准化兜底）
+    """
+    file_basename = os.path.basename(file_id)
+    fn_safe = _safe_filename(file_name)
+    fid_safe = _safe_filename(file_id)
+    # 策略1：精确匹配
+    if file_name == file_basename:
+        return True
+    # 策略2：file_id basename 的 safe 版本与 file_name 匹配
+    if fid_safe == file_name:
+        return True
+    # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
+    if "_" in file_name:
+        parts = file_name.rsplit("_", 1)
+        restored = parts[0] + "." + parts[1]
+        if restored == file_basename:
+            return True
+    # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
+    if file_name in file_id or file_basename.replace(".", "_") == file_name:
+        return True
+    # 策略5：双方都做 safe 变换后比较（处理中文编码/特殊字符差异）
+    if fn_safe == fid_safe:
+        return True
+    return False
+
+
+def _match_file_in_graph(file_name: str, file_id_val: str) -> bool:
+    """判断文件名是否匹配图谱节点中的 file_id 属性值。
+
+    file_id_val 可能是逗号分隔的多个来源路径，逐个拆分后调用 _match_file_in_relations。
+    """
+    for fid in file_id_val.split(","):
+        fid = fid.strip()
+        if not fid:
+            continue
+        if _match_file_in_relations(file_name, fid):
+            return True
+    return False
 
 
 class FileSubgraphParam(BaseModel):
@@ -1880,6 +2573,7 @@ class MergeSubgraphsParam(BaseModel):
     file_names: List[str]
     target_knowledge_name: str
     alignment_strategy: str = "exact"
+    merged_graph_name: str = "merged_graph"
 
 
 def _merge_nodelink_into_graph(target_graph: NetworkxGraph, subgraph_data: dict,
@@ -1930,7 +2624,12 @@ def _merge_nodelink_into_graph(target_graph: NetworkxGraph, subgraph_data: dict,
 
 @app.post("/merge_subgraphs")
 async def merge_subgraphs(param: MergeSubgraphsParam):
-    """合并多个子知识图谱，执行实体对齐、关系去重与融合，存入目标知识库。"""
+    """合并多个子知识图谱，使用 GraphMerger 原生逻辑进行实体对齐与融合。
+
+    优先加载源知识库的 {graph_name}_relations.json（build_graph 时已保存），
+    按 file_id 过滤选中文件的 relations，使用 GraphMerger.merge() 合并到目标图谱。
+    若 relations 文件不存在（旧数据），降级到 node-link JSON 合并逻辑。
+    """
     logger.info(f"merge subgraphs: {param.file_names} from {param.source_knowledge_name} "
                 f"to {param.target_knowledge_name}")
     if len(param.file_names) < 2:
@@ -1940,15 +2639,94 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         )
 
     source_pipeline = get_pipeline(param.source_knowledge_name)
+    relations_path = os.path.join(source_pipeline.work_dir, f"{source_pipeline.graph_name}_relations.json")
+
+    # 方案A：从 relations JSON 加载 + GraphMerger 合并
+    if os.path.exists(relations_path):
+        try:
+            with open(relations_path, "r", encoding="utf-8") as f:
+                all_relations = json.load(f)
+
+            # 按 file_id 过滤出选中文件的 relations
+            selected_relations = []
+            # 调试：收集所有唯一的 file_id 帮助定位匹配失败原因
+            unique_file_ids = set()
+            for rel in all_relations:
+                fid = str(rel.get("file_id", ""))
+                if fid:
+                    unique_file_ids.add(os.path.basename(fid))
+            logger.info(f"Relations file contains {len(all_relations)} entries, "
+                        f"unique file basenames ({len(unique_file_ids)}): {sorted(unique_file_ids)[:10]}")
+            logger.info(f"Target file names to match: {param.file_names}")
+
+            for rel in all_relations:
+                file_id = str(rel.get("file_id", ""))
+                if any(_match_file_in_relations(fn, file_id) for fn in param.file_names):
+                    selected_relations.append(rel)
+
+            if not selected_relations:
+                logger.warning(f"No matching relations found in relations file for {param.file_names}, "
+                               f"falling back to node-link subgraph merge")
+            else:
+                logger.info(f"Loaded {len(selected_relations)} relations from {relations_path} "
+                            f"for {len(param.file_names)} files")
+
+                # 使用 GraphMerger 合并
+                target_pipeline = get_pipeline(param.target_knowledge_name)
+                from mx_rag.graphrag.graph_merger import GraphMerger
+                merger = GraphMerger(target_pipeline.graph)
+                merger.merge(selected_relations, language=Lang.CH)
+                merger.save_graph(target_pipeline.graph_save_path)
+
+                # 保存合并后的子图谱文件（node-link JSON 供可视化）
+                target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
+                os.makedirs(target_subgraph_dir, exist_ok=True)
+                merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
+                target_pipeline.graph.save(merged_subgraph_path)
+                logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
+
+                # 注册文档记录
+                try:
+                    ks = get_knowledge_store()
+                    if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+                        ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
+                                        merged_subgraph_path, "knowledge_demo")
+                        logger.info(f"registered {param.merged_graph_name} document in target knowledge base")
+                except Exception as e:
+                    logger.warning(f"failed to register merged_graph document: {e}")
+
+                # 重新加载图谱并重建向量索引
+                target_pipeline._setup_graph()
+                try:
+                    target_pipeline.triples_chunks_store.delete(0)
+                except Exception as e:
+                    logger.debug(f"clear triples chunks store skipped: {e}")
+                target_pipeline._init_vector_db(batch_size=8)
+
+                stats = {
+                    "merged_node_count": target_pipeline.graph.number_of_nodes(),
+                    "merged_edge_count": target_pipeline.graph.number_of_edges(),
+                    "source_subgraphs": len(param.file_names),
+                    "dedup_entities": 0,
+                    "source_files": param.file_names,
+                    "target_knowledge_name": param.target_knowledge_name,
+                }
+                logger.info(f"merge completed via GraphMerger: {stats}")
+                return JSONResponse(content={"message": "merge completed", "stats": stats})
+
+        except Exception as e:
+            logger.error(f"GraphMerger merge failed, fallback to node-link merge: {e}")
+
+    # 方案B（降级）：从子图谱 node-link JSON 文件合并（兼容旧数据）
+    logger.info("relations file not found or merge failed, falling back to node-link merge")
     subgraph_dir = os.path.join(source_pipeline.work_dir, "subgraphs", source_pipeline.graph_name)
 
-    # 1. 加载选中的子图谱
+    # 加载选中的子图谱
     loaded = []
     for fname in param.file_names:
         safe_name = _safe_filename(fname)
         sub_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
         if not os.path.exists(sub_path):
-            # 回退：在目录中搜索匹配项
             found = False
             if os.path.isdir(subgraph_dir):
                 for sf in os.listdir(subgraph_dir):
@@ -1972,7 +2750,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                 content={"error": f"子图谱读取失败: {fname} - {e}"},
             )
 
-    # 2. 执行合并：逐个子图谱合并到新的目标图
+    # 使用 node-link 合并（降级逻辑，与原实现一致）
     merged_graph = NetworkxGraph(is_digraph=True)
     total_dedup = 0
     for fname, graph_data in loaded:
@@ -1982,28 +2760,21 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                     f"total nodes={merged_graph.number_of_nodes()}, "
                     f"edges={merged_graph.number_of_edges()}")
 
-    # 3. 保存合并图谱到目标知识库
     target_pipeline = get_pipeline(param.target_knowledge_name)
     try:
-        # 3a. 保存为主图
         merged_graph.save(target_pipeline.graph_save_path)
-        # 3b. 保存为子图谱文件（供 /list_subgraphs 和 /get_file_subgraph 检索）
         target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
         os.makedirs(target_subgraph_dir, exist_ok=True)
-        merged_subgraph_path = os.path.join(target_subgraph_dir, "merged_graph_subgraph.json")
+        merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
         merged_graph.save(merged_subgraph_path)
         logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
-        # 3c. 在目标知识库注册文档记录（供 /list_files 检索）
         try:
             ks = get_knowledge_store()
-            # 若已存在同名文档先跳过（避免重复）
-            if not ks.check_document_exist(param.target_knowledge_name, "merged_graph", "knowledge_demo"):
-                ks.add_doc_info(param.target_knowledge_name, "merged_graph",
+            if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+                ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
                                 merged_subgraph_path, "knowledge_demo")
-                logger.info("registered merged_graph document in target knowledge base")
         except Exception as e:
             logger.warning(f"failed to register merged_graph document: {e}")
-        # 3d. 重新加载图谱并重建向量索引
         target_pipeline._setup_graph()
         try:
             target_pipeline.triples_chunks_store.delete(0)
@@ -2025,8 +2796,293 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         "source_files": param.file_names,
         "target_knowledge_name": param.target_knowledge_name,
     }
-    logger.info(f"merge completed: {stats}")
+    logger.info(f"merge completed (fallback): {stats}")
     return JSONResponse(content={"message": "merge completed", "stats": stats})
+
+
+# ==================== 运行时配置管理接口 ====================
+
+class UpdateConfigParam(BaseModel):
+    section: str
+    data: Any
+
+
+@app.post("/get_config")
+async def get_config():
+    """获取当前运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。"""
+    cfg = _config_manager.load_runtime_config()
+    return JSONResponse(content=cfg)
+
+
+@app.post("/update_config")
+async def update_config(param: UpdateConfigParam):
+    """更新指定 section 的运行时配置，校验后持久化并热生效。"""
+    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video"}
+    if param.section not in valid_sections:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error": f"无效的 section: {param.section}，可选: {sorted(valid_sections)}"},
+        )
+    try:
+        # 与当前配置合并后再保存（前端可能只发送部分字段）
+        current = _config_manager.load_runtime_config()
+        if isinstance(param.data, dict) and isinstance(current.get(param.section), dict):
+            merged = deepcopy(current[param.section])
+            _config_manager._deep_merge(merged, param.data)
+        elif isinstance(param.data, list) and isinstance(current.get(param.section), list):
+            merged = param.data  # 列表类型直接替换（LLM实例列表、视频服务列表）
+        else:
+            merged = param.data
+        updated = _config_manager.save_runtime_config(param.section, merged)
+        # 同步更新全局 CONFIG 字典
+        CONFIG[param.section] = merged
+        # 热更新：清缓存使下次请求使用新配置
+        _pipeline_cache.clear()
+        logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
+        return JSONResponse(content={"message": "ok", "updated_fields": [param.section]})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/reset_config")
+async def reset_config(section: Optional[str] = None):
+    """恢复运行时配置默认值。section=None 表示全部恢复。"""
+    try:
+        updated = _config_manager.reset_runtime_config(section)
+        _pipeline_cache.clear()
+        return JSONResponse(content={"message": "ok", "reset": section or "all"})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+# ==================== 切分配置管理接口 ====================
+
+@app.post("/get_chunk_config")
+async def get_chunk_config():
+    """获取当前文档切分参数配置。"""
+    cfg = _config_manager.load_chunk_config()
+    return JSONResponse(content={"splitters": cfg})
+
+
+class UpdateChunkConfigParam(BaseModel):
+    splitters: Dict[str, Any]
+
+
+@app.post("/update_chunk_config")
+async def update_chunk_config(param: UpdateChunkConfigParam):
+    """更新文档切分参数配置。"""
+    try:
+        _config_manager.save_chunk_config(param.splitters)
+        return JSONResponse(content={"message": "ok"})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/reset_chunk_config")
+async def reset_chunk_config():
+    """恢复文档切分参数默认值。"""
+    _config_manager.reset_chunk_config()
+    return JSONResponse(content={"message": "ok"})
+
+
+# ==================== 自定义 Prompt 管理接口 ====================
+
+@app.post("/get_prompts")
+async def get_prompts():
+    """获取当前自定义 Prompt 配置（含默认值）。"""
+    prompts = _config_manager.load_prompts()
+    return JSONResponse(content=prompts)
+
+
+class UpdatePromptsParam(BaseModel):
+    extraction: Optional[Dict[str, str]] = None
+    retrieval: Optional[Dict[str, str]] = None
+
+
+@app.post("/update_prompts")
+async def update_prompts(param: UpdatePromptsParam):
+    """更新自定义 Prompt 配置。返回 warnings 列表提示缺失必要变量的字段。"""
+    data = {}
+    if param.extraction:
+        data["extraction"] = param.extraction
+    if param.retrieval:
+        data["retrieval"] = param.retrieval
+    if not data:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
+                           content={"error": "至少提供 extraction 或 retrieval 中的一个"})
+    try:
+        updated, warnings = _config_manager.save_prompts(data)
+        return JSONResponse(content={"message": "ok", "warnings": warnings})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/reset_prompts")
+async def reset_prompts():
+    """恢复自定义 Prompt 默认值。"""
+    _config_manager.reset_prompts()
+    return JSONResponse(content={"message": "ok"})
+
+
+# ==================== 文件/子图谱删除接口 ====================
+
+def _remove_file_from_graph(pipeline, file_name: str) -> int:
+    """从图谱中移除指定文件关联的所有节点。边会由 NetworkX 级联删除。
+
+    Args:
+        pipeline: GraphRAGPipeline 实例
+        file_name: 要移除的文件名（basename，可能经过 _safe_filename 变换）
+
+    Returns:
+        移除的节点数
+    """
+    nodes_to_remove = []
+    for node_name, node_data in pipeline.graph.get_nodes():
+        file_id_val = str(node_data.get("file_id", ""))
+        if _match_file_in_graph(file_name, file_id_val):
+            nodes_to_remove.append(str(node_name))
+
+    for node in nodes_to_remove:
+        try:
+            pipeline.graph.remove_node(node)
+        except Exception as e:
+            logger.warning(f"Failed to remove node '{node}': {e}")
+
+    logger.info(f"Removed {len(nodes_to_remove)} nodes for file: {file_name}")
+    return len(nodes_to_remove)
+
+
+@app.delete("/delete_file")
+async def delete_file(knowledge_name: str, file_name: str):
+    """删除指定文件及其关联的所有数据（磁盘文件、知识库记录、子图谱、向量索引）。
+
+    Args:
+        knowledge_name: 知识库名称
+        file_name: 文件名（basename）
+    """
+    logger.info(f"delete file: {file_name} from knowledge: {knowledge_name}")
+
+    # 1. 删除知识库文档记录（含 chunks + vectors）
+    knowledge_db = get_knowledge_db(knowledge_name)
+    try:
+        knowledge_db.delete_file(file_name)
+    except Exception as e:
+        logger.error(f"Failed to delete document record: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error": f"删除文档记录失败: {e}"},
+        )
+
+    # 2. 删除子图谱文件
+    pipeline = get_pipeline(knowledge_name)
+    safe_name = _safe_filename(file_name)
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
+    subgraph_removed = False
+    for suffix in ["_subgraph.json"]:
+        sp = os.path.join(subgraph_dir, f"{safe_name}{suffix}")
+        if os.path.exists(sp):
+            os.remove(sp)
+            subgraph_removed = True
+
+    # 3. 从主图谱中移除该文件的节点和边
+    _remove_file_from_graph(pipeline, file_name)
+    pipeline.graph.save(pipeline.graph_save_path)
+
+    # 4. 清理磁盘文件
+    disk_removed = False
+    disk_path = os.path.join(upload_file_dir, file_name)
+    if os.path.exists(disk_path):
+        os.remove(disk_path)
+        disk_removed = True
+
+    # 5. 重建向量索引（图谱结构变化后需重建）
+    try:
+        pipeline.triples_chunks_store.delete(0)
+    except Exception as e:
+        logger.debug(f"clear triples chunks store skipped: {e}")
+    pipeline._init_vector_db(batch_size=8)
+
+    return JSONResponse(content={
+        "message": "ok",
+        "deleted": {
+            "file": file_name,
+            "disk_removed": disk_removed,
+            "db_removed": True,
+            "subgraph_removed": subgraph_removed,
+            "vector_cleaned": True,
+        },
+    })
+
+
+class DeleteSubgraphParam(BaseModel):
+    knowledge_name: str
+    file_names: List[str]
+
+
+@app.post("/delete_subgraph")
+async def delete_subgraph(param: DeleteSubgraphParam):
+    """从合并知识图谱中移除一个或多个子图谱的节点和边。
+
+    操作后自动保存图谱并重建向量索引。
+    """
+    logger.info(f"delete subgraphs: {param.file_names} from {param.knowledge_name}")
+    pipeline = get_pipeline(param.knowledge_name)
+    try:
+        pipeline._setup_graph()
+    except Exception as e:
+        logger.warning(f"_setup_graph failed (may be normal for new graph): {e}")
+
+    total_removed = 0
+    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
+    for fname in param.file_names:
+        total_removed += _remove_file_from_graph(pipeline, fname)
+        # 删除子图谱文件（*_subgraph.json），防止 list_subgraphs 重新列出
+        safe_name = _safe_filename(fname)
+        for suffix in ["_subgraph.json"]:
+            sp = os.path.join(subgraph_dir, f"{safe_name}{suffix}")
+            if os.path.exists(sp):
+                os.remove(sp)
+                logger.info(f"Deleted subgraph file: {sp}")
+        # 从 KnowledgeDB 中删除对应文档记录
+        # fname 可能是 safe 名称（如 test222_md），需要尝试匹配原始文档名
+        try:
+            knowledge_db = get_knowledge_db(param.knowledge_name)
+            # 先尝试直接删除
+            knowledge_db.delete_file(fname)
+        except Exception:
+            pass  # 直接删除失败，尝试模糊匹配
+        try:
+            # 遍历所有文档，用 _safe_filename 匹配 safe 名称
+            for doc in knowledge_db.get_all_documents():
+                if _safe_filename(doc.document_name) == fname:
+                    knowledge_db.delete_file(doc.document_name)
+                    logger.info(f"Deleted knowledge doc via safe-name match: {doc.document_name} -> {fname}")
+                    break
+        except Exception as e:
+            logger.warning(f"Failed to delete knowledge doc for {fname}: {e}")
+
+    # 重新保存图谱
+    pipeline.graph.save(pipeline.graph_save_path)
+
+    # 重建向量索引（图谱非空时才执行，空图谱跳过避免 _init_vector_db 零文档崩溃）
+    remaining_nodes = pipeline.graph.number_of_nodes()
+    remaining_edges = pipeline.graph.number_of_edges()
+    if remaining_nodes > 0:
+        try:
+            pipeline.triples_chunks_store.delete(0)
+        except Exception as e:
+            logger.debug(f"clear triples chunks store skipped: {e}")
+        pipeline._init_vector_db(batch_size=8)
+    else:
+        logger.info("Graph is empty after deletion, skipping vector index rebuild")
+    logger.info(f"subgraph deletion completed: removed {total_removed} nodes, "
+                f"remaining: {remaining_nodes} nodes / {remaining_edges} edges")
+
+    return JSONResponse(content={
+        "message": "ok",
+        "removed_count": len(param.file_names),
+        "remaining_stats": {"nodes": remaining_nodes, "edges": remaining_edges},
+    })
 
 
 if __name__ == '__main__':

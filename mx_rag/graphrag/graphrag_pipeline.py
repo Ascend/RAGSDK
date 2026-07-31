@@ -22,7 +22,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from typing import List, Optional, Callable
+from typing import List, Optional, Callable, Union
 from pathlib import Path
 
 import numpy as np
@@ -83,8 +83,8 @@ class GraphRAGPipeline:
     FREE_SPACE_LIMIT = 5 * 1024 * 1024 * 1024  # 5GB
 
     @validate_params(
-        llm=dict(validator=lambda x: isinstance(x, Text2TextLLM),
-                 message="llm must be an instance of Text2TextLLM"),
+        llm=dict(validator=lambda x: isinstance(x, Text2TextLLM) or isinstance(x, list),
+                 message="llm must be an instance of Text2TextLLM or list of Text2TextLLM"),
         embedding_model=dict(validator=lambda x: isinstance(x, Embeddings),
                              message="embedding_model must be an instance of Embeddings"),
         rerank_model=dict(validator=lambda x: isinstance(x, Reranker) or (x is None),
@@ -100,7 +100,7 @@ class GraphRAGPipeline:
         decrypt_fn=dict(validator=lambda x: x is None or isinstance(x, Callable),
                         message="decrypt_fn must be None or callable function")
     )
-    def __init__(self, work_dir: str, llm, embedding_model, dim: int, rerank_model: Reranker = None,
+    def __init__(self, work_dir: str, llm: Union[Text2TextLLM, List[Text2TextLLM]], embedding_model, dim: int, rerank_model: Reranker = None,
                  graph_type="networkx", graph_name: str = "graph", encrypt_fn=None,
                  decrypt_fn=None, **kwargs):
         FileCheck.check_input_path_valid(work_dir, check_blacklist=True)
@@ -132,6 +132,20 @@ class GraphRAGPipeline:
         _validate_devs_int(self.devs)
         self._init_vector_store(**kwargs)
 
+    @property
+    def primary_llm(self):
+        """返回第一个（主）LLM 实例，兼容 self.llm 为单个 Text2TextLLM 或 list 的情况。"""
+        if isinstance(self.llm, list):
+            if not self.llm:
+                raise ValueError("llm list must not be empty")
+            return self.llm[0]
+        return self.llm
+
+    @property
+    def primary_llm_config(self):
+        """返回主 LLM 的 llm_config 配置。"""
+        return self.primary_llm.llm_config
+
     @validate_params(
         file_list=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= 100,
                        message="file_list must be list, and length range [1, 100]"),
@@ -160,6 +174,48 @@ class GraphRAGPipeline:
 
         if failed_files:
             logger.warning(f"{len(failed_files)} files failed to upload, please check: {','.join(failed_files)}")
+
+    def delete_file(self, file_name: str, save_graph: bool = True):
+        # delete edges
+        all_edges = self.graph.get_edges()
+        remove_list = []
+
+        logger.info(f"edges count is {len(all_edges)} before delete")
+        for edge in all_edges:
+            if 'file_id' in edge[2] and file_name in edge[2]['file_id']:
+                if file_name == edge[2]['file_id']:
+                    remove_list.append([edge[0], edge[1]])
+                else:
+                    new_file_id_list = edge[2]['file_id'].split(',')
+                    new_file_id_list = [file for file in new_file_id_list if file != file_name]
+                    new_file_id = ','.join(new_file_id_list)
+                    self.graph.edit_edge(edge[0], edge[1], 'file_id', new_file_id, "")
+
+        for edge in remove_list:
+            self.graph.remove_edge(edge[0], edge[1])
+
+        new_all_edges = self.graph.get_edges()
+        logger.info(f"edges count is {len(new_all_edges)} after delete")
+
+        logger.info(f"node count is {len(list(self.graph.get_nodes()))} before delete")
+        nodes_to_remove = [node for node in self.graph.get_nodes()
+                           if self.graph.in_degree(node) == 0 and self.graph.out_degree(node) == 0]
+        node_list = self.graph.get_nodes()
+
+        for node in node_list:
+            if 'file_id' in node and file_name in node['file_id']:
+                new_file_id_list = node['file_id'].split(',')
+                new_file_id_list = [file for file in new_file_id_list if file != file_name]
+                new_file_id = ','.join(new_file_id_list)
+                self.graph.edit_edge(node, 'file_id', new_file_id, "")
+
+        for i in nodes_to_remove:
+            self.graph.remove_node(i)
+
+        if save_graph:
+            self.graph.save(self.graph_save_path)
+
+        logger.info(f"node count is {len(list(self.graph.get_nodes()))} after delete")
 
     @validate_params(
         lang=dict(
@@ -342,7 +398,7 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -404,7 +460,7 @@ class GraphRAGPipeline:
         chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -527,7 +583,7 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -579,7 +635,7 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
         rag_model = GraphRAGModel(
-            llm=self.llm, llm_config=self.llm.llm_config,
+            llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
             graph_store=self.graph,
             vector_store=node_vector_store_wrapper,
@@ -648,7 +704,7 @@ class GraphRAGPipeline:
                 self.embedding_model.embed_documents
             )
         concepts = GraphConceptualizer(
-            self.llm,
+            self.primary_llm,
             self.graph,
             lang=lang,
             prompts=self.conceptualizer_prompts,
