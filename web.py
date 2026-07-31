@@ -772,8 +772,11 @@ div[data-testid="stPopoverBody"] {
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15) !important;
 }
 
-/* ---- 按钮组件 ---- */
-.stButton > button {
+/* ---- 按钮组件 ----
+   注意：带 help 的按钮（如「拉取模型」↻ 按钮）会被 BaseWeb Tooltip 包裹层
+   插入 .stButton 与 <button> 之间，必须用后代选择器 .stButton button，
+   否则按钮不受主题控制、日间模式下仍为内置暗色背景。 */
+.stButton button {
     border-radius: 6px !important;
     font-weight: 600 !important;
     font-size: 0.85rem !important;
@@ -782,12 +785,12 @@ div[data-testid="stPopoverBody"] {
     border: 1px solid var(--border-color) !important;
     transition: all 0.15s ease !important;
 }
-.stButton > button:hover {
+.stButton button:hover {
     border-color: var(--accent-color) !important;
     color: var(--accent-color) !important;
     background-color: var(--btn-hover-bg) !important;
 }
-.stButton > button[kind="primary"] {
+.stButton button[kind="primary"] {
     background-color: var(--accent-color) !important;
     color: #ffffff !important;
     border: none !important;
@@ -879,7 +882,7 @@ div[data-testid="stPopoverBody"] {
 }
 
 /* ==== 按钮背景强制覆盖（修复日间模式按钮仍为黑色）==== */
-.stButton > button:not([kind="primary"]) {
+.stButton button:not([kind="primary"]) {
     background-color: var(--btn-bg) !important;
     color: var(--text-primary) !important;
     border-color: var(--border-color) !important;
@@ -1168,10 +1171,32 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     fetched_key = f"_{key_prefix}_models"          # 拉取过的模型名列表缓存
     fetched_url_key = f"_{key_prefix}_fetched_url"
 
-    # —— 第 1 行：服务URL 输入框 + 小尺寸刷新图标按钮 ——
+    # —— 第 1 行：服务URL 输入框（全宽） ——
+    # 仅当 key 尚未写入 session_state 时传 value=：避免任何 rerun 把用户手动输入的
+    # URL 覆盖回配置旧值（与下方模型名称框的条件传值规则保持一致）
+    _url_kwargs = {}
+    if url_key not in st.session_state:
+        _url_kwargs["value"] = url_value
+    url_text = st.text_input(label_url, key=url_key, **_url_kwargs)
+
+    # —— 第 2 行：模型名称输入框 + 小尺寸刷新图标按钮 ——
+    # 按钮与结果同处一行：点击后旁边的模型名称框立即填充，操作-结果反馈闭环更直观
     cu, cb = st.columns([6, 1])
     with cu:
-        url_text = st.text_input(label_url, value=url_value, key=url_key)
+        # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
+        cached_models = st.session_state.get(fetched_key, [])
+        _cur = st.session_state.get(model_key, model_value)
+        if not _cur and cached_models:
+            _cur = cached_models[0]
+        # 仅当 key 尚未写入 session_state 时传 value=：
+        # 「拉取模型」通过 Session State API 回写 model_key 后，若仍同时传 value=
+        # 会触发 "created with a default value but also had its value set via the
+        # Session State API" 警告；条件传值行为与之前完全一致（session_state 值优先），
+        # 仅消除重复赋值警告、保证用户手动输入不被覆盖。
+        _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
+        if model_key not in st.session_state:
+            _model_kwargs["value"] = _cur
+        model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
     with cb:
         # 占位与 text_input 标题对齐
         st.markdown('<div style="height:1.7rem;"></div>', unsafe_allow_html=True)
@@ -1195,21 +1220,6 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         # 触发 rerun 使 session_state 回写值生效（填充到原输入框）
         st.rerun()
 
-    # —— 第 2 行：单个模型名称输入框（唯一的模型输入框） ——
-    # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
-    cached_models = st.session_state.get(fetched_key, [])
-    _cur = st.session_state.get(model_key, model_value)
-    if not _cur and cached_models:
-        _cur = cached_models[0]
-    # 仅当 key 尚未写入 session_state 时传 value=：
-    # 「拉取模型」通过 Session State API 回写 model_key 后，若仍同时传 value=
-    # 会触发 "created with a default value but also had its value set via the
-    # Session State API" 警告；条件传值行为与之前完全一致（session_state 值优先），
-    # 仅消除重复赋值警告、保证用户手动输入不被覆盖。
-    _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
-    if model_key not in st.session_state:
-        _model_kwargs["value"] = _cur
-    model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
     return url_text, model_text
 
 
@@ -1264,7 +1274,7 @@ with st.sidebar:
     _btn_text = "#f1f5f9" if _is_dark else "#0f172a"
     _btn_border = "#262d3d" if _is_dark else "#e2e8f0"
     st.markdown(f"""<style>
-    .stButton > button[kind="secondary"] {{
+    .stButton button[kind="secondary"] {{
         background-color: {_btn_bg} !important;
         color: {_btn_text} !important;
         border-color: {_btn_border} !important;
