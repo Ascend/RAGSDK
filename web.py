@@ -293,7 +293,7 @@ def inject_top_bar_buttons():
             letter-spacing: 0.03em;
             cursor: pointer;
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-            transition: background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease;
+            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
             display: flex;
             align-items: center;
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -337,7 +337,7 @@ def inject_top_bar_buttons():
             border: 1px solid var(--border-color);
             cursor: pointer;
             box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-            transition: background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease;
+            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -870,14 +870,17 @@ div[data-testid="stPopoverBody"] {
     max-width: 100% !important;
 }
 
-/* ---- 主题切换平滑过渡（颜色变化丝滑） ---- */
+/* ---- 主题切换平滑过渡（仅主容器颜色变化，0.15s 短过渡避免卡顿） ---- */
 [data-testid="stAppViewContainer"],
-[data-testid="stSidebar"],
-[data-testid="stExpander"],
-[data-testid="stVerticalBlockBorderWrapper"],
-.stButton > button,
-.stMarkdown, .stMarkdown p, label, .stCaption {
-    transition: background-color 0.28s ease, color 0.28s ease, border-color 0.28s ease !important;
+[data-testid="stSidebar"] {
+    transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease !important;
+}
+
+/* ==== 按钮背景强制覆盖（修复日间模式按钮仍为黑色）==== */
+.stButton > button:not([kind="primary"]) {
+    background-color: var(--btn-bg) !important;
+    color: var(--text-primary) !important;
+    border-color: var(--border-color) !important;
 }
 
 /* =====================================================================
@@ -934,48 +937,19 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     color: var(--accent-color) !important;
 }
 
-/* =====================================================================
-   交互体验优化：消除 Streamlit rerun 期间整页/区块变灰遮罩
-   —— 下拉选择、勾选、点击按钮触发 rerun 时，避免页面短暂变灰
-   ===================================================================== */
-/* rerun 期间主区域遮罩透明化（保留 spinner 本身可用，去除整片灰幕） */
+/* ==== rerun 期间去除整片灰幕，保留 spinner（不设置额外 transforms 避免卡顿） ==== */
 [data-testid="stAppViewContainer"] [aria-busy="true"],
 [data-testid="stMain"] [aria-busy="true"] {
     background: transparent !important;
-    opacity: 1 !important;
 }
 [data-testid="stMain"]::before,
 [data-testid="stAppViewContainer"]::before {
     background: transparent !important;
-    content: none !important;
 }
-/* 使用回归状态的 spinner 出现透明其占位灰板 */
 [data-testid="stSpinnerContainer"],
 [data-testid="stStatusContainer"],
 .stSpinner {
     background: transparent !important;
-}
-/* 容器块在 rerun 中冻结其位置/透明度，避免跳动与变灰 */
-[data-testid="stVerticalBlock"],
-[data-testid="stVerticalBlockBorderWrapper"],
-[data-testid="stAppViewContainer"] > div {
-    opacity: 1 !important;
-}
-
-/* =====================================================================
-   首屏与滚动顺滑优化：限制滚动行为、GPU 加速、缩短过渡时长
-   ===================================================================== */
-html, body, [data-testid="stAppViewContainer"], .main, [data-testid="stSidebar"] {
-    scroll-behavior: smooth !important;
-    -webkit-overflow-scrolling: touch !important;
-}
-/* 主要区块启用 GPU 合成，减少滚动/重绘抖动 */
-[data-testid="stAppViewContainer"],
-[data-testid="stSidebar"],
-[data-testid="stVerticalBlockBorderWrapper"],
-.brand-header-card {
-    transform: translateZ(0);
-    will-change: auto;
 }"""
 
     # -- 两套 CSS 变量值 ------------------------------------------------
@@ -1187,19 +1161,16 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     fetched_key = f"_{key_prefix}_models"          # 拉取过的模型名列表缓存
     fetched_url_key = f"_{key_prefix}_fetched_url"
 
-    # —— 第 1 行：服务URL 输入框 + 小尺寸刷新按钮 ——
-    cu, cb = st.columns([14, 1])
+    # —— 第 1 行：服务URL 输入框 + 小尺寸刷新图标按钮 ——
+    cu, cb = st.columns([6, 1])
     with cu:
         url_text = st.text_input(label_url, value=url_value, key=url_key)
     with cb:
-        # 占位与 text_input 标题对齐，避免按钮浮动偏高
-        st.markdown(
-            '<div style="height:1.95rem;"></div>',
-            unsafe_allow_html=True,
-        )
-        # 仅保留刷新图标，去掉文字
-        fetch_btn = st.button("🔄", key=f"{key_prefix}_fetch",
-                              help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=False)
+        # 占位与 text_input 标题对齐
+        st.markdown('<div style="height:1.7rem;"></div>', unsafe_allow_html=True)
+        # 仅保留刷新图标（↻），无文字，use_container_width=True 确保图标可见
+        fetch_btn = st.button("↻", key=f"{key_prefix}_fetch",
+                              help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=True)
 
     # —— 点击拉取：拉取模型列表，首个模型回写到 text_input 的 key ——
     if fetch_btn:
@@ -1374,20 +1345,12 @@ with st.sidebar:
             st.session_state["rerank_config"] = cfg.get("reranker", {})
 
         st.caption("Reranker")
-        rr_url, rr_model = _model_autoload_field(
-            "服务URL", "模型名称",
-            st.session_state.get("rerank_config", {}).get("url", ""),
-            st.session_state.get("rerank_config", {}).get("model_name", ""),
-            key_prefix="rr",
-        )
+        rr_url = st.text_input("服务URL", value=st.session_state.get("rerank_config", {}).get("url", ""), key="rr_url")
+        rr_model = st.text_input("模型名称", value=st.session_state.get("rerank_config", {}).get("model_name", ""), key="rr_model")
 
         st.caption("Embedding")
-        emb_url, emb_model = _model_autoload_field(
-            "服务URL", "模型名称",
-            st.session_state.get("emb_config", {}).get("url", ""),
-            st.session_state.get("emb_config", {}).get("model_name", ""),
-            key_prefix="emb",
-        )
+        emb_url = st.text_input("服务URL", value=st.session_state.get("emb_config", {}).get("url", ""), key="emb_url")
+        emb_model = st.text_input("模型名称", value=st.session_state.get("emb_config", {}).get("model_name", ""), key="emb_model")
 
         col_s2, col_r2 = st.columns(2)
         with col_s2:
