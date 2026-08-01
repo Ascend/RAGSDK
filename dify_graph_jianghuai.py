@@ -184,10 +184,23 @@ app.add_middleware(
 )
 
 
+# 配置生效日志：仅在配置值变化时打印一次（避免高频调用（如每次检索构建 embedding/reranker）刷屏）
+_last_logged_config: Dict[str, Any] = {}
+
+
+def _log_config_if_changed(tag: str, cfg_dict: Any) -> None:
+    """配置值变化时打印一次生效日志，便于测试时确认控制台修改已真正生效。"""
+    if _last_logged_config.get(tag) != cfg_dict:
+        _last_logged_config[tag] = cfg_dict
+        logger.info(f"[{tag}] {json.dumps(cfg_dict, ensure_ascii=False)}")
+
+
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
     emb_cfg = _config_manager.get_embedding_config()
+    _log_config_if_changed("Embedding 配置生效",
+                           {"url": emb_cfg["url"], "model_name": emb_cfg["model_name"]})
     return TEIEmbedding(url=emb_cfg["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=emb_cfg["model_name"])
 
@@ -201,6 +214,8 @@ def get_embedding_dim():
 def get_reranker():
     # 初始化embedding客户端对象
     rerank_cfg = _config_manager.get_reranker_config()
+    _log_config_if_changed("Reranker 配置生效",
+                           {"url": rerank_cfg["url"], "model_name": rerank_cfg["model_name"]})
     return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=rerank_cfg["model_name"])
 
@@ -208,6 +223,12 @@ def get_llms():
     """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
     llms = []
     llm_configs = _config_manager.get_llm_configs()
+    # 打印实际生效的 LLM 配置，便于测试时确认「LLM 模型配置」面板已生效
+    _log_config_if_changed("LLM 配置生效", [
+        {"base_url": c.get("base_url"), "model_name": c.get("model_name"),
+         "max_tokens": c.get("max_tokens"), "temperature": c.get("temperature"),
+         "top_p": c.get("top_p"), "timeout": c.get("timeout")} for c in llm_configs
+    ])
     for llm_config in llm_configs:
         llm = Text2TextLLM(
             base_url=llm_config["base_url"],
@@ -292,6 +313,8 @@ def get_loader_mng():
     loader_mng = LoaderMng()
     # 从配置管理器加载用户自定义切分参数
     chunk_config = _config_manager.load_chunk_config()
+    # 打印实际生效的文档切分参数（变化时打印一次），便于测试时确认「文档切分」面板已生效
+    _log_config_if_changed("文档切分配置生效", chunk_config)
 
     # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
     # 接口类自定义实现文档解析功能
@@ -449,6 +472,18 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 def _get_multimodal_config():
     """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
     mm_cfg = _config_manager.get_multimodal_config()
+    # 打印实际生效的多模态解析配置（变化时打印一次），便于测试时确认「多模态解析」面板已生效
+    _log_config_if_changed("多模态解析配置生效", {
+        "enabled": mm_cfg.get("enabled"),
+        "parser_server": mm_cfg.get("parser_server"),
+        "output_folder": mm_cfg.get("output_folder"),
+        "image_parser": mm_cfg.get("image_parser"),
+        "vlm_servers": mm_cfg.get("vlm_servers"),
+        "vlm_model_name": mm_cfg.get("vlm_model_name"),
+        "vlm_max_tokens": mm_cfg.get("vlm_max_tokens"),
+        "vlm_temperature": mm_cfg.get("vlm_temperature"),
+        "vlm_timeout": mm_cfg.get("vlm_timeout"),
+    })
     output_folder = mm_cfg.get("output_folder")
     # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
     if output_folder and not os.path.isabs(output_folder):
@@ -932,6 +967,8 @@ def _is_video_file(file_path: str) -> bool:
 def _get_video_service_configs() -> List[VideoServiceConfig]:
     """从 ConfigManager 读取视频处理服务配置列表，支持多实例并发"""
     video_list = _config_manager.get_video_configs()
+    # 打印实际生效的视频服务配置（变化时打印一次），便于测试时确认「多模态解析」面板的视频配置已生效
+    _log_config_if_changed("视频服务配置生效", video_list)
     configs = []
     for vc in video_list:
         configs.append(VideoServiceConfig(
@@ -1580,12 +1617,18 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             if extraction_prompts.get("entity_relation") or extraction_prompts.get("event_entity") or extraction_prompts.get("event_relation"):
                 import mx_rag.graphrag.prompts.extract_graph as extract_graph_module
                 original_instructions = extract_graph_module.TRIPLE_INSTRUCTIONS_CN
-                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = {
+                applied_prompts = {
                     "entity_relation": extraction_prompts.get("entity_relation", original_instructions["entity_relation"]),
                     "event_entity": extraction_prompts.get("event_entity", original_instructions["event_entity"]),
                     "event_relation": extraction_prompts.get("event_relation", original_instructions["event_relation"]),
                 }
+                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = applied_prompts
                 logger.info("Applied custom extraction prompts for build_graph")
+                # 打印最终生效的 Prompt 内容，便于在测试时确认配置已真正生效
+                for _p_key, _p_text in applied_prompts.items():
+                    logger.info(f"[PROMPT 生效] {_p_key} 内容如下:\n{_p_text}")
+            else:
+                logger.info("[PROMPT 生效] 未配置自定义抽取 Prompt，使用默认模板")
 
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
 
@@ -1780,6 +1823,13 @@ def _load_and_split_documents(file_obj: Path):
         splitter_info = loader_mng.get_splitter(file_obj.suffix)
     except KeyError:
         splitter_info = None
+    # 打印实际生效的加载器与切分参数，便于测试时确认「文档切分」面板配置已生效
+    logger.info(f"[切分参数生效] file={os.path.basename(str(file_obj))}, "
+                f"loader={loader_info.loader_class.__name__}, "
+                f"loader_params={loader_info.loader_params}")
+    if splitter_info:
+        logger.info(f"[切分参数生效] splitter={splitter_info.splitter_class.__name__}, "
+                    f"splitter_params={splitter_info.splitter_params}")
     loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
     if splitter_info:
         splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
@@ -2033,56 +2083,104 @@ async def upload_file(files: List[UploadFile]= File(...),
 
 class ConfirmIngestParam(BaseModel):
     task_id: str
+    file_names: Optional[List[str]] = None
 
 
 @app.post("/confirm_ingest")
 async def confirm_ingest(param: ConfirmIngestParam):
     """确认入库：对 /upload_file?ingest_mode=manual 暂存的解析结果执行抽取+入库。
 
-    与 auto 模式阶段2 完全一致：逐文件串行 _ingest_file（_ingest_lock 保护）。
-    完成后删除暂存；返回与 /upload_file 相同的 details 结构。
+    file_names 可选：传了只入库指定的文件（逐文件确认场景），未入库的剩余文件
+    继续保留在暂存中；不传则入库全部文件。与 auto 模式阶段2 一致：逐文件串行
+    _ingest_file（_ingest_lock 保护）。返回 details 与 remaining_files（剩余待处理文件）。
     """
     task_id = param.task_id.strip()
-    record = _PENDING_INGEST.pop(task_id, None)
+    record = _PENDING_INGEST.get(task_id)
     if not record:
         return JSONResponse(
             status_code=HTTPStatus.NOT_FOUND,
             content={"error": f"任务不存在或已过期，请重新上传: {task_id}"},
         )
     knowledge_name = record["knowledge_name"]
+    all_results = record["results"]
+
+    if param.file_names:
+        target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
+        selected = [pr for pr in all_results
+                    if os.path.basename(pr.get("filename", "")) in target_set]
+        remaining = [pr for pr in all_results
+                     if os.path.basename(pr.get("filename", "")) not in target_set]
+        logger.info(f"[/confirm_ingest] task={task_id}, 指定文件 {len(selected)} 个入库, "
+                    f"剩余 {len(remaining)} 个保留待处理")
+    else:
+        selected = all_results
+        remaining = []
+
     logger.info(f"[/confirm_ingest] task={task_id}, knowledge={knowledge_name}, "
-                f"files={len(record['results'])}")
+                f"files={len(selected)}")
     results = []
-    for parse_result in record["results"]:
+    for parse_result in selected:
         ingest_result = await _ingest_file(parse_result, knowledge_name)
         results.append(ingest_result)
+
+    # 更新暂存：剩余文件保留（逐文件确认场景），全部处理完则删除任务
+    if remaining:
+        record["results"] = remaining
+        _PENDING_INGEST[task_id] = record
+    else:
+        _PENDING_INGEST.pop(task_id, None)
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"confirm ingest finished: {success_count}/{len(results)} succeeded (task={task_id})")
     return JSONResponse(content={
         "info": f"batch ingest finished: {success_count}/{len(results)} succeeded",
         "details": results,
+        "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining],
     })
 
 
 class CancelIngestParam(BaseModel):
     task_id: str
+    file_names: Optional[List[str]] = None
 
 
 @app.post("/cancel_ingest")
 async def cancel_ingest(param: CancelIngestParam):
     """取消入库：丢弃 /upload_file?ingest_mode=manual 暂存的解析结果，不入库不抽取。
 
-    原始上传文件保留在磁盘，可在控制台重新配置切分参数后重新上传。
+    file_names 可选：传了只丢弃指定的文件（逐文件取消场景），其余文件保留；
+    不传则丢弃全部。原始上传文件保留在磁盘，可在控制台重新配置切分参数后重新上传。
     """
     task_id = param.task_id.strip()
-    removed = _PENDING_INGEST.pop(task_id, None)
-    if removed:
-        logger.info(f"[/cancel_ingest] task={task_id} cancelled, dropped "
-                    f"{len(removed.get('results', []))} parsed file(s)")
-    else:
+    record = _PENDING_INGEST.get(task_id)
+    if not record:
         logger.info(f"[/cancel_ingest] task={task_id} not found (already processed)")
-    return JSONResponse(content={"message": "ok", "cancelled": removed is not None})
+        return JSONResponse(content={"message": "ok", "cancelled": False,
+                                     "remaining_files": []})
+
+    all_results = record["results"]
+    if param.file_names:
+        target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
+        dropped = [pr for pr in all_results
+                   if os.path.basename(pr.get("filename", "")) in target_set]
+        remaining = [pr for pr in all_results
+                     if os.path.basename(pr.get("filename", "")) not in target_set]
+        logger.info(f"[/cancel_ingest] task={task_id}, 丢弃 {len(dropped)} 个文件, "
+                    f"剩余 {len(remaining)} 个保留")
+    else:
+        dropped = all_results
+        remaining = []
+        logger.info(f"[/cancel_ingest] task={task_id} cancelled, dropped "
+                    f"{len(dropped)} parsed file(s)")
+
+    if remaining:
+        record["results"] = remaining
+        _PENDING_INGEST[task_id] = record
+    else:
+        _PENDING_INGEST.pop(task_id, None)
+
+    return JSONResponse(content={"message": "ok", "cancelled": True,
+                                 "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining]})
 
 
 class RetrievalParam(BaseModel):
