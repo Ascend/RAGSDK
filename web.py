@@ -955,6 +955,21 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 [data-testid="stStatusContainer"],
 .stSpinner {
     background: transparent !important;
+}
+
+/* ---- 提示框（st.warning/st.error/st.info/st.success）主题化 ----
+   修复：日间模式下提示文字为内置暗色主题的浅色，与浅色背景融为一体不可读；
+   背景/边框/文字统一改用主题 CSS 变量，两种模式下均可读 */
+[data-testid="stAlert"] {
+    background-color: var(--bg-card) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 6px !important;
+}
+[data-testid="stAlert"] [data-testid="stAlertTitle"],
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] li {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
 }"""
 
     # -- 两套 CSS 变量值 ------------------------------------------------

@@ -3494,19 +3494,58 @@ class ListMergedGraphsParam(BaseModel):
 async def list_merged_graphs(param: ListMergedGraphsParam):
     """列出知识库中的合并图谱，供「从合并图谱中删除子图谱」选择目标图谱。
 
-    判定依据：文档记录 document_file_path 指向 subgraphs 目录下的 *_subgraph.json
-    （普通文件的文档路径指向上传磁盘目录），兼容历史已存在的合并数据。
+    双重判定（兼容历史数据与文档注册失败的场景）：
+    1. 文档记录：document_file_path 指向 subgraphs 目录下的 *_subgraph.json
+       （普通文件的文档路径指向上传磁盘目录）→ 判定为合并图谱；
+    2. 目录回退兜底：扫描 subgraphs 目录下所有 *_subgraph.json，文件名与
+       已入库文档（含 safe 变换）均不匹配的，视为合并图谱（如文档注册失败的历史数据）。
     """
     merged_graphs = []
+    seen = set()
+
+    # 判定1：文档记录
     try:
         knowledge_db = get_knowledge_db(param.knowledge_name)
-        for doc in knowledge_db.get_all_documents():
+        docs = knowledge_db.get_all_documents()
+        logger.info(f"[list_merged_graphs] {param.knowledge_name} 共 {len(docs)} 条文档记录")
+        for doc in docs:
             fp = str(getattr(doc, "document_file_path", "") or "").replace("\\", "/")
             if fp.endswith("_subgraph.json") and "/subgraphs/" in fp:
                 merged_graphs.append({"name": doc.document_name})
+                seen.add(doc.document_name)
     except Exception as e:
-        logger.warning(f"list merged graphs failed for {param.knowledge_name}: {e}")
-    logger.info(f"list merged graphs for {param.knowledge_name}: {len(merged_graphs)} found")
+        logger.warning(f"list merged graphs (doc records) failed for {param.knowledge_name}: {e}")
+
+    # 判定2：subgraphs 目录扫描兜底（兼容文档注册失败/历史数据）
+    try:
+        pipeline = get_pipeline(param.knowledge_name)
+        subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
+        if os.path.isdir(subgraph_dir):
+            # 收集已入库文档名（用于排除普通子图谱）
+            known_doc_names = set()
+            try:
+                knowledge_db = get_knowledge_db(param.knowledge_name)
+                known_doc_names = {getattr(d, "document_name", "")
+                                   for d in knowledge_db.get_all_documents() if getattr(d, "document_name", "")}
+            except Exception as e:
+                logger.warning(f"list merged graphs: load doc names failed: {e}")
+            for fname in sorted(os.listdir(subgraph_dir)):
+                if not fname.endswith("_subgraph.json"):
+                    continue
+                name = fname[: -len("_subgraph.json")]
+                if name in seen:
+                    continue
+                # 与普通入库文档匹配（含 _safe_filename 变换）→ 普通子图谱，跳过
+                if any(_match_file_in_relations(name, docn) for docn in known_doc_names):
+                    continue
+                merged_graphs.append({"name": name})
+                seen.add(name)
+            logger.info(f"[list_merged_graphs] subgraphs 目录扫描: 共 {len(seen)} 个识别为合并图谱")
+    except Exception as e:
+        logger.warning(f"list merged graphs (dir scan) failed for {param.knowledge_name}: {e}")
+
+    logger.info(f"list merged graphs for {param.knowledge_name}: "
+                f"{len(merged_graphs)} found: {[m['name'] for m in merged_graphs]}")
     return JSONResponse(content={"merged_graphs": merged_graphs})
 
 
