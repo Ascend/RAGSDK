@@ -21,6 +21,7 @@ See the Mulan PSL v2 for more details.
 
 
 __all__ = [
+    "AudioLoader",
     "XlsxLoader",
     "CsvLoader",
     "DocxLoader",
@@ -32,6 +33,7 @@ __all__ = [
     "BaseLoader"
 ]
 
+from mx_rag.document.loader.audio_loader import AudioLoader
 from mx_rag.document.loader.csv_loader import CsvLoader
 from mx_rag.document.loader.docx_loader import DocxLoader
 from mx_rag.document.loader.md_loader import MarkdownLoader
