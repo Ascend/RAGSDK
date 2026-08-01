@@ -2831,11 +2831,11 @@ with tab_manage:
         else:
             st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
 
-    # —— 从合并图谱中删除子图谱（按 file_id 摘除，保留原文件与子图谱）——
+    # —— 从合并图谱中删除子图谱（先选合并图谱，再按 file_id 摘除，保留原文件与子图谱）——
     with st.container(border=True):
         st.markdown("##### 从合并图谱中删除子图谱")
-        st.caption("从已合并的图谱中摘除某个子图谱（按 file_id/文件名），共享实体保留，"
-                   "仅删除该文件专属的节点与边；原文件与其子图谱不会被删除。")
+        st.caption("先选择要处理的合并图谱，再输入该图谱中某个子图谱的 file_id/文件名进行摘除；"
+                   "共享实体保留，仅删除该文件专属的节点与边，原文件与其子图谱不会被删除。")
 
         # 删除操作的结果反馈（经 session_state 传递，st.rerun() 后仍可见）
         if "sg_merged_del_msg" in st.session_state:
@@ -2845,25 +2845,58 @@ with tab_manage:
             else:
                 st.error(_m_text)
 
-        merged_del_target = st.text_input(
-            "目标 file_id / 文件名",
-            key="merged_del_target",
-            placeholder="例如：/home/data/files/xxx.xlsx 或 xxx.xlsx",
-            help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xlsx / xxx.csv / xxx.pdf）",
-        )
-        merged_del_confirm = st.checkbox(
-            "我已知晓风险，确认从合并图谱中摘除该子图谱（不会删除原文件）",
-            value=False, key="merged_del_confirm",
-        )
-        if st.button("从合并图谱中删除", type="primary", use_container_width=True,
-                     disabled=not merged_del_target.strip() or not merged_del_confirm):
+        # 合并图谱选择（从后端文档记录中识别合并图谱）
+        if st.button("加载合并图谱列表", key="load_merged_graphs", type="secondary",
+                     use_container_width=True):
             if not source_kb:
                 st.error("请先选择源知识库。")
             else:
+                with st.spinner("正在获取合并图谱列表..."):
+                    resp = request("POST", "/list_merged_graphs",
+                                   json={"knowledge_name": source_kb}, timeout=60)
+                if resp is None:
+                    st.session_state["merged_graph_list"] = []
+                elif resp.status_code < 300:
+                    try:
+                        st.session_state["merged_graph_list"] = resp.json().get("merged_graphs", [])
+                        loaded = st.session_state["merged_graph_list"]
+                        if loaded:
+                            st.success(f"加载成功，共 {len(loaded)} 个合并图谱")
+                        else:
+                            st.warning("知识库中暂无合并图谱，请先在「图谱拓扑合并」中执行合并。")
+                    except ValueError:
+                        st.session_state["merged_graph_list"] = []
+                        st.error(f"响应解析失败：{resp.text}")
+                else:
+                    st.session_state["merged_graph_list"] = []
+                    try:
+                        err_msg = resp.json().get("error", resp.text)
+                    except (ValueError, AttributeError):
+                        err_msg = resp.text
+                    st.error(f"加载合并图谱列表失败 (HTTP {resp.status_code})：{err_msg}")
+
+        mg_list = st.session_state.get("merged_graph_list", [])
+        if mg_list:
+            mg_names = [m["name"] for m in mg_list]
+            selected_mg = st.selectbox("选择合并图谱", mg_names, key="merged_graph_select")
+
+            merged_del_target = st.text_input(
+                "目标 file_id / 文件名",
+                key="merged_del_target",
+                placeholder="例如：/home/data/files/xxx.xlsx 或 xxx.xlsx",
+                help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xlsx / xxx.csv / xxx.pdf）",
+            )
+            merged_del_confirm = st.checkbox(
+                "我已知晓风险，确认从该合并图谱中摘除该子图谱（不会删除原文件）",
+                value=False, key="merged_del_confirm",
+            )
+            if st.button("从合并图谱中删除", type="primary", use_container_width=True,
+                         disabled=not merged_del_target.strip() or not merged_del_confirm):
                 target = merged_del_target.strip()
-                with st.spinner(f"正在从合并图谱中摘除 '{target}' ..."):
+                with st.spinner(f"正在从合并图谱 '{selected_mg}' 中摘除 '{target}' ..."):
                     resp = request("POST", "/delete_merged_subgraph", json={
                         "knowledge_name": source_kb, "file_name": target,
+                        "merged_graph_name": selected_mg,
                     }, timeout=120)
                 if resp is None:
                     pass  # 连接失败/超时等错误已由 request() 统一提示
@@ -2873,7 +2906,7 @@ with tab_manage:
                         stats = data.get("remaining_stats", {})
                         st.session_state["sg_merged_del_msg"] = (
                             "success",
-                            f"已从合并图谱中摘除 {data.get('removed_nodes', 0)} 个节点 / "
+                            f"已从合并图谱「{selected_mg}」中摘除 {data.get('removed_nodes', 0)} 个节点 / "
                             f"{data.get('removed_edges', 0)} 条边。"
                             f"剩余: {stats.get('nodes', 0)} 节点 / {stats.get('edges', 0)} 边",
                         )
@@ -2893,6 +2926,8 @@ with tab_manage:
                     except ValueError:
                         err = resp.text
                     st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+        else:
+            st.info("请先点击「加载合并图谱列表」获取合并图谱。")
 
     # （原「知识库删除」栏目已完整移除：知识库删除统一收敛至左侧控制台「删除知识库」模块）
 

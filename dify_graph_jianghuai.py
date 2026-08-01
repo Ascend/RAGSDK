@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import shutil
 import asyncio
 import zipfile
@@ -3327,6 +3328,7 @@ def _remove_file_from_merged_graph(pipeline, file_name: str):
 class DeleteMergedSubgraphParam(BaseModel):
     knowledge_name: str
     file_name: str
+    merged_graph_name: Optional[str] = None
 
 
 @app.post("/delete_merged_subgraph")
@@ -3335,9 +3337,12 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
 
     仅修改合并主图：从节点/边的 file_id 属性中摘除目标文件，共享实体保留，
     仅属于该文件的节点/边被删除。不删除知识库文档记录、子图谱文件与磁盘文件。
+    若指定 merged_graph_name，删除后同步刷新该合并图谱的副本快照文件
+    （subgraphs/{merged_graph_name}_subgraph.json），避免可视化展示残留已删数据。
     操作后自动保存图谱并重建向量索引。
     """
-    logger.info(f"delete merged subgraph: {param.file_name} from {param.knowledge_name}")
+    logger.info(f"delete merged subgraph: {param.file_name} from {param.knowledge_name}, "
+                f"merged_graph={param.merged_graph_name}")
     pipeline = get_pipeline(param.knowledge_name)
     try:
         pipeline._setup_graph()
@@ -3347,6 +3352,19 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
     removed_nodes, removed_edges = _remove_file_from_merged_graph(pipeline, param.file_name)
 
     pipeline.graph.save(pipeline.graph_save_path)
+
+    # 同步刷新合并图谱副本快照（若指定且存在），保证可视化展示与主图一致
+    if param.merged_graph_name:
+        snapshot_path = os.path.join(
+            pipeline.work_dir, "subgraphs", pipeline.graph_name,
+            f"{param.merged_graph_name}_subgraph.json",
+        )
+        if os.path.exists(snapshot_path):
+            try:
+                pipeline.graph.save(snapshot_path)
+                logger.info(f"merged graph snapshot refreshed: {snapshot_path}")
+            except Exception as e:
+                logger.warning(f"failed to refresh merged graph snapshot: {e}")
 
     # 重建向量索引（图谱非空时才执行）
     remaining_nodes = pipeline.graph.number_of_nodes()
@@ -3368,6 +3386,30 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
         "removed_edges": removed_edges,
         "remaining_stats": {"nodes": remaining_nodes, "edges": remaining_edges},
     })
+
+
+class ListMergedGraphsParam(BaseModel):
+    knowledge_name: str = "test"
+
+
+@app.post("/list_merged_graphs")
+async def list_merged_graphs(param: ListMergedGraphsParam):
+    """列出知识库中的合并图谱，供「从合并图谱中删除子图谱」选择目标图谱。
+
+    判定依据：文档记录 document_file_path 指向 subgraphs 目录下的 *_subgraph.json
+    （普通文件的文档路径指向上传磁盘目录），兼容历史已存在的合并数据。
+    """
+    merged_graphs = []
+    try:
+        knowledge_db = get_knowledge_db(param.knowledge_name)
+        for doc in knowledge_db.get_all_documents():
+            fp = str(getattr(doc, "document_file_path", "") or "").replace("\\", "/")
+            if fp.endswith("_subgraph.json") and "/subgraphs/" in fp:
+                merged_graphs.append({"name": doc.document_name})
+    except Exception as e:
+        logger.warning(f"list merged graphs failed for {param.knowledge_name}: {e}")
+    logger.info(f"list merged graphs for {param.knowledge_name}: {len(merged_graphs)} found")
+    return JSONResponse(content={"merged_graphs": merged_graphs})
 
 
 if __name__ == '__main__':
