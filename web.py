@@ -2855,8 +2855,21 @@ with tab_files:
                                 st.markdown(f'##### 子图谱拓扑画布：`{meta.get("file_name", selected_file)}`')
                                 st.caption(f"节点数: {meta.get('node_count', len(nodes))}  |  "
                                           f"边数: {meta.get('edge_count', len(links))}")
-                                # 放大子图谱显示框尺寸（pyvis 画布高度提升至 620px）
-                                _render_graph(nodes, links, key_suffix=selected_file, height="620px")
+                                # 画布默认不渲染，点击「查看图谱」后才渲染（减少切换/浏览时的渲染卡顿）；
+                                # 「收起图谱」可取消渲染
+                                _graph_view_key = f"_graph_view_{kn}_{selected_file}"
+                                if st.session_state.get(_graph_view_key):
+                                    if st.button("收起图谱", key=f"graph_hide_btn_{selected_file}",
+                                                 use_container_width=True):
+                                        st.session_state.pop(_graph_view_key, None)
+                                        st.rerun()
+                                    # 放大子图谱显示框尺寸（pyvis 画布高度提升至 620px）
+                                    _render_graph(nodes, links, key_suffix=selected_file, height="620px")
+                                else:
+                                    if st.button("查看图谱", key=f"graph_view_btn_{selected_file}",
+                                                 type="secondary", use_container_width=True):
+                                        st.session_state[_graph_view_key] = True
+                                        st.rerun()
                             else:
                                 st.info("该文件暂无子图谱数据。")
                         else:
@@ -3125,8 +3138,9 @@ with tab_manage:
     # —— 从合并图谱中删除子图谱（先选合并图谱，再按 file_id 摘除，保留原文件与子图谱）——
     with st.container(border=True):
         st.markdown("##### 从合并图谱中删除子图谱")
-        st.caption("先选择要处理的合并图谱，再输入该图谱中某个子图谱的 file_id/文件名进行摘除；"
-                   "共享实体保留，仅删除该文件专属的节点与边，原文件与其子图谱不会被删除。")
+        st.caption("先选择合并图谱所在的知识库（合并结果存入的目标库），再加载合并图谱列表、"
+                   "输入该图谱中某个子图谱的 file_id/文件名进行摘除；共享实体保留，"
+                   "仅删除该文件专属的节点与边，原文件与其子图谱不会被删除。")
 
         # 删除操作的结果反馈（经 session_state 传递，st.rerun() 后仍可见）
         if "sg_merged_del_msg" in st.session_state:
@@ -3136,15 +3150,31 @@ with tab_manage:
             else:
                 st.error(_m_text)
 
+        # 合并图谱所在知识库选择（合并结果存入的目标库，独立于「源知识库」）
+        if kb_names:
+            _merged_kb_default_idx = 0
+            if source_kb in kb_names:
+                _merged_kb_default_idx = kb_names.index(source_kb)
+            merged_del_kb = st.selectbox(
+                "知识库（合并图谱所在库）", kb_names,
+                index=_merged_kb_default_idx, key="merged_del_kb",
+                help="选择合并图谱所在的知识库，即执行「图谱拓扑合并」时合并结果存入的目标库",
+            )
+        else:
+            merged_del_kb = st.text_input(
+                "知识库（合并图谱所在库）", value=get_knowledge_name(), key="merged_del_kb",
+                help="选择合并图谱所在的知识库，即执行「图谱拓扑合并」时合并结果存入的目标库",
+            )
+
         # 合并图谱选择（从后端文档记录中识别合并图谱）
         if st.button("加载合并图谱列表", key="load_merged_graphs", type="secondary",
                      use_container_width=True):
-            if not source_kb:
-                st.error("请先选择源知识库。")
+            if not merged_del_kb:
+                st.error("请先选择合并图谱所在的知识库。")
             else:
                 with st.spinner("正在获取合并图谱列表..."):
                     resp = request("POST", "/list_merged_graphs",
-                                   json={"knowledge_name": source_kb}, timeout=60)
+                                   json={"knowledge_name": merged_del_kb}, timeout=60)
                 if resp is None:
                     st.session_state["merged_graph_list"] = []
                 elif resp.status_code < 300:
@@ -3186,7 +3216,7 @@ with tab_manage:
                 target = merged_del_target.strip()
                 with st.spinner(f"正在从合并图谱 '{selected_mg}' 中摘除 '{target}' ..."):
                     resp = request("POST", "/delete_merged_subgraph", json={
-                        "knowledge_name": source_kb, "file_name": target,
+                        "knowledge_name": merged_del_kb, "file_name": target,
                         "merged_graph_name": selected_mg,
                     }, timeout=120)
                 if resp is None:
