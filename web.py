@@ -1557,8 +1557,13 @@ with st.sidebar:
             for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "chunk_config", "prompts_config",
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
-            st.success("已全部恢复默认")
+            # 消息存入 session_state：st.rerun() 后仍能显示（与删除子图谱反馈同模式）
+            st.session_state["global_reset_msg"] = "已全部恢复默认"
             st.rerun()
+
+    # 全局操作结果反馈（经 session_state 传递，st.rerun() 后仍可见）
+    if "global_reset_msg" in st.session_state:
+        st.success(st.session_state.pop("global_reset_msg"))
 
     st.caption("修改配置后需点击各面板的「保存配置」方可生效。")
 
@@ -2045,8 +2050,14 @@ def _do_upload(files_to_upload, knowledge_name: str,
         if has_archive:
             st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
 
-    # 上传完成后失效知识库列表缓存，使侧边栏文档数在下次渲染时更新
+    # 上传完成后失效知识库列表与「子图谱浏览」Tab 的缓存，使侧边栏文档数、
+    # 文件下拉框、切分片段与子图谱在下次渲染时立即拉取最新数据（修复：
+    # 上传构建成功后下拉框仍看不到新文件/新子图谱，需手动刷新网页才显示的问题）
     st.session_state["kb_list"] = []
+    for _k in list(st.session_state.keys()):
+        if (_k.startswith("_files_cache__") or _k.startswith("_chunks_")
+                or _k.startswith("_subgraph_") or _k.startswith("_graph_html_")):
+            st.session_state.pop(_k, None)
 
 
 with tab_upload:
@@ -2067,14 +2078,12 @@ with tab_upload:
             label_visibility="collapsed",
         )
 
-        col1, col2 = st.columns([1, 4])
-        with col1:
-            start_btn = st.button("构建子图谱", type="primary", use_container_width=True)
-        with col2:
-            kn = get_knowledge_name()
-            st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
+        # 注：原「构建子图谱」按钮为无逻辑的空按钮（未绑定任何上传动作），
+        # 实际上传由下方「开始上传并构建图谱」按钮触发，此处已删除该按钮布局。
+        kn = get_knowledge_name()
+        st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
-    # —— 文件清单与重复校验（无重复时由「构建子图谱」按钮触发上传）——
+    # —— 文件清单与重复校验（无重复时由「开始上传并构建图谱」按钮触发上传）——
     if uploaded_files:
         supported_files, skipped_files = _filter_supported_files(uploaded_files)
 
@@ -2215,6 +2224,9 @@ with tab_upload:
                         st.session_state.pop("_dup_check_result", None)
                         st.session_state.pop("_dup_check_fingerprint", None)
                         _do_upload(supported_files, kn)
+                        # rerun 使 _do_upload 清理后的缓存生效：
+                        # 侧边栏文档数与「子图谱浏览」下拉框立即显示新上传的文件/子图谱
+                        st.rerun()
     else:
         st.warning("请先上传至少一个文件。")
 
@@ -2459,6 +2471,14 @@ with tab_manage:
         st.markdown("##### 图谱拓扑合并")
         st.caption("勾选多个已生成的子知识图谱，执行实体对齐、关系去重与融合，生成统一合并图谱。")
 
+        # 合并操作的结果反馈（经 session_state 传递，st.rerun() 后仍可见）
+        if "merge_msg" in st.session_state:
+            _m_type, _m_text = st.session_state.pop("merge_msg")
+            if _m_type == "success":
+                st.success(_m_text)
+            else:
+                st.error(_m_text)
+
         kb_list = st.session_state.get("kb_list", [])
         kb_names = [kb["knowledge_name"] for kb in kb_list]
 
@@ -2610,18 +2630,26 @@ with tab_manage:
                     try:
                         data = resp.json()
                         stats = data.get("stats", {})
-                        st.success(
-                            f"合并完成！  "
-                            f"节点数: {stats.get('merged_node_count', 0)}  |  "
+                        # 成功消息存入 session_state：st.rerun() 后仍可见，
+                        # 且 rerun 使下方清理的缓存立即生效（合并图谱无需刷新网页即可在下拉框出现）
+                        st.session_state["merge_msg"] = (
+                            "success",
+                            f"合并完成！  节点数: {stats.get('merged_node_count', 0)}  |  "
                             f"边数: {stats.get('merged_edge_count', 0)}  |  "
                             f"去重实体: {stats.get('dedup_entities', 0)}  |  "
                             f"来源子图谱: {stats.get('source_subgraphs', 0)}"
+                            f"\n合并结果已存入知识库：{target_kb}",
                         )
-                        st.caption(f"合并结果已存入知识库：{target_kb}")
-                        st.info("合并图谱已存入目标知识库主图，"
-                                "可在「子图谱浏览」Tab 中选择目标知识库的文件查看子图谱。")
+                        st.session_state["kb_list"] = []
+                        # 失效目标知识库的「子图谱浏览」缓存，使合并图谱无需刷新网页即可出现在下拉框
+                        st.session_state.pop(f"_files_cache__{target_kb}", None)
+                        for _k in list(st.session_state.keys()):
+                            if _k.startswith(f"_chunks_{target_kb}_") or _k.startswith(f"_subgraph_{target_kb}_"):
+                                st.session_state.pop(_k, None)
+                        st.rerun()
                     except ValueError:
-                        st.success(f"合并完成：{resp.text}")
+                        st.session_state["merge_msg"] = ("success", f"合并完成：{resp.text}")
+                        st.rerun()
                 else:
                     try:
                         err = resp.json().get("error", resp.text)
@@ -2633,6 +2661,14 @@ with tab_manage:
     with st.container(border=True):
         st.markdown("##### 子图谱删除")
         st.caption("从当前源知识库中删除选中的子图谱，对应节点和边将从合并图谱中移除。")
+
+        # 删除操作的结果反馈（经 session_state 传递，st.rerun() 后仍可见）
+        if "sg_del_msg" in st.session_state:
+            _msg_type, _msg_text = st.session_state.pop("sg_del_msg")
+            if _msg_type == "success":
+                st.success(_msg_text)
+            else:
+                st.error(_msg_text)
 
         del_sg_list = st.session_state.get("subgraph_list", [])
         if del_sg_list:
@@ -2656,22 +2692,28 @@ with tab_manage:
                             "knowledge_name": source_kb, "file_names": selected_del_sgs,
                         }, timeout=120)
                     if resp is None:
-                        pass
+                        pass  # 连接失败/超时等错误已由 request() 统一提示
                     elif resp.status_code < 300:
                         try:
                             data = resp.json()
                             stats = data.get("remaining_stats", {})
-                            st.success(f"已删除 {data.get('removed_count', 0)} 个子图谱。"
-                                       f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}")
+                            # 消息存入 session_state：st.rerun() 后仍能显示（修复删除无反馈问题）
+                            st.session_state["sg_del_msg"] = (
+                                "success",
+                                f"已删除 {data.get('removed_count', 0)} 个子图谱。"
+                                f"剩余节点: {stats.get('nodes', 0)}  |  剩余边: {stats.get('edges', 0)}",
+                            )
                             st.session_state["kb_list"] = []
                             st.session_state.pop("subgraph_list", None)
-                            # 失效 tab3 文件列表缓存（按知识库键）
+                            # 失效 tab3 文件/片段/子图谱缓存（按知识库键），删除结果立即反映到下拉框
                             for k in list(st.session_state.keys()):
-                                if k.startswith("_files_cache__") or k.startswith("_chunks_") or k.startswith("_subgraph_"):
+                                if (k.startswith("_files_cache__") or k.startswith("_chunks_")
+                                        or k.startswith("_subgraph_") or k.startswith("_graph_html_")):
                                     st.session_state.pop(k, None)
                             st.rerun()
                         except ValueError:
-                            st.success(f"删除成功：{resp.text}")
+                            st.session_state["sg_del_msg"] = ("success", f"删除成功：{resp.text}")
+                            st.rerun()
                     else:
                         try:
                             err = resp.json().get("error", resp.text)
