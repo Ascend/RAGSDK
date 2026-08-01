@@ -1870,49 +1870,42 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
 # ===================== Tab 1: 文件上传 =====================
 
 
-def _do_upload(files_to_upload, knowledge_name: str,
-               force_reprocess_set: Optional[set] = None,
-               skipped_files: Optional[list] = None):
-    """执行实际上传流程（从原上传按钮分支抽取，供无重复/确认后两条路径复用）。
+def _do_upload_parse(files_to_upload, knowledge_name: str,
+                     force_reprocess_set: Optional[set] = None):
+    """两阶段上传·阶段1：上传文件到后端并解析切分（不入库不抽取）。
+
+    调用 /upload_file?ingest_mode=manual，后端仅解析+切分并暂存，返回 task_id 与
+    各文件的切分片段，供用户在界面上审阅后决定「确认入库」或「取消入库」。
 
     Args:
         files_to_upload: 实际要上传的文件列表（streamlit UploadedFile）
         knowledge_name: 知识库名
         force_reprocess_set: 需要强制重处理的文件名集合（对应后端 force_reprocess 参数）
-        skipped_files: 因重复被用户跳过的文件名列表（用于结果汇总展示）
+
+    Returns:
+        (task_id, files_info, error) —— 成功时 error=None；失败时 task_id/files_info 为 None
     """
     force_reprocess_set = force_reprocess_set or set()
-    skipped_files = skipped_files or []
 
     total = len(files_to_upload)
     total_size_mb = sum(f.size for f in files_to_upload) / 1024 / 1024
-    # 进度条：上传阶段（0~50%）→ 解析入库阶段（50~100%）
     progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
-    status_container = st.status("批量上传任务进行中...", expanded=True)
+    status_container = st.status("上传解析任务进行中...", expanded=True)
     time.sleep(0.2)  # 让初始状态渲染
 
-    # 诊断日志：显示上传阶段参数
     status_container.write(
-        f"[DEBUG] _do_upload 开始: 文件数={total}, "
-        f"force_reprocess_set={force_reprocess_set}, "
-        f"skipped_files={skipped_files}"
+        f"[DEBUG] _do_upload_parse 开始: 文件数={total}, "
+        f"force_reprocess_set={force_reprocess_set}"
     )
 
-    # ===== 阶段1：一次性上传所有文件到后端（线程 + 主线程动画）=====
-    status_container.update(label=f"正在上传 {total} 个文件到服务器...")
-    progress_bar.progress(0.15, text=f"正在上传 {total} 个文件到服务器...")
-    time.sleep(0.1)
-
-    # 构造多文件 payload，一次 POST 上传
+    # 构造多文件 payload，一次 POST 上传（后端仅解析切分，不入库）
     files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
-    # 构造查询参数：knowledge_name + force_reprocess（逗号分隔）
-    params = {"knowledge_name": knowledge_name}
+    params = {"knowledge_name": knowledge_name, "ingest_mode": "manual"}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
-    # 诊断日志：显示实际请求参数
     status_container.write(f"[DEBUG] POST /upload_file params={params}")
 
-    # POST 是阻塞调用（包含上传+解析+构建全过程），用线程执行，主线程动画显示进度
+    # POST 是阻塞调用（包含上传+解析+切分全过程），用线程执行，主线程动画显示进度
     upload_url = f"{api_base()}/upload_file"
     upload_result = {"resp": None, "error": None}
 
@@ -1933,14 +1926,12 @@ def _do_upload(files_to_upload, knowledge_name: str,
     t = threading.Thread(target=_do_upload_post, daemon=True)
     t.start()
 
-    # 主线程：循环动画显示进度（POST 期间进度从 0.15 渐进到 0.45）
+    # 主线程：循环动画显示进度
     progress_stages = [
         (0.18, "正在上传文件到服务器..."),
-        (0.25, "服务器已接收，正在多模态解析（MinerU/VLM）..."),
-        (0.32, "正在切分文档，准备知识图谱构建..."),
-        (0.38, "正在构建知识图谱与向量索引..."),
-        (0.42, "仍在构建中，大文件解析耗时较长，请耐心等待..."),
-        (0.45, "即将完成，请稍候..."),
+        (0.30, "服务器已接收，正在多模态解析（MinerU/VLM）..."),
+        (0.42, "正在切分文档（表格按数据行切分）..."),
+        (0.48, "即将完成，请稍候..."),
     ]
     stage_idx = 0
     while t.is_alive():
@@ -1954,110 +1945,185 @@ def _do_upload(files_to_upload, knowledge_name: str,
     if upload_result["error"]:
         st.error(f"上传失败：{upload_result['error']}")
         progress_bar.empty()
-        status_container.update(label="上传失败", state="error")
-        return
+        status_container.update(label="上传解析失败", state="error")
+        return None, None, upload_result["error"]
     resp = upload_result.get("resp")
 
-    # 上传+解析+构建完成
-    progress_bar.progress(0.50, text=f"服务器处理完成，正在汇总结果...")
-    status_container.update(label=f"服务器已完成 {total} 个文件的解析与构建")
+    if resp is None or resp.status_code >= 300:
+        err_msg = "连接失败"
+        if resp is not None:
+            try:
+                resp_json = resp.json()
+                err_msg = resp_json.get("error_info") or resp_json.get("error") or resp.text
+            except (ValueError, AttributeError):
+                err_msg = resp.text
+        progress_bar.empty()
+        status_container.update(label="上传解析失败", state="error")
+        return None, None, f"上传解析失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
 
-    all_details = []
-    success_count = 0
-    fail_count = 0
+    try:
+        data = resp.json()
+    except ValueError:
+        progress_bar.empty()
+        status_container.update(label="上传解析失败", state="error")
+        return None, None, f"响应解析失败：{resp.text[:200]}"
+
+    task_id = data.get("task_id")
+    files_info = data.get("files", [])
+
+    progress_bar.progress(1.0, text=f"解析完成：{len(files_info)} 个文件待确认")
+    status_container.update(label=f"解析完成：{len(files_info)} 个文件待确认", state="complete")
+    time.sleep(0.3)
+    progress_bar.empty()
+    return task_id, files_info, None
+
+
+def _render_parse_preview(files_info, skipped_files=None):
+    """渲染切分片段预览（未入库）：每文件展开其全部切分片段，供用户判断切分是否合理。"""
+    skipped_files = skipped_files or []
+    st.markdown(f'#### {icon("file-text", 16, THEME["primary"])} 切分片段预览（未入库）',
+                unsafe_allow_html=True)
+    st.caption("以下为文档切分后的原始片段（尚未抽取实体、尚未入库）。"
+               "如切分合理请点击「确认入库」继续抽取与入库；否则点击「取消入库」，"
+               "可在左侧「文档切分」面板重新配置参数后重新上传。")
+
+    # 先展示被跳过的重复文件
+    for fname in skipped_files:
+        st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
+
+    for f in files_info:
+        fname = f.get("filename", "")
+        if f.get("error_info"):
+            st.error(f"`{fname}`：{f['error_info']}")
+            continue
+        if f.get("skipped"):
+            st.info(f"`{fname}`：{f.get('info', '文件已在知识库中存在，已跳过')}")
+            continue
+        chunks = f.get("chunks", [])
+        with st.expander(f"{fname}（{len(chunks)} 个片段）", expanded=True):
+            if not chunks:
+                st.warning("该文件未产生有效切分片段")
+                continue
+            for i, ch in enumerate(chunks, start=1):
+                with st.expander(f"片段 {i}"):
+                    st.write(ch.get("page_content", ""))
+                    if ch.get("metadata"):
+                        st.caption("metadata")
+                        st.json(ch.get("metadata"))
+
+
+def _do_confirm_ingest(task_id: str):
+    """两阶段上传·阶段2：确认入库（抽取实体关系 + 构建图谱 + 向量化）。"""
+    progress_bar = st.progress(0.1, text="开始入库（抽取实体关系 + 构建知识图谱）...")
+    status_container = st.status("入库任务进行中...", expanded=True)
+    time.sleep(0.2)
+
+    result = {"resp": None, "error": None}
+
+    def _do_post():
+        try:
+            result["resp"] = requests.post(
+                f"{api_base()}/confirm_ingest", json={"task_id": task_id},
+                timeout=UPLOAD_TIMEOUT,
+            )
+        except requests.exceptions.ConnectionError as e:
+            result["error"] = f"connection_error:{e}"
+        except requests.exceptions.Timeout as e:
+            result["error"] = f"timeout:{e}"
+        except Exception as e:
+            result["error"] = str(e)
+
+    t = threading.Thread(target=_do_post, daemon=True)
+    t.start()
+
+    progress_stages = [
+        (0.2, "正在抽取实体与关系..."),
+        (0.4, "正在构建子知识图谱..."),
+        (0.6, "正在合并图谱与构建向量索引..."),
+        (0.8, "即将完成，请稍候..."),
+    ]
+    stage_idx = 0
+    while t.is_alive():
+        val, msg = progress_stages[stage_idx % len(progress_stages)]
+        progress_bar.progress(val, text=msg)
+        status_container.update(label=msg)
+        t.join(timeout=3.0)
+        stage_idx += 1
+
+    progress_bar.progress(0.95, text="服务器处理完成，正在汇总结果...")
+    status_container.update(label="服务器处理完成，正在汇总结果")
+
+    if result["error"]:
+        st.error(f"入库失败：{result['error']}")
+        progress_bar.empty()
+        status_container.update(label="入库失败", state="error")
+        return
+    resp = result.get("resp")
 
     if resp is not None and resp.status_code < 300:
         try:
             data = resp.json()
-            all_details = data.get("details", [])
-            success_count = sum(1 for d in all_details if d.get("error_info") is None)
-            fail_count = len(all_details) - success_count
-            status_container.write(
-                f"服务器处理完成：{success_count}/{len(all_details)} 个文件成功"
+            details = data.get("details", [])
+            success_count = sum(1 for d in details if d.get("error_info") is None)
+            fail_details = [d for d in details if d.get("error_info")]
+            msg = f"入库完成：{success_count}/{len(details)} 个文件成功"
+            if fail_details:
+                msg += "；失败：" + "；".join(
+                    f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
+                )
+            st.session_state["_ingest_result_msg"] = (
+                "success" if not fail_details else "warning", msg
             )
         except ValueError:
-            all_details.append({
-                "file": "批量上传", "info": resp.text, "error_info": None
-            })
-            success_count = 1
-            status_container.write("批量上传完成")
+            st.session_state["_ingest_result_msg"] = ("success", f"入库完成：{resp.text[:200]}")
     else:
         err_msg = "连接失败"
         if resp is not None:
             try:
                 resp_json = resp.json()
-                details = resp_json.get("details", [])
-                if details:
-                    err_msg = details[0].get("error_info") or \
-                             resp_json.get("error_info") or \
-                             resp_json.get("error") or \
-                             resp_json.get("detail") or \
-                             resp.text
-                else:
-                    err_msg = resp_json.get("error_info") or \
-                             resp_json.get("error") or \
-                             resp_json.get("detail") or \
-                             resp.text
+                err_msg = resp_json.get("error") or resp_json.get("error_info") or resp.text
             except (ValueError, AttributeError):
                 err_msg = resp.text
-        all_details.append({
-            "file": "批量上传", "info": None,
-            "error_info": f"上传失败 (HTTP {resp.status_code if resp else 'N/A'}) "
-                          f"[后端地址: {api_base()}]: {err_msg}"
-        })
-        fail_count = total
-        status_container.write(f"✗ 批量上传失败: {err_msg[:80]}")
+        st.session_state["_ingest_result_msg"] = (
+            "error", f"入库失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
+        )
 
-    # ===== 阶段2：全部完成 =====
-    progress_bar.progress(
-        1.0,
-        text=f"全部完成：{success_count}/{len(all_details)} 个文件成功"
-    )
-    status_container.update(
-        label=f"上传任务完成：{success_count}/{len(all_details)} 成功",
-        state="complete"
-    )
-    time.sleep(0.4)
-
+    progress_bar.progress(1.0, text="入库任务结束")
+    status_container.update(label="入库任务结束", state="complete")
+    time.sleep(0.3)
     progress_bar.empty()
 
-    # ===== 结果汇总展示 =====
-    # 先展示被跳过的重复文件
-    if skipped_files:
-        for fname in skipped_files:
-            st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
-
-    if fail_count > 0:
-        st.warning(
-            f"批量上传完成：{success_count} 成功，{fail_count} 失败。"
-            f"请在下方查看失败文件的详细原因。"
-        )
-    else:
-        st.success(f"批量上传完成：{success_count}/{len(all_details)} 全部成功")
-
-    # 展示各文件结果（含失败文字说明）
-    st.markdown(f'#### {icon("clipboard-list", 16, THEME["primary"])} 各文件结果', unsafe_allow_html=True)
-    for item in all_details:
-        fname = item.get("file", "")
-        info = item.get("info")
-        err = item.get("error_info")
-        has_archive = item.get("archive_details", False)
-        if err is None:
-            st.success(f'`{fname}`：{info}')
-        else:
-            # 失败文件给出明确的文字说明
-            st.error(f'`{fname}`：{err}')
-        if has_archive:
-            st.caption(f'压缩包 `{fname}` 的解压结果见下方条目')
-
-    # 上传完成后失效知识库列表与「子图谱浏览」Tab 的缓存，使侧边栏文档数、
-    # 文件下拉框、切分片段与子图谱在下次渲染时立即拉取最新数据（修复：
-    # 上传构建成功后下拉框仍看不到新文件/新子图谱，需手动刷新网页才显示的问题）
+    # 入库完成：清理两阶段状态 + 失效缓存，使侧边栏文档数与「子图谱浏览」下拉框立即更新
+    st.session_state.pop("_pending_task_id", None)
+    st.session_state.pop("_pending_task_files", None)
+    st.session_state.pop("_pending_skipped", None)
     st.session_state["kb_list"] = []
     for _k in list(st.session_state.keys()):
         if (_k.startswith("_files_cache__") or _k.startswith("_chunks_")
                 or _k.startswith("_subgraph_") or _k.startswith("_graph_html_")):
             st.session_state.pop(_k, None)
+    st.rerun()
+
+
+def _do_cancel_ingest(task_id: str):
+    """取消入库：丢弃后端暂存的解析结果（未抽取未入库），原始文件保留可重新上传。"""
+    try:
+        resp = request("POST", "/cancel_ingest", json={"task_id": task_id}, timeout=30)
+        if resp is None or resp.status_code >= 300:
+            err = resp.text[:200] if resp is not None else "请求失败"
+            st.session_state["_ingest_result_msg"] = ("error", f"取消失败：{err}")
+        else:
+            st.session_state["_ingest_result_msg"] = (
+                "info",
+                "已取消入库（未抽取、未入库）。原始文件已保留在服务器，"
+                "可在左侧「文档切分」面板重新配置切分参数后重新上传解析。",
+            )
+    except Exception as e:
+        st.session_state["_ingest_result_msg"] = ("error", f"取消失败：{e}")
+    st.session_state.pop("_pending_task_id", None)
+    st.session_state.pop("_pending_task_files", None)
+    st.session_state.pop("_pending_skipped", None)
+    st.rerun()
 
 
 with tab_upload:
@@ -2079,11 +2145,39 @@ with tab_upload:
         )
 
         # 注：原「构建子图谱」按钮为无逻辑的空按钮（未绑定任何上传动作），
-        # 实际上传由下方「开始上传并构建图谱」按钮触发，此处已删除该按钮布局。
+        # 实际上传由下方「上传并解析」按钮触发，此处已删除该按钮布局。
         kn = get_knowledge_name()
         st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
-    # —— 文件清单与重复校验（无重复时由「开始上传并构建图谱」按钮触发上传）——
+    # —— 两阶段上传：结果消息 + 切分片段预览（待确认入库）——
+    if "_ingest_result_msg" in st.session_state:
+        _msg_type, _msg_text = st.session_state.pop("_ingest_result_msg")
+        if _msg_type == "success":
+            st.success(_msg_text)
+        elif _msg_type == "warning":
+            st.warning(_msg_text)
+        elif _msg_type == "info":
+            st.info(_msg_text)
+        else:
+            st.error(_msg_text)
+
+    if st.session_state.get("_pending_task_id"):
+        _task_id = st.session_state["_pending_task_id"]
+        _files_info = st.session_state.get("_pending_task_files", [])
+        _skipped = st.session_state.get("_pending_skipped", [])
+        # 展示各文件切分片段（未入库），供用户判断切分是否合理
+        _render_parse_preview(_files_info, _skipped)
+        # 确认 / 取消入库
+        _col_ok, _col_no = st.columns(2)
+        with _col_ok:
+            if st.button("确认入库", type="primary", use_container_width=True,
+                         key="confirm_ingest_btn"):
+                _do_confirm_ingest(_task_id)
+        with _col_no:
+            if st.button("取消入库", use_container_width=True, key="cancel_ingest_btn"):
+                _do_cancel_ingest(_task_id)
+
+    # —— 文件清单与重复校验（无重复时由「上传并解析」按钮触发上传）——
     if uploaded_files:
         supported_files, skipped_files = _filter_supported_files(uploaded_files)
 
@@ -2201,8 +2295,17 @@ with tab_upload:
                             st.session_state.pop("_force_reprocess_set", None)
                             st.session_state.pop("_dup_check_fingerprint", None)
                             if files_to_upload:
-                                _do_upload(files_to_upload, kn, force_set, skipped)
-                                st.rerun()
+                                # 两阶段流程-阶段1：上传并解析切分（不入库），展示片段后确认入库
+                                _task_id, _files_info, _parse_err = _do_upload_parse(
+                                    files_to_upload, kn, force_set
+                                )
+                                if _parse_err:
+                                    st.error(_parse_err)
+                                elif _task_id:
+                                    st.session_state["_pending_task_id"] = _task_id
+                                    st.session_state["_pending_task_files"] = _files_info
+                                    st.session_state["_pending_skipped"] = skipped
+                                    st.rerun()
                             else:
                                 st.info("没有需要上传的文件（所有重复文件均未勾选重新处理）。")
                     with col_btn2:
@@ -2214,8 +2317,8 @@ with tab_upload:
                             st.info("已取消本次上传。")
                             st.rerun()
             else:
-                # 无重复文件：显示上传按钮，点击后直接上传
-                if st.button('开始上传并构建图谱', type="primary", use_container_width=True):
+                # 无重复文件：显示上传按钮，点击后进入两阶段流程（解析 → 确认入库）
+                if st.button('上传并解析', type="primary", use_container_width=True):
                     if not kn:
                         st.error("请先在左侧边栏选择或创建知识库。")
                     else:
@@ -2223,10 +2326,15 @@ with tab_upload:
                         st.session_state.pop("_dup_check_done", None)
                         st.session_state.pop("_dup_check_result", None)
                         st.session_state.pop("_dup_check_fingerprint", None)
-                        _do_upload(supported_files, kn)
-                        # rerun 使 _do_upload 清理后的缓存生效：
-                        # 侧边栏文档数与「子图谱浏览」下拉框立即显示新上传的文件/子图谱
-                        st.rerun()
+                        # 两阶段流程-阶段1：上传并解析切分（不入库），展示片段后确认入库
+                        _task_id, _files_info, _parse_err = _do_upload_parse(supported_files, kn)
+                        if _parse_err:
+                            st.error(_parse_err)
+                        elif _task_id:
+                            st.session_state["_pending_task_id"] = _task_id
+                            st.session_state["_pending_task_files"] = _files_info
+                            st.session_state["_pending_skipped"] = []
+                            st.rerun()
     else:
         st.warning("请先上传至少一个文件。")
 
@@ -2722,6 +2830,69 @@ with tab_manage:
                         st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
         else:
             st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
+
+    # —— 从合并图谱中删除子图谱（按 file_id 摘除，保留原文件与子图谱）——
+    with st.container(border=True):
+        st.markdown("##### 从合并图谱中删除子图谱")
+        st.caption("从已合并的图谱中摘除某个子图谱（按 file_id/文件名），共享实体保留，"
+                   "仅删除该文件专属的节点与边；原文件与其子图谱不会被删除。")
+
+        # 删除操作的结果反馈（经 session_state 传递，st.rerun() 后仍可见）
+        if "sg_merged_del_msg" in st.session_state:
+            _m_type, _m_text = st.session_state.pop("sg_merged_del_msg")
+            if _m_type == "success":
+                st.success(_m_text)
+            else:
+                st.error(_m_text)
+
+        merged_del_target = st.text_input(
+            "目标 file_id / 文件名",
+            key="merged_del_target",
+            placeholder="例如：/home/data/files/xxx.xlsx 或 xxx.xlsx",
+            help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xlsx / xxx.csv / xxx.pdf）",
+        )
+        merged_del_confirm = st.checkbox(
+            "我已知晓风险，确认从合并图谱中摘除该子图谱（不会删除原文件）",
+            value=False, key="merged_del_confirm",
+        )
+        if st.button("从合并图谱中删除", type="primary", use_container_width=True,
+                     disabled=not merged_del_target.strip() or not merged_del_confirm):
+            if not source_kb:
+                st.error("请先选择源知识库。")
+            else:
+                target = merged_del_target.strip()
+                with st.spinner(f"正在从合并图谱中摘除 '{target}' ..."):
+                    resp = request("POST", "/delete_merged_subgraph", json={
+                        "knowledge_name": source_kb, "file_name": target,
+                    }, timeout=120)
+                if resp is None:
+                    pass  # 连接失败/超时等错误已由 request() 统一提示
+                elif resp.status_code < 300:
+                    try:
+                        data = resp.json()
+                        stats = data.get("remaining_stats", {})
+                        st.session_state["sg_merged_del_msg"] = (
+                            "success",
+                            f"已从合并图谱中摘除 {data.get('removed_nodes', 0)} 个节点 / "
+                            f"{data.get('removed_edges', 0)} 条边。"
+                            f"剩余: {stats.get('nodes', 0)} 节点 / {stats.get('edges', 0)} 边",
+                        )
+                        st.session_state["kb_list"] = []
+                        # 失效 tab3 文件/片段/子图谱缓存，摘除结果立即反映到下拉框
+                        for k in list(st.session_state.keys()):
+                            if (k.startswith("_files_cache__") or k.startswith("_chunks_")
+                                    or k.startswith("_subgraph_") or k.startswith("_graph_html_")):
+                                st.session_state.pop(k, None)
+                        st.rerun()
+                    except ValueError:
+                        st.session_state["sg_merged_del_msg"] = ("success", f"删除成功：{resp.text}")
+                        st.rerun()
+                else:
+                    try:
+                        err = resp.json().get("error", resp.text)
+                    except ValueError:
+                        err = resp.text
+                    st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
 
     # （原「知识库删除」栏目已完整移除：知识库删除统一收敛至左侧控制台「删除知识库」模块）
 
