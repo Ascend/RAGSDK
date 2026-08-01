@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import shutil
 import asyncio
 import zipfile
@@ -183,10 +184,23 @@ app.add_middleware(
 )
 
 
+# 配置生效日志：仅在配置值变化时打印一次（避免高频调用（如每次检索构建 embedding/reranker）刷屏）
+_last_logged_config: Dict[str, Any] = {}
+
+
+def _log_config_if_changed(tag: str, cfg_dict: Any) -> None:
+    """配置值变化时打印一次生效日志，便于测试时确认控制台修改已真正生效。"""
+    if _last_logged_config.get(tag) != cfg_dict:
+        _last_logged_config[tag] = cfg_dict
+        logger.info(f"[{tag}] {json.dumps(cfg_dict, ensure_ascii=False)}")
+
+
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
     emb_cfg = _config_manager.get_embedding_config()
+    _log_config_if_changed("Embedding 配置生效",
+                           {"url": emb_cfg["url"], "model_name": emb_cfg["model_name"]})
     return TEIEmbedding(url=emb_cfg["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=emb_cfg["model_name"])
 
@@ -200,6 +214,8 @@ def get_embedding_dim():
 def get_reranker():
     # 初始化embedding客户端对象
     rerank_cfg = _config_manager.get_reranker_config()
+    _log_config_if_changed("Reranker 配置生效",
+                           {"url": rerank_cfg["url"], "model_name": rerank_cfg["model_name"]})
     return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=rerank_cfg["model_name"])
 
@@ -207,6 +223,12 @@ def get_llms():
     """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
     llms = []
     llm_configs = _config_manager.get_llm_configs()
+    # 打印实际生效的 LLM 配置，便于测试时确认「LLM 模型配置」面板已生效
+    _log_config_if_changed("LLM 配置生效", [
+        {"base_url": c.get("base_url"), "model_name": c.get("model_name"),
+         "max_tokens": c.get("max_tokens"), "temperature": c.get("temperature"),
+         "top_p": c.get("top_p"), "timeout": c.get("timeout")} for c in llm_configs
+    ])
     for llm_config in llm_configs:
         llm = Text2TextLLM(
             base_url=llm_config["base_url"],
@@ -291,6 +313,8 @@ def get_loader_mng():
     loader_mng = LoaderMng()
     # 从配置管理器加载用户自定义切分参数
     chunk_config = _config_manager.load_chunk_config()
+    # 打印实际生效的文档切分参数（变化时打印一次），便于测试时确认「文档切分」面板已生效
+    _log_config_if_changed("文档切分配置生效", chunk_config)
 
     # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
     # 接口类自定义实现文档解析功能
@@ -448,6 +472,18 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 def _get_multimodal_config():
     """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
     mm_cfg = _config_manager.get_multimodal_config()
+    # 打印实际生效的多模态解析配置（变化时打印一次），便于测试时确认「多模态解析」面板已生效
+    _log_config_if_changed("多模态解析配置生效", {
+        "enabled": mm_cfg.get("enabled"),
+        "parser_server": mm_cfg.get("parser_server"),
+        "output_folder": mm_cfg.get("output_folder"),
+        "image_parser": mm_cfg.get("image_parser"),
+        "vlm_servers": mm_cfg.get("vlm_servers"),
+        "vlm_model_name": mm_cfg.get("vlm_model_name"),
+        "vlm_max_tokens": mm_cfg.get("vlm_max_tokens"),
+        "vlm_temperature": mm_cfg.get("vlm_temperature"),
+        "vlm_timeout": mm_cfg.get("vlm_timeout"),
+    })
     output_folder = mm_cfg.get("output_folder")
     # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
     if output_folder and not os.path.isabs(output_folder):
@@ -480,12 +516,17 @@ def _get_multimodal_config():
 
 
 def _check_multimodal_needed(file_path):
-    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、.xlsx、图片及视频格式）"""
+    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片及视频格式）。
+
+    注意：.xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
+    改由 get_loader_mng 的 XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
+    数据行切分（每片为合法子表格），再走后续入库流程。
+    """
     mm_cfg = _config_manager.get_multimodal_config()
     if not mm_cfg.get("enabled", False):
         return False
     multimodal_exts = {
-        ".pdf", ".pptx", ".docx", ".xlsx",
+        ".pdf", ".pptx", ".docx",
         ".jpg", ".jpeg", ".png",
         ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     }
@@ -807,6 +848,24 @@ _parse_semaphore = asyncio.Semaphore(PARSE_CONCURRENCY)
 # 入库阶段互斥锁：build_graph 共享 pipeline.docs/self.graph，必须串行
 _ingest_lock = asyncio.Lock()
 
+# ==================== 待确认入库的解析结果暂存区 ====================
+# 两阶段上传（ingest_mode="manual"）：
+#   阶段1  /upload_file 只解析+切分，结果暂存于此（含 knowledge_name 与 parse_results）
+#   阶段2  /confirm_ingest 用暂存结果执行抽取+入库；/cancel_ingest 丢弃
+# 键为 task_id(uuid)；确认/取消后即删除；每次 manual 上传顺带清理超过 1 小时的陈旧暂存。
+_PENDING_INGEST: Dict[str, dict] = {}
+_PENDING_INGEST_TTL_SECONDS = 3600
+
+
+def _cleanup_stale_pending_ingest() -> None:
+    """清理超过 TTL 的陈旧暂存（防止长期未确认导致内存泄漏）。"""
+    now = time.time()
+    stale = [tid for tid, rec in _PENDING_INGEST.items()
+             if now - rec.get("created_at", 0) > _PENDING_INGEST_TTL_SECONDS]
+    for tid in stale:
+        _PENDING_INGEST.pop(tid, None)
+        logger.info(f"[_PENDING_INGEST] cleaned stale task: {tid}")
+
 
 def _parse_duration(value: Any) -> float:
     """解析视频服务返回的时间值。
@@ -908,6 +967,8 @@ def _is_video_file(file_path: str) -> bool:
 def _get_video_service_configs() -> List[VideoServiceConfig]:
     """从 ConfigManager 读取视频处理服务配置列表，支持多实例并发"""
     video_list = _config_manager.get_video_configs()
+    # 打印实际生效的视频服务配置（变化时打印一次），便于测试时确认「多模态解析」面板的视频配置已生效
+    _log_config_if_changed("视频服务配置生效", video_list)
     configs = []
     for vc in video_list:
         configs.append(VideoServiceConfig(
@@ -1306,8 +1367,17 @@ def _safe_extract_tar(archive_path: str, dest_dir: str):
                 logger.warning(f"解压成员 {member.name} 失败: {e}")
 
 
-async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
-    """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。"""
+async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto") -> tuple:
+    """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。
+
+    Args:
+        ingest_mode: "auto"=解析后直接入库（原行为）；"manual"=仅解析不入库，
+            返回 (results, pending_parse_results)，由 upload_file 暂存供前端确认。
+
+    Returns:
+        (results, pending_parse_results)：results 为展示用结果列表（含压缩包头部信息）；
+        pending_parse_results 为待入库的 parse_result 列表（manual 模式非空，auto 模式为空）。
+    """
     archive_ext = Path(file.filename).suffix.lower()
     # 构造临时解压目录
     archive_stem = Path(file.filename).stem
@@ -1322,6 +1392,7 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
     file.file.close()
 
     results = []
+    pending_parse_results = []
     try:
         # 安全校验 + 解压
         if archive_ext == ".zip":
@@ -1357,7 +1428,7 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
                 "info": None,
                 "error_info": "压缩包内无可支持的文件",
             })
-            return results
+            return results, pending_parse_results
 
         # 对每个解压文件执行解析（并行解析阶段 + 串行入库阶段）
         parse_tasks = []
@@ -1394,14 +1465,28 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
         # 并行解析所有合规文件
         parse_results = await asyncio.gather(*parse_tasks) if parse_tasks else []
 
-        # 串行入库（_ingest_lock 保护，防止 pipeline 共享资源竞争）
+        # 串行入库（_ingest_lock 保护，防止 pipeline 共享资源竞争）或仅暂存（manual 模式）
         sub_succeeded = 0
         ingest_results = []
         for pr in parse_results:
-            ir = await _ingest_file(pr, knowledge_name)
-            ingest_results.append(ir)
-            if ir.get("info") and not ir.get("error_info"):
-                sub_succeeded += 1
+            if ingest_mode == "manual":
+                # 仅解析：结果暂存，由前端确认后统一入库
+                pending_parse_results.append(pr)
+                if pr.get("error_info"):
+                    ingest_results.append({"file": pr.get("filename"), "info": None,
+                                           "error_info": pr.get("error_info")})
+                elif pr.get("skipped"):
+                    ingest_results.append({"file": pr.get("filename"),
+                                           "info": pr.get("info"), "error_info": None})
+                else:
+                    ingest_results.append({"file": pr.get("filename"),
+                                           "info": "解析完成，待确认入库", "error_info": None})
+                    sub_succeeded += 1
+            else:
+                ir = await _ingest_file(pr, knowledge_name)
+                ingest_results.append(ir)
+                if ir.get("info") and not ir.get("error_info"):
+                    sub_succeeded += 1
 
         results.extend(skipped_files)
         results.extend(ingest_results)
@@ -1421,7 +1506,7 @@ async def _extract_archive(file: UploadFile, knowledge_name: str) -> List[dict]:
         # 清理临时解压目录
         shutil.rmtree(temp_dir, ignore_errors=True)
 
-    return results
+    return results, pending_parse_results
 
 
 # ── 分阶段并行：解析阶段（可并行）与入库阶段（需串行） ──
@@ -1532,12 +1617,18 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             if extraction_prompts.get("entity_relation") or extraction_prompts.get("event_entity") or extraction_prompts.get("event_relation"):
                 import mx_rag.graphrag.prompts.extract_graph as extract_graph_module
                 original_instructions = extract_graph_module.TRIPLE_INSTRUCTIONS_CN
-                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = {
+                applied_prompts = {
                     "entity_relation": extraction_prompts.get("entity_relation", original_instructions["entity_relation"]),
                     "event_entity": extraction_prompts.get("event_entity", original_instructions["event_entity"]),
                     "event_relation": extraction_prompts.get("event_relation", original_instructions["event_relation"]),
                 }
+                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = applied_prompts
                 logger.info("Applied custom extraction prompts for build_graph")
+                # 打印最终生效的 Prompt 内容，便于在测试时确认配置已真正生效
+                for _p_key, _p_text in applied_prompts.items():
+                    logger.info(f"[PROMPT 生效] {_p_key} 内容如下:\n{_p_text}")
+            else:
+                logger.info("[PROMPT 生效] 未配置自定义抽取 Prompt，使用默认模板")
 
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
 
@@ -1732,6 +1823,13 @@ def _load_and_split_documents(file_obj: Path):
         splitter_info = loader_mng.get_splitter(file_obj.suffix)
     except KeyError:
         splitter_info = None
+    # 打印实际生效的加载器与切分参数，便于测试时确认「文档切分」面板配置已生效
+    logger.info(f"[切分参数生效] file={os.path.basename(str(file_obj))}, "
+                f"loader={loader_info.loader_class.__name__}, "
+                f"loader_params={loader_info.loader_params}")
+    if splitter_info:
+        logger.info(f"[切分参数生效] splitter={splitter_info.splitter_class.__name__}, "
+                    f"splitter_params={splitter_info.splitter_params}")
     loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
     if splitter_info:
         splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
@@ -1798,8 +1896,9 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
 @app.post("/upload_file")
 async def upload_file(files: List[UploadFile]= File(...),
                       knowledge_name: str = "test",
-                      force_reprocess: Optional[str] = None):
-    """批量上传文件入库并构建图谱。
+                      force_reprocess: Optional[str] = None,
+                      ingest_mode: str = "auto"):
+    """批量上传文件解析并入库构建图谱。
 
     采用分阶段并行策略提升解析效率：
       阶段1（并行）：所有文件并行解析（VLM/MinerU/切分），受 _parse_semaphore 限流
@@ -1812,10 +1911,14 @@ async def upload_file(files: List[UploadFile]= File(...),
         force_reprocess: 可选，逗号分隔的文件名列表。对这些文件跳过
             check_document_exist 检查，强制重新执行 add_file + build_graph。
             用于前端检测到重复文件后用户确认重新处理的场景。
+        ingest_mode: "auto"=解析后直接入库（原行为，保持兼容）；
+            "manual"=两阶段上传：仅解析+切分，结果暂存并返回 task_id 与切分片段，
+            由前端展示后调用 /confirm_ingest 确认入库或 /cancel_ingest 取消。
     """
     logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
                 f"knowledge_name={knowledge_name}, "
-                f"force_reprocess_raw={force_reprocess!r}")
+                f"force_reprocess_raw={force_reprocess!r}, "
+                f"ingest_mode={ingest_mode}")
     logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
 
     if not files:
@@ -1915,10 +2018,49 @@ async def upload_file(files: List[UploadFile]= File(...),
 
     # ===== 阶段1B：压缩包解压 + 包内文件并行解析 =====
     archive_results = []
+    archive_pending_results = []
     for file in archive_files:
         logger.info(f"extracting archive: {file.filename}")
-        sub_results = await _extract_archive(file, knowledge_name)
+        sub_results, sub_pending = await _extract_archive(file, knowledge_name, ingest_mode)
         archive_results.extend(sub_results)
+        archive_pending_results.extend(sub_pending)
+
+    # ===== 两阶段上传（manual）：仅解析，暂存供前端确认入库 =====
+    if ingest_mode == "manual":
+        _cleanup_stale_pending_ingest()
+        import uuid as _uuid
+        task_id = _uuid.uuid4().hex
+        all_parse_results = list(normal_parse_results) + list(archive_pending_results)
+        _PENDING_INGEST[task_id] = {
+            "knowledge_name": knowledge_name,
+            "results": all_parse_results,
+            "created_at": time.time(),
+        }
+        # 组装前端预览：每文件的切分片段（docs 已切分）
+        files_info = []
+        for pr in all_parse_results:
+            item = {
+                "filename": pr.get("filename"),
+                "info": pr.get("info"),
+                "error_info": pr.get("error_info"),
+                "skipped": pr.get("skipped", False),
+            }
+            if not pr.get("error_info") and not pr.get("skipped") and pr.get("docs"):
+                item["chunks"] = [
+                    {"page_content": d.page_content, "metadata": d.metadata}
+                    for d in pr["docs"]
+                ]
+            files_info.append(item)
+        # 压缩包展示信息（含头部）
+        files_info.extend(archive_results)
+        success_count = sum(1 for f in files_info if not f.get("error_info"))
+        logger.info(f"manual upload parsed: {success_count}/{len(files_info)} file(s) ready, "
+                    f"task_id={task_id}")
+        return JSONResponse(content={
+            "task_id": task_id,
+            "info": f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）",
+            "files": files_info,
+        })
 
     # ===== 阶段2：串行入库（_ingest_lock 保护） =====
     logger.info(f"sequential ingesting {len(normal_parse_results)} parsed file(s)...")
@@ -1935,6 +2077,110 @@ async def upload_file(files: List[UploadFile]= File(...),
         "info": f"batch upload finished: {success_count}/{total} succeeded",
         "details": results,
     })
+
+
+# ==================== 两阶段上传：确认/取消入库接口 ====================
+
+class ConfirmIngestParam(BaseModel):
+    task_id: str
+    file_names: Optional[List[str]] = None
+
+
+@app.post("/confirm_ingest")
+async def confirm_ingest(param: ConfirmIngestParam):
+    """确认入库：对 /upload_file?ingest_mode=manual 暂存的解析结果执行抽取+入库。
+
+    file_names 可选：传了只入库指定的文件（逐文件确认场景），未入库的剩余文件
+    继续保留在暂存中；不传则入库全部文件。与 auto 模式阶段2 一致：逐文件串行
+    _ingest_file（_ingest_lock 保护）。返回 details 与 remaining_files（剩余待处理文件）。
+    """
+    task_id = param.task_id.strip()
+    record = _PENDING_INGEST.get(task_id)
+    if not record:
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"任务不存在或已过期，请重新上传: {task_id}"},
+        )
+    knowledge_name = record["knowledge_name"]
+    all_results = record["results"]
+
+    if param.file_names:
+        target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
+        selected = [pr for pr in all_results
+                    if os.path.basename(pr.get("filename", "")) in target_set]
+        remaining = [pr for pr in all_results
+                     if os.path.basename(pr.get("filename", "")) not in target_set]
+        logger.info(f"[/confirm_ingest] task={task_id}, 指定文件 {len(selected)} 个入库, "
+                    f"剩余 {len(remaining)} 个保留待处理")
+    else:
+        selected = all_results
+        remaining = []
+
+    logger.info(f"[/confirm_ingest] task={task_id}, knowledge={knowledge_name}, "
+                f"files={len(selected)}")
+    results = []
+    for parse_result in selected:
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        results.append(ingest_result)
+
+    # 更新暂存：剩余文件保留（逐文件确认场景），全部处理完则删除任务
+    if remaining:
+        record["results"] = remaining
+        _PENDING_INGEST[task_id] = record
+    else:
+        _PENDING_INGEST.pop(task_id, None)
+
+    success_count = sum(1 for r in results if r.get("error_info") is None)
+    logger.info(f"confirm ingest finished: {success_count}/{len(results)} succeeded (task={task_id})")
+    return JSONResponse(content={
+        "info": f"batch ingest finished: {success_count}/{len(results)} succeeded",
+        "details": results,
+        "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining],
+    })
+
+
+class CancelIngestParam(BaseModel):
+    task_id: str
+    file_names: Optional[List[str]] = None
+
+
+@app.post("/cancel_ingest")
+async def cancel_ingest(param: CancelIngestParam):
+    """取消入库：丢弃 /upload_file?ingest_mode=manual 暂存的解析结果，不入库不抽取。
+
+    file_names 可选：传了只丢弃指定的文件（逐文件取消场景），其余文件保留；
+    不传则丢弃全部。原始上传文件保留在磁盘，可在控制台重新配置切分参数后重新上传。
+    """
+    task_id = param.task_id.strip()
+    record = _PENDING_INGEST.get(task_id)
+    if not record:
+        logger.info(f"[/cancel_ingest] task={task_id} not found (already processed)")
+        return JSONResponse(content={"message": "ok", "cancelled": False,
+                                     "remaining_files": []})
+
+    all_results = record["results"]
+    if param.file_names:
+        target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
+        dropped = [pr for pr in all_results
+                   if os.path.basename(pr.get("filename", "")) in target_set]
+        remaining = [pr for pr in all_results
+                     if os.path.basename(pr.get("filename", "")) not in target_set]
+        logger.info(f"[/cancel_ingest] task={task_id}, 丢弃 {len(dropped)} 个文件, "
+                    f"剩余 {len(remaining)} 个保留")
+    else:
+        dropped = all_results
+        remaining = []
+        logger.info(f"[/cancel_ingest] task={task_id} cancelled, dropped "
+                    f"{len(dropped)} parsed file(s)")
+
+    if remaining:
+        record["results"] = remaining
+        _PENDING_INGEST[task_id] = record
+    else:
+        _PENDING_INGEST.pop(task_id, None)
+
+    return JSONResponse(content={"message": "ok", "cancelled": True,
+                                 "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining]})
 
 
 class RetrievalParam(BaseModel):
@@ -2824,6 +3070,7 @@ async def update_config(param: UpdateConfigParam):
     try:
         # 与当前配置合并后再保存（前端可能只发送部分字段）
         current = _config_manager.load_runtime_config()
+        old_value = deepcopy(current.get(param.section))
         if isinstance(param.data, dict) and isinstance(current.get(param.section), dict):
             merged = deepcopy(current[param.section])
             _config_manager._deep_merge(merged, param.data)
@@ -2836,6 +3083,10 @@ async def update_config(param: UpdateConfigParam):
         CONFIG[param.section] = merged
         # 热更新：清缓存使下次请求使用新配置
         _pipeline_cache.clear()
+        logger.info(f"[配置变更] update_config section={param.section}")
+        logger.info(f"[配置变更] 请求内容: {json.dumps(param.data, ensure_ascii=False)}")
+        logger.info(f"[配置变更] 修改前: {json.dumps(old_value, ensure_ascii=False)}")
+        logger.info(f"[配置变更] 修改后: {json.dumps(merged, ensure_ascii=False)}")
         logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
         return JSONResponse(content={"message": "ok", "updated_fields": [param.section]})
     except ValueError as e:
@@ -2870,7 +3121,12 @@ class UpdateChunkConfigParam(BaseModel):
 async def update_chunk_config(param: UpdateChunkConfigParam):
     """更新文档切分参数配置。"""
     try:
+        old_cfg = _config_manager.load_chunk_config()
         _config_manager.save_chunk_config(param.splitters)
+        logger.info(f"[配置变更] update_chunk_config")
+        logger.info(f"[配置变更] 请求内容: {json.dumps(param.splitters, ensure_ascii=False)}")
+        logger.info(f"[配置变更] 修改前: {json.dumps(old_cfg, ensure_ascii=False)}")
+        logger.info(f"[配置变更] 修改后: {json.dumps(_config_manager.load_chunk_config(), ensure_ascii=False)}")
         return JSONResponse(content={"message": "ok"})
     except ValueError as e:
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
@@ -2909,7 +3165,14 @@ async def update_prompts(param: UpdatePromptsParam):
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
                            content={"error": "至少提供 extraction 或 retrieval 中的一个"})
     try:
+        old_prompts = _config_manager.load_prompts()
         updated, warnings = _config_manager.save_prompts(data)
+        logger.info(f"[配置变更] update_prompts")
+        logger.info(f"[配置变更] 请求内容: {json.dumps(data, ensure_ascii=False)}")
+        logger.info(f"[配置变更] 修改前: {json.dumps(old_prompts, ensure_ascii=False)}")
+        logger.info(f"[配置变更] 修改后: {json.dumps(updated, ensure_ascii=False)}")
+        if warnings:
+            logger.info(f"[配置变更] 提示: {warnings}")
         return JSONResponse(content={"message": "ok", "warnings": warnings})
     except ValueError as e:
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
@@ -3081,6 +3344,209 @@ async def delete_subgraph(param: DeleteSubgraphParam):
         "removed_count": len(param.file_names),
         "remaining_stats": {"nodes": remaining_nodes, "edges": remaining_edges},
     })
+
+
+# ==================== 合并图谱中子图谱摘除接口 ====================
+
+def _remove_file_from_merged_graph(pipeline, file_name: str):
+    """从（合并）主图谱中摘除指定文件关联的节点与边，保留其它文件的共享实体。
+
+    与 _remove_file_from_graph（按文件整体删除节点）不同：
+    - 仅从节点/边的 file_id 逗号串中摘除目标 file_id，共享实体（多文件共有）保留；
+    - 摘空（仅属于该文件）的节点/边才被删除；
+    - 不删除子图谱文件、知识库文档记录与磁盘文件（保留原文件与其子图谱）。
+
+    Returns:
+        (removed_nodes, removed_edges)
+    """
+    removed_edges = 0
+    # 1. 边：从 file_id 串中摘除目标；摘空则删边
+    for u, v, data in pipeline.graph.get_edges():
+        fid_val = str(data.get("file_id", ""))
+        fid_parts = [f.strip() for f in fid_val.split(",") if f.strip()]
+        if not fid_parts:
+            continue
+        remaining = [f for f in fid_parts if not _match_file_in_relations(file_name, f)]
+        if len(remaining) == len(fid_parts):
+            continue  # 与该文件无关
+        if not remaining:
+            pipeline.graph.remove_edge(u, v)
+            removed_edges += 1
+        else:
+            pipeline.graph.edit_edge(u, v, "file_id", "", ",".join(remaining))
+
+    # 2. 节点：从 file_id 串中摘除目标；摘空则删除（NetworkX 级联删边）
+    removed_nodes = 0
+    nodes_to_remove = []
+    for node, data in pipeline.graph.get_nodes():
+        fid_val = str(data.get("file_id", ""))
+        fid_parts = [f.strip() for f in fid_val.split(",") if f.strip()]
+        if not fid_parts:
+            continue
+        remaining = [f for f in fid_parts if not _match_file_in_relations(file_name, f)]
+        if len(remaining) == len(fid_parts):
+            continue  # 与该文件无关
+        if not remaining:
+            nodes_to_remove.append(str(node))
+        else:
+            pipeline.graph.update_node_attribute(str(node), "file_id", ",".join(remaining))
+
+    for node in nodes_to_remove:
+        try:
+            # 节点删除会级联删除其关联边，一并计入 removed_edges（端点已消失的边无法在步骤3再统计）
+            removed_edges += pipeline.graph.in_degree(node) + pipeline.graph.out_degree(node)
+            pipeline.graph.remove_node(node)
+            removed_nodes += 1
+        except Exception as e:
+            logger.warning(f"Failed to remove node '{node}': {e}")
+
+    # 3. 清理悬挂边（端点已被删除的残留边，避免图结构损坏）
+    for u, v, _data in list(pipeline.graph.get_edges()):
+        if not pipeline.graph.has_node(u) or not pipeline.graph.has_node(v):
+            try:
+                pipeline.graph.remove_edge(u, v)
+                removed_edges += 1
+            except Exception:
+                pass
+
+    # 4. 清理删除边后产生的孤立节点（无入度出度）
+    for node, _data in list(pipeline.graph.get_nodes()):
+        try:
+            if pipeline.graph.in_degree(node) == 0 and pipeline.graph.out_degree(node) == 0:
+                pipeline.graph.remove_node(node)
+                removed_nodes += 1
+        except Exception as e:
+            logger.warning(f"Failed to remove orphan node '{node}': {e}")
+
+    logger.info(f"Removed {removed_nodes} nodes / {removed_edges} edges for file: {file_name} "
+                f"(merged graph partial removal)")
+    return removed_nodes, removed_edges
+
+
+class DeleteMergedSubgraphParam(BaseModel):
+    knowledge_name: str
+    file_name: str
+    merged_graph_name: Optional[str] = None
+
+
+@app.post("/delete_merged_subgraph")
+async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
+    """从合并图谱中摘除某个子图谱（按 file_id/文件名），保留原文件与其子图谱。
+
+    仅修改合并主图：从节点/边的 file_id 属性中摘除目标文件，共享实体保留，
+    仅属于该文件的节点/边被删除。不删除知识库文档记录、子图谱文件与磁盘文件。
+    若指定 merged_graph_name，删除后同步刷新该合并图谱的副本快照文件
+    （subgraphs/{merged_graph_name}_subgraph.json），避免可视化展示残留已删数据。
+    操作后自动保存图谱并重建向量索引。
+    """
+    logger.info(f"delete merged subgraph: {param.file_name} from {param.knowledge_name}, "
+                f"merged_graph={param.merged_graph_name}")
+    pipeline = get_pipeline(param.knowledge_name)
+    try:
+        pipeline._setup_graph()
+    except Exception as e:
+        logger.warning(f"_setup_graph failed (may be normal for new graph): {e}")
+
+    removed_nodes, removed_edges = _remove_file_from_merged_graph(pipeline, param.file_name)
+
+    pipeline.graph.save(pipeline.graph_save_path)
+
+    # 同步刷新合并图谱副本快照（若指定且存在），保证可视化展示与主图一致
+    if param.merged_graph_name:
+        snapshot_path = os.path.join(
+            pipeline.work_dir, "subgraphs", pipeline.graph_name,
+            f"{param.merged_graph_name}_subgraph.json",
+        )
+        if os.path.exists(snapshot_path):
+            try:
+                pipeline.graph.save(snapshot_path)
+                logger.info(f"merged graph snapshot refreshed: {snapshot_path}")
+            except Exception as e:
+                logger.warning(f"failed to refresh merged graph snapshot: {e}")
+
+    # 重建向量索引（图谱非空时才执行）
+    remaining_nodes = pipeline.graph.number_of_nodes()
+    remaining_edges = pipeline.graph.number_of_edges()
+    if remaining_nodes > 0:
+        try:
+            pipeline.triples_chunks_store.delete(0)
+        except Exception as e:
+            logger.debug(f"clear triples chunks store skipped: {e}")
+        pipeline._init_vector_db(batch_size=8)
+    else:
+        logger.info("Graph is empty after merged-subgraph removal, skipping vector index rebuild")
+
+    logger.info(f"merged subgraph removal completed: removed {removed_nodes} nodes / "
+                f"{removed_edges} edges, remaining: {remaining_nodes} nodes / {remaining_edges} edges")
+    return JSONResponse(content={
+        "message": "ok",
+        "removed_nodes": removed_nodes,
+        "removed_edges": removed_edges,
+        "remaining_stats": {"nodes": remaining_nodes, "edges": remaining_edges},
+    })
+
+
+class ListMergedGraphsParam(BaseModel):
+    knowledge_name: str = "test"
+
+
+@app.post("/list_merged_graphs")
+async def list_merged_graphs(param: ListMergedGraphsParam):
+    """列出知识库中的合并图谱，供「从合并图谱中删除子图谱」选择目标图谱。
+
+    双重判定（兼容历史数据与文档注册失败的场景）：
+    1. 文档记录：document_file_path 指向 subgraphs 目录下的 *_subgraph.json
+       （普通文件的文档路径指向上传磁盘目录）→ 判定为合并图谱；
+    2. 目录回退兜底：扫描 subgraphs 目录下所有 *_subgraph.json，文件名与
+       已入库文档（含 safe 变换）均不匹配的，视为合并图谱（如文档注册失败的历史数据）。
+    """
+    merged_graphs = []
+    seen = set()
+
+    # 判定1：文档记录
+    try:
+        knowledge_db = get_knowledge_db(param.knowledge_name)
+        docs = knowledge_db.get_all_documents()
+        logger.info(f"[list_merged_graphs] {param.knowledge_name} 共 {len(docs)} 条文档记录")
+        for doc in docs:
+            fp = str(getattr(doc, "document_file_path", "") or "").replace("\\", "/")
+            if fp.endswith("_subgraph.json") and "/subgraphs/" in fp:
+                merged_graphs.append({"name": doc.document_name})
+                seen.add(doc.document_name)
+    except Exception as e:
+        logger.warning(f"list merged graphs (doc records) failed for {param.knowledge_name}: {e}")
+
+    # 判定2：subgraphs 目录扫描兜底（兼容文档注册失败/历史数据）
+    try:
+        pipeline = get_pipeline(param.knowledge_name)
+        subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
+        if os.path.isdir(subgraph_dir):
+            # 收集已入库文档名（用于排除普通子图谱）
+            known_doc_names = set()
+            try:
+                knowledge_db = get_knowledge_db(param.knowledge_name)
+                known_doc_names = {getattr(d, "document_name", "")
+                                   for d in knowledge_db.get_all_documents() if getattr(d, "document_name", "")}
+            except Exception as e:
+                logger.warning(f"list merged graphs: load doc names failed: {e}")
+            for fname in sorted(os.listdir(subgraph_dir)):
+                if not fname.endswith("_subgraph.json"):
+                    continue
+                name = fname[: -len("_subgraph.json")]
+                if name in seen:
+                    continue
+                # 与普通入库文档匹配（含 _safe_filename 变换）→ 普通子图谱，跳过
+                if any(_match_file_in_relations(name, docn) for docn in known_doc_names):
+                    continue
+                merged_graphs.append({"name": name})
+                seen.add(name)
+            logger.info(f"[list_merged_graphs] subgraphs 目录扫描: 共 {len(seen)} 个识别为合并图谱")
+    except Exception as e:
+        logger.warning(f"list merged graphs (dir scan) failed for {param.knowledge_name}: {e}")
+
+    logger.info(f"list merged graphs for {param.knowledge_name}: "
+                f"{len(merged_graphs)} found: {[m['name'] for m in merged_graphs]}")
+    return JSONResponse(content={"merged_graphs": merged_graphs})
 
 
 if __name__ == '__main__':
