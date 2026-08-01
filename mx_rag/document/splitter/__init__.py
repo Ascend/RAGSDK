@@ -21,7 +21,9 @@ See the Mulan PSL v2 for more details.
 
 
 __all__ = [
-    "MarkdownTextSplitter"
+    "MarkdownTextSplitter",
+    "MarkdownTableSplitter"
 ]
 
 from mx_rag.document.splitter.md_splitter import MarkdownTextSplitter
+from mx_rag.document.splitter.md_table_splitter import MarkdownTableSplitter
