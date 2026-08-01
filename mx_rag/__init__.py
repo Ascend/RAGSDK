@@ -23,7 +23,6 @@ import sys
 
 from mx_rag.version import __version__
 
-sys.tracebacklimit = 0
 
 # 默认关闭ragas的track
 os.environ["RAGAS_DO_NOT_TRACK"] = "true"

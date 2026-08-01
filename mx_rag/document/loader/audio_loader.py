@@ -1,6 +1,7 @@
 import base64
 from typing import Iterator
 
+import av
 import soundfile as sf
 import numpy as np
 from io import BytesIO
@@ -11,6 +12,8 @@ from pydub import AudioSegment
 
 
 from pathlib import Path
+
+from tqdm import tqdm
 
 from mx_rag.llm import AudioTextLLM
 
@@ -60,7 +63,10 @@ class AudioLoader(BaseLoader):
         audio_np: float32 [-1,1]
         """
         # 读取原始音频
-        audio_np, sr = self.convert_audio_to_np(self.file_path)
+        if not Path(self.file_path).suffix == ".mp4":
+            audio_np, sr = self.extract_audio_from_mp4_pyav()
+        else:
+            audio_np, sr = self.convert_audio_to_np(self.file_path)
         # 多声道转单声道
         if len(audio_np.shape) > 1:
             audio_np = audio_np.mean(axis=1)
@@ -100,14 +106,62 @@ class AudioLoader(BaseLoader):
         audio_int16 = (np.clip(audio_np, -1.0, 1.0) * 32767).astype(np.int16)
         sf.write(save_path, audio_int16, sr, subtype="PCM_16")
 
+    def extract_audio_from_mp4_pyav(
+            self,
+            target_sample_rate: int = 16000,
+            target_channels: int = 1
+    ) -> tuple[np.ndarray, int]:
+        """
+        pyav提取mp4音频，无subprocess；输出 float32 [-1,1] 一维数组
+        """
+        all_audio_frames = []
+
+        with av.open(str(self.file_path)) as container:
+            if not container.streams.audio:
+                raise RuntimeError("MP4 文件不存在音频轨道")
+            audio_stream = container.streams.audio[0]
+
+            resampler = av.AudioResampler(
+                format='flt',
+                layout='mono' if target_channels == 1 else 'stereo',
+                rate=target_sample_rate
+            )
+
+            for frame in container.decode(audio_stream):
+                # resample 返回可能是列表 [frame]
+                frames = resampler.resample(frame)
+                if frames is None:
+                    continue
+                # 统一转为列表遍历
+                if not isinstance(frames, list):
+                    frames = [frames]
+
+                for f in frames:
+                    arr = f.to_ndarray()
+                    all_audio_frames.append(arr)
+
+        if not all_audio_frames:
+            raise RuntimeError("未读取到音频数据")
+
+        audio_np = np.concatenate(all_audio_frames, axis=-1)
+        audio_np = audio_np.flatten()
+        return audio_np, target_sample_rate
+
     def lazy_load(self) -> Iterator[Document]:
         """ 加载音频文件，切割为重叠片段 """
         audio_chunks = self.slice_audio_file()
         full_transcript = ""
-        for start_index in range(0, len(audio_chunks), self.batch_size):
-            audio_urls = [{"url": f"data:audio/wav;base64,{self.audio_np_to_base64(chunk_info[0], chunk_info[1])}"}
-                          for chunk_info in audio_chunks[start_index: start_index + self.batch_size]]
+
+        # 构造批量迭代范围，套上tqdm进度条
+        batch_ranges = range(0, len(audio_chunks), self.batch_size)
+        for start_index in tqdm(batch_ranges, desc="Audio chunk transcription", unit="batch"):
+            batch = audio_chunks[start_index: start_index + self.batch_size]
+            audio_urls = [
+                {"url": f"data:audio/wav;base64,{self.audio_np_to_base64(chunk_info[0], chunk_info[1])}"}
+                for chunk_info in batch
+            ]
             audio_tex = self.vlm.chat(audio_urls, prompt="连贯转写所有音频内容")
+            audio_tex = audio_tex.split("<asr_text>")[1].split("</asr_text>")[0]
             full_transcript += audio_tex
 
         yield Document(page_content=full_transcript, metadata={"source": self.file_path, "file_type":"audio"})
