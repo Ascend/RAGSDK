@@ -27,47 +27,47 @@ TRIPLE_INSTRUCTIONS_EN = {
         {
             "Head": "{a noun}",
             "Relation": "{a verb}",
-            "Tail": "{a noun}",
+            "Tail": "{a noun}"
         },
         {
             "Head": "China",
             "Relation": "Capital",
-            "Tail": "Beijing",
+            "Tail": "Beijing"
         },
         {
             "Head": "Dog",
             "Relation": "like",
-            "Tail": "bone",
+            "Tail": "bone"
         },
         {
             "Head": "Mao Zedong",
             "Relation": "Father",
-            "Tail": "Mao Anying",
+            "Tail": "Mao Anying"
         },
         {
             "Head": "China Shipbuilding Materials Yungui Co., Ltd.",
             "Relation": "Established",
-            "Tail": "May 31, 1990",
+            "Tail": "May 31, 1990"
         },
         {
             "Head": "Company",
             "Relation": "Address",
-            "Tail": "Kunming City, Yunnan Province",
+            "Tail": "Kunming City, Yunnan Province"
         },
         {
             "Head": "Company",
             "Relation": "Operation",
-            "Tail": "Electronics",
+            "Tail": "Electronics"
         },
         {
             "Head": "Year 1999",
             "Relation": "Before",
-            "Tail": "Year 2000",
+            "Tail": "Year 2000"
         },
         {
             "Head": "Year 2001",
             "Relation": "After",
-            "Tail": "Year 2000",
+            "Tail": "Year 2000"
         },
     ]
     Here is the passage:\n""",
@@ -204,42 +204,42 @@ TRIPLE_INSTRUCTIONS_CN = {
     {
         "头实体": "中国",
         "关系": "首都",
-        "尾实体": "北京",
+        "尾实体": "北京"
     },
     {
         "头实体": "小狗",
         "关系": "喜欢",
-        "尾实体": "骨头",
+        "尾实体": "骨头"
     },
     {
         "头实体": "毛泽东",
         "关系": "父亲",
-        "尾实体": "毛岸英",
+        "尾实体": "毛岸英"
     },
     {
         "头实体": "中国船舶工业物资云贵有限公司",
         "关系": "成立",
-        "尾实体": "1990月05月31日",
+        "尾实体": "1990月05月31日"
     },
     {
         "头实体": "公司",
         "关系": "地址",
-        "尾实体": "云南省昆明市",
+        "尾实体": "云南省昆明市"
     },
     {
         "头实体": "公司",
         "关系": "经营",
-        "尾实体": "电子器件",
+        "尾实体": "电子器件"
     },
     {
         "头实体": "1999年",
         "关系": "早于",
-        "尾实体": "2000年",
+        "尾实体": "2000年"
     },
     {
         "头实体": "2001年",
         "关系": "晚于",
-        "尾实体": "2000年",
+        "尾实体": "2000年"
     }
 ]
 ## 待分析文本

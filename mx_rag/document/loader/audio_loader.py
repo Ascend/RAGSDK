@@ -165,4 +165,3 @@ class AudioLoader(BaseLoader):
             full_transcript += audio_tex
 
         yield Document(page_content=full_transcript, metadata={"source": self.file_path, "file_type":"audio"})
-

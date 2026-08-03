@@ -1622,7 +1622,6 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
                     "event_entity": extraction_prompts.get("event_entity", original_instructions["event_entity"]),
                     "event_relation": extraction_prompts.get("event_relation", original_instructions["event_relation"]),
                 }
-                extract_graph_module.TRIPLE_INSTRUCTIONS_CN = applied_prompts
                 logger.info("Applied custom extraction prompts for build_graph")
                 # 打印最终生效的 Prompt 内容，便于在测试时确认配置已真正生效
                 for _p_key, _p_text in applied_prompts.items():
@@ -1630,7 +1629,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             else:
                 logger.info("[PROMPT 生效] 未配置自定义抽取 Prompt，使用默认模板")
 
-            pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5)
+            pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
 
         try:
             await asyncio.to_thread(_do_ingest)
