@@ -1,4 +1,5 @@
 import base64
+import re
 from typing import Iterator
 
 import av
@@ -156,6 +157,34 @@ class AudioLoader(BaseLoader):
         audio_np = audio_np.flatten()
         return audio_np, target_sample_rate
 
+    @staticmethod
+    def clean_asr_output(text: str) -> str:
+        """清洗 Qwen3-ASR 单批输出：去除 language 语言标记与 <asr_text> 标签。
+
+        真实输出形如 'language Chinese<asr_text>转写内容' —— vLLM 部署的
+        Qwen3-ASR 通常不输出 </asr_text> 闭合标签（实测仅输出开标签），
+        若原样写入 .md，unstructured.partition_md 会把无闭合的 <asr_text>
+        当作 HTML 标签解析并丢弃其后的全部文本，导致切分仅剩语言标记
+        （如 'language Chinese' 16 字符）。
+
+        兼容三种格式：
+          - 无闭合标签：'language Chinese<asr_text>内容' -> '内容'
+          - 标准闭合：  '<asr_text>内容</asr_text>'       -> '内容'
+          - 纯文本：    '内容'                            -> '内容'
+        """
+        text = (text or "").strip()
+        if not text:
+            return text
+        if "<asr_text" in text.lower() or "</asr_text" in text.lower():
+            # 标签统一替换为分隔符，逐块清洗（每个 <asr_text> 前的块可能带 language 语言标记）
+            blocks = re.split(r"</?asr_text[^>]*>", text, flags=re.IGNORECASE)
+            return "".join(
+                re.sub(r"^language\s+\S+\s*", "", block, flags=re.IGNORECASE)
+                for block in blocks
+            ).strip()
+        # 无标签：仅去除开头的 language 语言标记（部分模型输出）
+        return re.sub(r"^language\s+\S+\s*", "", text, flags=re.IGNORECASE).strip()
+
     def lazy_load(self) -> Iterator[Document]:
         """ 加载音频文件，切割为重叠片段 """
         audio_chunks = self.slice_audio_file()
@@ -171,9 +200,9 @@ class AudioLoader(BaseLoader):
             ]
             audio_tex = self.vlm.chat(audio_urls, prompt="连贯转写所有音频内容",
                                       llm_config=self.vlm.llm_config)
-            # 防御性解析：模型未返回 <asr_text> 标签时保留原始输出，避免 IndexError 导致整段解析失败
-            if "<asr_text>" in audio_tex and "</asr_text>" in audio_tex:
-                audio_tex = audio_tex.split("<asr_text>")[1].split("</asr_text>")[0]
+            # 逐批清洗 ASR 输出中的 language 标记与 <asr_text> 标签（兼容无闭合标签），
+            # 避免标签混入转写稿导致后续 MarkdownLoader 解析丢弃正文
+            audio_tex = self.clean_asr_output(audio_tex)
             full_transcript += audio_tex
 
         yield Document(page_content=full_transcript, metadata={"source": self.file_path, "file_type":"audio"})
