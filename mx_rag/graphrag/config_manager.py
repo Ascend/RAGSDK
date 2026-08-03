@@ -95,6 +95,9 @@ DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
 # —— 音频解析服务默认配置（ASR 语音转写，OpenAI 兼容接口） ——
 # 音频文件经 AudioLoader 切分为重叠片段后，批量调用 AudioTextLLM 转写，
 # 转写结果落盘为 .md 后复用文档加载/切分/入库/图谱构建全流程。
+# 注意：max_tokens 不可过大 —— Qwen3-ASR 服务的 max_model_len=8192，
+# 请求校验「输入音频 tokens + max_tokens > 8192」会直接返回 400（vLLM BadRequestError）。
+# 单批默认 5×10s 音频输入约 700 tokens，转写输出取 1024 足够（超出会被截断）。
 DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "service_url": "http://192.168.13.113:9090/v1/chat/completions",
@@ -103,7 +106,7 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
     "batch_size": 5,
     "segment_duration": 10.0,
     "overlap_duration": 2.0,
-    "max_tokens": 8192,
+    "max_tokens": 1024,
     "temperature": 0.1,
     "timeout": 300,
 }

@@ -155,7 +155,7 @@ CONFIG = {
         # "batch_size": 5,
         # "segment_duration": 10.0,
         # "overlap_duration": 2.0,
-        # "max_tokens": 8192,
+        # "max_tokens": 1024,  # 注意：Qwen3-ASR max_model_len=8192，max_tokens 过大（如 8192）会导致输入+输出超限返回 400
         # "temperature": 0.1,
         # "timeout": 300,
     },
@@ -1275,12 +1275,16 @@ async def _process_audio_to_documents(file_path: str, file_size: int) -> str:
         """同步转写：切分 → 批量 ASR → 拼接全文（在线程池执行，不阻塞事件循环）。"""
         # ClientParam.timeout 上限 600s，超过则截断
         asr_timeout = min(int(audio_cfg.get("timeout", 300)), 600)
+        # max_tokens 防御钳制：Qwen3-ASR 服务 max_model_len=8192，请求校验
+        # 「输入音频 tokens + max_tokens > 8192」会直接返回 400（vLLM BadRequestError），
+        # 实测单批 5×10s 音频输入约 700 tokens，转写输出 1024 足够；超限截断为 2048。
+        asr_max_tokens = min(int(audio_cfg.get("max_tokens", 1024)), 2048)
         vlm = AudioTextLLM(
             base_url=service_url,
             model_name=model_name,
             client_param=ClientParam(use_http=True, timeout=asr_timeout),
             llm_config=LLMParameterConfig(
-                max_tokens=int(audio_cfg.get("max_tokens", 8192)),
+                max_tokens=asr_max_tokens,
                 temperature=float(audio_cfg.get("temperature", 0.1)),
             ),
         )

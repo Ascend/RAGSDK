@@ -1494,6 +1494,23 @@ with st.sidebar:
             ac.get("service_url", ""), ac.get("model_name", ""),
             key_prefix="audio",
         )
+        # ASR 推理参数（与 VLM 推理区布局一致；max_tokens 上限受 Qwen3-ASR
+        # max_model_len=8192 约束，后端已钳制 ≤2048，输入框范围保持一致。
+        # value 同样钳制，避免存量配置（如旧版持久化的 8192）导致
+        # StreamlitValueAboveMaxError 使侧边栏渲染崩溃）
+        c5a, c6a = st.columns(2)
+        with c5a:
+            audio_mt = st.number_input("max_tokens", 1, 2048,
+                                       value=int(min(ac.get("max_tokens", 1024), 2048)),
+                                       key="audio_mt")
+        with c6a:
+            audio_temp = st.number_input(
+                "temperature", 0.0, 2.0,
+                value=min(max(float(ac.get("temperature", 0.1)), 0.0), 2.0),
+                key="audio_temp")
+        audio_to = st.number_input("timeout(秒)", 1, 600,
+                                   value=min(max(int(ac.get("timeout", 300)), 1), 600),
+                                   key="audio_to")
         col_s3a, col_r3a = st.columns(2)
         with col_s3a:
             if st.button("保存音频配置", key="save_audio", use_container_width=True):
@@ -1501,11 +1518,15 @@ with st.sidebar:
                     "enabled": audio_enabled,
                     "service_url": audio_url,
                     "model_name": audio_model,
+                    "max_tokens": audio_mt,
+                    "temperature": audio_temp,
+                    "timeout": audio_to,
                 }
                 resp = request("POST", "/update_config",
                                json={"section": "audio", "data": data}, timeout=30)
                 if resp and resp.status_code < 300:
-                    st.session_state["audio_config"] = data
+                    # 与当前配置合并：保留未在面板暴露的字段（batch_size 等）
+                    st.session_state["audio_config"] = {**ac, **data}
                     st.success("音频解析配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1513,6 +1534,12 @@ with st.sidebar:
             if st.button("恢复默认", key="reset_audio", use_container_width=True):
                 request("POST", "/reset_config", params={"section": "audio"}, timeout=30)
                 st.session_state.pop("audio_config", None)
+                # 清除配置缓存（与其它面板恢复默认一致），否则 rerun 后仍读到旧值
+                st.session_state.pop("_init_config", None)
+                # 清除本面板 widget 状态，使输入框立即回显默认值（避免显示旧值造成误解）
+                for _k in ("audio_enabled", "audio_url", "audio_model",
+                           "audio_mt", "audio_temp", "audio_to"):
+                    st.session_state.pop(_k, None)
                 st.rerun()
 
     # ==================== 配置面板4: 文档切分 ====================
