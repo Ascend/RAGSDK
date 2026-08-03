@@ -19,9 +19,12 @@ from mx_rag.llm import AudioTextLLM
 
 
 class AudioLoader(BaseLoader):
-    def __init__(self, file_path: str, vlm: AudioTextLLM, batch_size: int  = 5):
+    def __init__(self, file_path: str, vlm: AudioTextLLM, batch_size: int = 5,
+                 segment_duration: float = 10.0, overlap_duration: float = 2.0):
         self.file_path = file_path
         self.batch_size = batch_size
+        self.segment_duration = segment_duration
+        self.overlap_duration = overlap_duration
         self.vlm = vlm
 
     def audiosegment_to_np(self, audio: AudioSegment) -> np.ndarray:
@@ -54,16 +57,22 @@ class AudioLoader(BaseLoader):
 
 
     def slice_audio_file(self,
-        segment_duration: float = 10.0,
-        overlap_duration: float = 2.0,
+        segment_duration: float = None,
+        overlap_duration: float = None,
     ) -> list[tuple[np.ndarray, int]]:
         """
         将wav切割为重叠音频片段
         return: [(audio_np_array, sample_rate), ...]
         audio_np: float32 [-1,1]
         """
-        # 读取原始音频
-        if not Path(self.file_path).suffix == ".mp4":
+        # 未显式传参时使用构造参数（支持配置驱动）
+        if segment_duration is None:
+            segment_duration = self.segment_duration
+        if overlap_duration is None:
+            overlap_duration = self.overlap_duration
+        # 读取原始音频：.mp4 走 pyav 提取音轨（无需外部 ffmpeg），
+        # 其余音频格式（.mp3/.wav/.aac 等）走 pydub 统一转码
+        if Path(self.file_path).suffix.lower() == ".mp4":
             audio_np, sr = self.extract_audio_from_mp4_pyav()
         else:
             audio_np, sr = self.convert_audio_to_np(self.file_path)
@@ -160,8 +169,11 @@ class AudioLoader(BaseLoader):
                 {"url": f"data:audio/wav;base64,{self.audio_np_to_base64(chunk_info[0], chunk_info[1])}"}
                 for chunk_info in batch
             ]
-            audio_tex = self.vlm.chat(audio_urls, prompt="连贯转写所有音频内容")
-            audio_tex = audio_tex.split("<asr_text>")[1].split("</asr_text>")[0]
+            audio_tex = self.vlm.chat(audio_urls, prompt="连贯转写所有音频内容",
+                                      llm_config=self.vlm.llm_config)
+            # 防御性解析：模型未返回 <asr_text> 标签时保留原始输出，避免 IndexError 导致整段解析失败
+            if "<asr_text>" in audio_tex and "</asr_text>" in audio_tex:
+                audio_tex = audio_tex.split("<asr_text>")[1].split("</asr_text>")[0]
             full_transcript += audio_tex
 
         yield Document(page_content=full_transcript, metadata={"source": self.file_path, "file_type":"audio"})

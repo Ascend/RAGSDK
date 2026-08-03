@@ -92,6 +92,22 @@ DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
     },
 ]
 
+# —— 音频解析服务默认配置（ASR 语音转写，OpenAI 兼容接口） ——
+# 音频文件经 AudioLoader 切分为重叠片段后，批量调用 AudioTextLLM 转写，
+# 转写结果落盘为 .md 后复用文档加载/切分/入库/图谱构建全流程。
+DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
+    "enabled": True,
+    "service_url": "http://192.168.13.113:9090/v1/chat/completions",
+    "model_name": "Qwen3-ASR-1.7B",
+    # 单次请求转写的音频片段数（每个片段默认 10s）
+    "batch_size": 5,
+    "segment_duration": 10.0,
+    "overlap_duration": 2.0,
+    "max_tokens": 8192,
+    "temperature": 0.1,
+    "timeout": 300,
+}
+
 # —— 文档切分默认配置 ——
 DEFAULT_CHUNK_CONFIG: Dict[str, Dict[str, Any]] = {
     "通用文档": {  # .docx / .txt / .pdf / .xlsx / .xls / .pptx
@@ -170,6 +186,9 @@ _VALIDATORS: Dict[str, Any] = {
     "sample_fps": lambda v: isinstance(v, (int, float)) and 0.1 <= v <= 30.0,
     "max_retries": lambda v: isinstance(v, int) and 0 <= v <= 10,
     "merge_type": lambda v: v in ("replace", "append"),
+    "batch_size": lambda v: isinstance(v, int) and 1 <= v <= 32,
+    "segment_duration": lambda v: isinstance(v, (int, float)) and 1.0 <= v <= 600.0,
+    "overlap_duration": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 300.0,
 }
 
 # ======================== ConfigManager 主类 ========================
@@ -234,6 +253,7 @@ class ConfigManager:
             "embedding": deepcopy(DEFAULT_EMBEDDING_CONFIG),
             "multimodal": deepcopy(DEFAULT_MULTIMODAL_CONFIG),
             "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
+            "audio": deepcopy(DEFAULT_AUDIO_CONFIG),
         }
 
         if os.path.exists(self._config_file):
@@ -289,6 +309,7 @@ class ConfigManager:
                 "embedding": deepcopy(DEFAULT_EMBEDDING_CONFIG),
                 "multimodal": deepcopy(DEFAULT_MULTIMODAL_CONFIG),
                 "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
+                "audio": deepcopy(DEFAULT_AUDIO_CONFIG),
             }
 
             if section:
@@ -382,6 +403,20 @@ class ConfigManager:
                         v = _VALIDATORS.get(field)
                         if v and not v(vc[field]):
                             raise ValueError(f"video[{idx}].{field} 值不合法: {vc[field]}")
+
+        elif section == "audio":
+            ac = config.get("audio", {})
+            if not isinstance(ac, dict):
+                raise ValueError("audio 必须为字典")
+            for field in ["service_url", "model_name"]:
+                validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
+                if validator and not validator(ac.get(field, "")):
+                    raise ValueError(f"audio.{field} 格式不合法: {ac.get(field)}")
+            for field in ["batch_size", "segment_duration", "overlap_duration", "max_tokens", "temperature", "timeout"]:
+                if field in ac:
+                    v = _VALIDATORS.get(field)
+                    if v and not v(ac[field]):
+                        raise ValueError(f"audio.{field} 值不合法: {ac[field]}")
 
     # ======================== 切分配置 ========================
 
@@ -530,8 +565,12 @@ class ConfigManager:
         return self.load_runtime_config()["multimodal"]
 
     def get_video_configs(self) -> List[Dict[str, Any]]:
-        """获取视频服务配置列表。"""
+        """获取视频处理服务配置列表。"""
         return self.load_runtime_config()["video"]
+
+    def get_audio_config(self) -> Dict[str, Any]:
+        """获取音频解析服务配置（ASR 语音转写）。"""
+        return self.load_runtime_config()["audio"]
 
     # ======================== 通用工具方法 ========================
 
