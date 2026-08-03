@@ -1736,6 +1736,14 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
                 for _p_key, _p_text in applied_prompts.items():
                     logger.info(f"[PROMPT 生效] {_p_key} 内容如下:\n{_p_text}")
             else:
+                # 未配置自定义抽取 Prompt：显式使用 SDK 默认模板，
+                # 避免 applied_prompts 未定义导致 build_graph 参数引用报错（NameError）
+                import mx_rag.graphrag.prompts.extract_graph as extract_graph_module
+                applied_prompts = {
+                    "entity_relation": extract_graph_module.TRIPLE_INSTRUCTIONS_CN["entity_relation"],
+                    "event_entity": extract_graph_module.TRIPLE_INSTRUCTIONS_CN["event_entity"],
+                    "event_relation": extract_graph_module.TRIPLE_INSTRUCTIONS_CN["event_relation"],
+                }
                 logger.info("[PROMPT 生效] 未配置自定义抽取 Prompt，使用默认模板")
 
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
