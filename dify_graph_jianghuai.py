@@ -36,14 +36,14 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTe
 from mx_rag.document import LoaderMng
 from mx_rag.reranker.service import TEIReranker
 from mx_rag.utils import ClientParam
-from mx_rag.llm import LLMParameterConfig, Text2TextLLM
+from mx_rag.llm import LLMParameterConfig, Text2TextLLM, AudioTextLLM
 from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file
 from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
-    XlsxLoader, PdfLoader
+    XlsxLoader, PdfLoader, AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
 from mx_rag.graphrag.config_manager import ConfigManager
@@ -145,6 +145,19 @@ CONFIG = {
             "local_prefix": "/home/data/files",
             "remote_prefix": "/home/yym/VideoRAG/data",
         },
+    },
+    # ── 新增：音频解析服务配置（与 multimodal 平级，配置驱动，ASR 语音转写）──
+    # 支持 .acc/.aac/.mp3/.wav 音频文件（.mp4 继续走视频解析分支，保持原有行为）
+    "audio": {
+        "enabled": True,
+        "service_url": "http://192.168.13.113:9090/v1/chat/completions",
+        "model_name": "Qwen3-ASR-1.7B",
+        # "batch_size": 5,
+        # "segment_duration": 10.0,
+        # "overlap_duration": 2.0,
+        # "max_tokens": 1024,  # 注意：Qwen3-ASR max_model_len=8192，max_tokens 过大（如 8192）会导致输入+输出超限返回 400
+        # "temperature": 0.1,
+        # "timeout": 300,
     },
 }
 
@@ -516,12 +529,17 @@ def _get_multimodal_config():
 
 
 def _check_multimodal_needed(file_path):
-    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片及视频格式）。
+    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片、音频及视频格式）。
 
     注意：.xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
     改由 get_loader_mng 的 XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
     数据行切分（每片为合法子表格），再走后续入库流程。
+
+    音频文件不受 multimodal.enabled 总开关约束：是否解析由音频解析配置
+    （audio.enabled）单独控制，未启用时在音频分支给出明确错误提示。
     """
+    if _is_audio_file(file_path):
+        return True
     mm_cfg = _config_manager.get_multimodal_config()
     if not mm_cfg.get("enabled", False):
         return False
@@ -539,6 +557,17 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 
 # 视频文件扩展名集合，用于区分视频分支与文档/图片分支
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm"}
+
+# 音频文件扩展名集合（纯音频格式，走 ASR 语音转写分支）。
+# 注意：.mp4 同时是视频容器格式，继续走视频解析分支以保持原有行为；
+# .acc 为用户侧常见笔误扩展名（标准为 .aac），一并纳入兼容。
+AUDIO_EXTENSIONS = {".aac", ".acc", ".mp3", ".wav"}
+
+
+def _is_audio_file(file_path):
+    """判断文件是否为音频文件（ASR 语音转写分支）"""
+    file_ext = Path(file_path).suffix.lower()
+    return file_ext in AUDIO_EXTENSIONS
 
 
 def _is_image_file(file_path):
@@ -1214,6 +1243,85 @@ async def _process_video_to_documents(file_path: str, file_size: int) -> Optiona
         return None
 
 
+async def _process_audio_to_documents(file_path: str, file_size: int) -> str:
+    """音频解析主流程：ASR 语音转写 → 落盘 .md 转写稿，返回转写稿路径。
+
+    使用 SDK 组件 AudioLoader（mx_rag.document.loader）+ AudioTextLLM（mx_rag.llm）：
+      1. 将音频切分为重叠片段（默认 10s，重叠 2s，参数由 audio 配置控制）
+      2. 批量调用 ASR 服务（OpenAI 兼容 /v1/chat/completions，Qwen3-ASR-1.7B）转写
+      3. 全量转写文本写入 {音频文件同目录}/{stem}.md
+      4. 返回 .md 路径，由 _parse_file_from_disk 继续走常规 Loader/Splitter
+         切分 → 片段预览 → 入库 → 知识图谱全流程
+
+    返回值：
+      - 成功：转写稿 .md 路径
+    异常：
+      - UploadError：音频解析未启用 / 服务未配置 / 转写为空 / 转写失败
+    """
+    audio_cfg = _config_manager.get_audio_config()
+    # 打印实际生效的音频解析配置（变化时打印一次），便于测试时确认「多模态解析」面板音频配置已生效
+    _log_config_if_changed("音频解析配置生效", audio_cfg)
+    if not audio_cfg.get("enabled", True):
+        raise UploadError(
+            HTTPStatus.BAD_REQUEST,
+            "音频解析服务未启用，请在多模态解析面板中启用并配置音频解析服务",
+        )
+    service_url = audio_cfg.get("service_url", "")
+    model_name = audio_cfg.get("model_name", "")
+    if not service_url or not model_name:
+        raise UploadError(HTTPStatus.BAD_GATEWAY, "音频解析服务未配置（service_url/model_name 为空）")
+
+    def _transcribe() -> str:
+        """同步转写：切分 → 批量 ASR → 拼接全文（在线程池执行，不阻塞事件循环）。"""
+        # ClientParam.timeout 上限 600s，超过则截断
+        asr_timeout = min(int(audio_cfg.get("timeout", 300)), 600)
+        # max_tokens 防御钳制：Qwen3-ASR 服务 max_model_len=8192，请求校验
+        # 「输入音频 tokens + max_tokens > 8192」会直接返回 400（vLLM BadRequestError），
+        # 实测单批 5×10s 音频输入约 700 tokens，转写输出 1024 足够；超限截断为 2048。
+        asr_max_tokens = min(int(audio_cfg.get("max_tokens", 1024)), 2048)
+        vlm = AudioTextLLM(
+            base_url=service_url,
+            model_name=model_name,
+            client_param=ClientParam(use_http=True, timeout=asr_timeout),
+            llm_config=LLMParameterConfig(
+                max_tokens=asr_max_tokens,
+                temperature=float(audio_cfg.get("temperature", 0.1)),
+            ),
+        )
+        loader = AudioLoader(
+            file_path=file_path,
+            vlm=vlm,
+            batch_size=int(audio_cfg.get("batch_size", 5)),
+            segment_duration=float(audio_cfg.get("segment_duration", 10.0)),
+            overlap_duration=float(audio_cfg.get("overlap_duration", 2.0)),
+        )
+        docs = loader.load()
+        if not docs:
+            return ""
+        return docs[0].page_content or ""
+
+    try:
+        transcript = await asyncio.to_thread(_transcribe)
+    except UploadError:
+        raise
+    except Exception as e:
+        logger.exception(f"audio transcription failed for {file_path}: {e}")
+        raise UploadError(HTTPStatus.BAD_GATEWAY, f"音频解析失败: {e}")
+
+    transcript = (transcript or "").strip()
+    if not transcript:
+        raise UploadError(HTTPStatus.BAD_REQUEST,
+                          "音频解析未产生有效转写文本，请检查音频内容或 ASR 服务状态")
+
+    # 转写稿落盘为 .md（与图片分支同模式：{原文件名}.md），复用后续文档加载/切分流程
+    transcript_path = os.path.splitext(file_path)[0] + ".md"
+    with open(transcript_path, "w", encoding="utf-8") as f:
+        f.write(transcript)
+    logger.info(f"audio transcription completed, transcript saved to: {transcript_path}, "
+                f"length={len(transcript)}")
+    return transcript_path
+
+
 class UploadError(Exception):
     """上传过程中可预期的错误，携带 HTTP 状态码与错误信息。"""
     def __init__(self, status_code: int, error_info: str):
@@ -1227,6 +1335,7 @@ _UPLOAD_ALLOWED_EXTENSIONS = {
     ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".csv",
     ".jpg", ".jpeg", ".png",
     ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
+    ".aac", ".acc", ".mp3", ".wav",
     ".zip", ".tar", ".gz", ".tgz",
 }
 _UPLOAD_MAX_FILE_SIZE = 50 * 1024 * 1024  # 非视频文件 50MB
@@ -1732,6 +1841,12 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
             raise UploadError(HTTPStatus.BAD_REQUEST, "Video processing produced no valid content")
         logger.info(f"video-to-documents completed, {len(docs)} segments from: {file_path}")
         return file_path, docs
+
+    if _is_audio_file(file_path):
+        # 音频分支：ASR 语音转写 → 返回 .md 转写稿路径（docs=None），
+        # 后续由 _parse_file_from_disk 走常规 Loader/Splitter 切分 → 预览 → 入库 → 图谱
+        transcript_path = await _process_audio_to_documents(file_path, file_size)
+        return transcript_path, None
 
     if _is_image_file(file_path):
         # 图片分支：根据 image_parser 配置分流（默认 mineru，可回滚为 vlm）
@@ -3060,7 +3175,7 @@ async def get_config():
 @app.post("/update_config")
 async def update_config(param: UpdateConfigParam):
     """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video"}
+    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio"}
     if param.section not in valid_sections:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,

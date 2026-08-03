@@ -1434,6 +1434,7 @@ with st.sidebar:
             cfg = _get_config_cached()
             st.session_state["mm_config"] = cfg.get("multimodal", {})
             st.session_state["video_configs"] = cfg.get("video", [])
+            st.session_state["audio_config"] = cfg.get("audio", {})
 
         mm = st.session_state.get("mm_config", {})
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
@@ -1478,6 +1479,67 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
                 st.session_state.pop("mm_config", None)
                 st.session_state.pop("_init_config", None)
+                st.rerun()
+
+        # ===== 音频解析服务配置（ASR 语音转写）=====
+        # 音频文件（aac/acc/mp3/wav）经 AudioLoader 切分后调用本服务转写，
+        # 转写稿按文档流程切分入库并构建知识图谱（.mp4 继续走视频解析分支）
+        st.divider()
+        st.caption("音频解析（ASR）— 负责 MP3/WAV/AAC 音频的语音转写，转写结果按文档流程切分入库")
+        ac = st.session_state.get("audio_config", {})
+        audio_enabled = st.checkbox("启用音频解析", value=bool(ac.get("enabled", True)),
+                                    key="audio_enabled")
+        audio_url, audio_model = _model_autoload_field(
+            "音频解析 服务URL", "音频解析 模型名称",
+            ac.get("service_url", ""), ac.get("model_name", ""),
+            key_prefix="audio",
+        )
+        # ASR 推理参数（与 VLM 推理区布局一致；max_tokens 上限受 Qwen3-ASR
+        # max_model_len=8192 约束，后端已钳制 ≤2048，输入框范围保持一致。
+        # value 同样钳制，避免存量配置（如旧版持久化的 8192）导致
+        # StreamlitValueAboveMaxError 使侧边栏渲染崩溃）
+        c5a, c6a = st.columns(2)
+        with c5a:
+            audio_mt = st.number_input("max_tokens", 1, 2048,
+                                       value=int(min(ac.get("max_tokens", 1024), 2048)),
+                                       key="audio_mt")
+        with c6a:
+            audio_temp = st.number_input(
+                "temperature", 0.0, 2.0,
+                value=min(max(float(ac.get("temperature", 0.1)), 0.0), 2.0),
+                key="audio_temp")
+        audio_to = st.number_input("timeout(秒)", 1, 600,
+                                   value=min(max(int(ac.get("timeout", 300)), 1), 600),
+                                   key="audio_to")
+        col_s3a, col_r3a = st.columns(2)
+        with col_s3a:
+            if st.button("保存音频配置", key="save_audio", use_container_width=True):
+                data = {
+                    "enabled": audio_enabled,
+                    "service_url": audio_url,
+                    "model_name": audio_model,
+                    "max_tokens": audio_mt,
+                    "temperature": audio_temp,
+                    "timeout": audio_to,
+                }
+                resp = request("POST", "/update_config",
+                               json={"section": "audio", "data": data}, timeout=30)
+                if resp and resp.status_code < 300:
+                    # 与当前配置合并：保留未在面板暴露的字段（batch_size 等）
+                    st.session_state["audio_config"] = {**ac, **data}
+                    st.success("音频解析配置已保存并生效")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r3a:
+            if st.button("恢复默认", key="reset_audio", use_container_width=True):
+                request("POST", "/reset_config", params={"section": "audio"}, timeout=30)
+                st.session_state.pop("audio_config", None)
+                # 清除配置缓存（与其它面板恢复默认一致），否则 rerun 后仍读到旧值
+                st.session_state.pop("_init_config", None)
+                # 清除本面板 widget 状态，使输入框立即回显默认值（避免显示旧值造成误解）
+                for _k in ("audio_enabled", "audio_url", "audio_model",
+                           "audio_mt", "audio_temp", "audio_to"):
+                    st.session_state.pop(_k, None)
                 st.rerun()
 
     # ==================== 配置面板4: 文档切分 ====================
@@ -1569,7 +1631,8 @@ with st.sidebar:
             request("POST", "/reset_config", timeout=30)
             request("POST", "/reset_chunk_config", timeout=30)
             request("POST", "/reset_prompts", timeout=30)
-            for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "chunk_config", "prompts_config",
+            for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "audio_config",
+                     "chunk_config", "prompts_config",
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
             # 消息存入 session_state：st.rerun() 后仍能显示（与删除子图谱反馈同模式）
@@ -1755,6 +1818,7 @@ SUPPORTED_EXTS = {
     "txt", "md", "docx", "pdf", "pptx", "xlsx", "csv",
     "jpg", "jpeg", "png",
     "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm",
+    "aac", "acc", "mp3", "wav",
     "zip", "tar", "gz", "tgz",
 }
 
@@ -2412,10 +2476,11 @@ with tab_upload:
     with st.container(border=True):
         st.markdown("##### 数据导入")
         st.caption(
-            "支持 PDF, DOCX, TXT, PNG, MP4 等格式，系统将自动切片并建立实体关联图谱。"
+            "支持 PDF, DOCX, TXT, PNG, MP4, MP3 等格式，系统将自动切片并建立实体关联图谱。"
             "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
-            "mp4 / avi / mov / mkv / flv / wmv / webm / zip / tar / gz / tgz；"
-            "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。"
+            "mp4 / avi / mov / mkv / flv / wmv / webm / aac / acc / mp3 / wav / "
+            "zip / tar / gz / tgz；"
+            "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。音频经 ASR 转写后按文档流程切分入库。"
         )
 
         uploaded_files = st.file_uploader(

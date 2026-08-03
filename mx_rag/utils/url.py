@@ -157,6 +157,19 @@ class RequestUtils:
             return Result(True, response_data)
         else:
             logger.error(f"request failed with status code {response.status}")
+            # 诊断增强：记录错误响应体（前 500 字符），便于定位服务端拒绝原因
+            # （如 vLLM 的 400 会返回具体错误 message）。仅增加日志，不影响返回契约。
+            try:
+                err_body = response.read(amt=min(self.response_limit_size, 500))
+                if err_body:
+                    logger.error(f"error response body: {err_body[:500]}")
+            except Exception:
+                pass
+            finally:
+                try:
+                    response.release_conn()
+                except Exception:
+                    pass
             return Result(False, "")
 
     def post_streamly(self, url: str, body: str, headers: Dict, chunk_size: int = 1024):

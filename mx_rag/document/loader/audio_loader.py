@@ -1,4 +1,5 @@
 import base64
+import re
 from typing import Iterator
 
 import av
@@ -19,9 +20,12 @@ from mx_rag.llm import AudioTextLLM
 
 
 class AudioLoader(BaseLoader):
-    def __init__(self, file_path: str, vlm: AudioTextLLM, batch_size: int  = 5):
+    def __init__(self, file_path: str, vlm: AudioTextLLM, batch_size: int = 5,
+                 segment_duration: float = 10.0, overlap_duration: float = 2.0):
         self.file_path = file_path
         self.batch_size = batch_size
+        self.segment_duration = segment_duration
+        self.overlap_duration = overlap_duration
         self.vlm = vlm
 
     def audiosegment_to_np(self, audio: AudioSegment) -> np.ndarray:
@@ -54,16 +58,22 @@ class AudioLoader(BaseLoader):
 
 
     def slice_audio_file(self,
-        segment_duration: float = 10.0,
-        overlap_duration: float = 2.0,
+        segment_duration: float = None,
+        overlap_duration: float = None,
     ) -> list[tuple[np.ndarray, int]]:
         """
         将wav切割为重叠音频片段
         return: [(audio_np_array, sample_rate), ...]
         audio_np: float32 [-1,1]
         """
-        # 读取原始音频
-        if not Path(self.file_path).suffix == ".mp4":
+        # 未显式传参时使用构造参数（支持配置驱动）
+        if segment_duration is None:
+            segment_duration = self.segment_duration
+        if overlap_duration is None:
+            overlap_duration = self.overlap_duration
+        # 读取原始音频：.mp4 走 pyav 提取音轨（无需外部 ffmpeg），
+        # 其余音频格式（.mp3/.wav/.aac 等）走 pydub 统一转码
+        if Path(self.file_path).suffix.lower() == ".mp4":
             audio_np, sr = self.extract_audio_from_mp4_pyav()
         else:
             audio_np, sr = self.convert_audio_to_np(self.file_path)
@@ -147,6 +157,34 @@ class AudioLoader(BaseLoader):
         audio_np = audio_np.flatten()
         return audio_np, target_sample_rate
 
+    @staticmethod
+    def clean_asr_output(text: str) -> str:
+        """清洗 Qwen3-ASR 单批输出：去除 language 语言标记与 <asr_text> 标签。
+
+        真实输出形如 'language Chinese<asr_text>转写内容' —— vLLM 部署的
+        Qwen3-ASR 通常不输出 </asr_text> 闭合标签（实测仅输出开标签），
+        若原样写入 .md，unstructured.partition_md 会把无闭合的 <asr_text>
+        当作 HTML 标签解析并丢弃其后的全部文本，导致切分仅剩语言标记
+        （如 'language Chinese' 16 字符）。
+
+        兼容三种格式：
+          - 无闭合标签：'language Chinese<asr_text>内容' -> '内容'
+          - 标准闭合：  '<asr_text>内容</asr_text>'       -> '内容'
+          - 纯文本：    '内容'                            -> '内容'
+        """
+        text = (text or "").strip()
+        if not text:
+            return text
+        if "<asr_text" in text.lower() or "</asr_text" in text.lower():
+            # 标签统一替换为分隔符，逐块清洗（每个 <asr_text> 前的块可能带 language 语言标记）
+            blocks = re.split(r"</?asr_text[^>]*>", text, flags=re.IGNORECASE)
+            return "".join(
+                re.sub(r"^language\s+\S+\s*", "", block, flags=re.IGNORECASE)
+                for block in blocks
+            ).strip()
+        # 无标签：仅去除开头的 language 语言标记（部分模型输出）
+        return re.sub(r"^language\s+\S+\s*", "", text, flags=re.IGNORECASE).strip()
+
     def lazy_load(self) -> Iterator[Document]:
         """ 加载音频文件，切割为重叠片段 """
         audio_chunks = self.slice_audio_file()
@@ -160,8 +198,11 @@ class AudioLoader(BaseLoader):
                 {"url": f"data:audio/wav;base64,{self.audio_np_to_base64(chunk_info[0], chunk_info[1])}"}
                 for chunk_info in batch
             ]
-            audio_tex = self.vlm.chat(audio_urls, prompt="连贯转写所有音频内容")
-            audio_tex = audio_tex.split("<asr_text>")[1].split("</asr_text>")[0]
+            audio_tex = self.vlm.chat(audio_urls, prompt="连贯转写所有音频内容",
+                                      llm_config=self.vlm.llm_config)
+            # 逐批清洗 ASR 输出中的 language 标记与 <asr_text> 标签（兼容无闭合标签），
+            # 避免标签混入转写稿导致后续 MarkdownLoader 解析丢弃正文
+            audio_tex = self.clean_asr_output(audio_tex)
             full_transcript += audio_tex
 
         yield Document(page_content=full_transcript, metadata={"source": self.file_path, "file_type":"audio"})
