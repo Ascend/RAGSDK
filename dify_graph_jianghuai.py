@@ -41,7 +41,7 @@ from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
-from mx_rag.utils.common import read_graph_file
+from mx_rag.utils.common import read_graph_file, MB
 from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
     XlsxLoader, PdfLoader, AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
@@ -214,7 +214,14 @@ def get_embedding():
     emb_cfg = _config_manager.get_embedding_config()
     _log_config_if_changed("Embedding 配置生效",
                            {"url": emb_cfg["url"], "model_name": emb_cfg["model_name"]})
-    return TEIEmbedding(url=emb_cfg["url"], client_param=ClientParam(use_http=True),
+    # response_limit_size 放大到上限 10MB：TEIEmbedding.embed_documents 默认 32 文本/批，
+    # 高维 embedding 模型（如 Qwen3-VL-Embedding-2B，2048+ 维）单批响应 JSON 可达 1MB+，
+    # 超过 ClientParam 默认 1MB 会触发 RequestUtils.post "content length exceed limit"，
+    # 导致入库 embedding 失败（tei get response failed）。
+    # 实测 32×2048 维 ≈ 1.3MB、32×8192 维 ≈ 5.2MB，10MB 上限可覆盖主流模型；
+    # 检索场景 embed_query 单文本不受影响。
+    return TEIEmbedding(url=emb_cfg["url"],
+                        client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
                         token=CONFIG["token"], model_name=emb_cfg["model_name"])
 
 # 获取向量模型对象
