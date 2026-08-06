@@ -2038,14 +2038,18 @@ def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
         # 多模态转换生成的 md（pdf/pptx/docx/图片/音频）：切分参数取自「通用文档」组，
         # 与界面默认分组对齐（MarkdownTextSplitter 保留标题结构，参数受通用文档组控制）
         general_cfg = _config_manager.load_chunk_config().get("通用文档", {})
+        _conv_chunk_size = int(general_cfg.get("chunk_size", 200))
+        _conv_chunk_overlap = int(general_cfg.get("chunk_overlap", 50))
         splitter = MarkdownTextSplitter(
-            chunk_size=int(general_cfg.get("chunk_size", 200)),
-            chunk_overlap=int(general_cfg.get("chunk_overlap", 50)),
+            chunk_size=_conv_chunk_size,
+            chunk_overlap=_conv_chunk_overlap,
         )
+        # 注：MarkdownTextSplitter 无公开 chunk_size 属性（私有 _chunk_size），
+        # 日志直接打印配置值，避免 AttributeError
         logger.info(f"[切分参数生效] converted_md 使用通用文档组: "
                     f"splitter=MarkdownTextSplitter, "
-                    f"splitter_params={{'chunk_size': {splitter.chunk_size}, "
-                    f"'chunk_overlap': {splitter.chunk_overlap}}}")
+                    f"splitter_params={{'chunk_size': {_conv_chunk_size}, "
+                    f"'chunk_overlap': {_conv_chunk_overlap}}}")
         return loader.load_and_split(splitter)
     if splitter_info:
         logger.info(f"[切分参数生效] splitter={splitter_info.splitter_class.__name__}, "
