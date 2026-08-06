@@ -1702,13 +1702,20 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
     result = {"filename": filename, "error_info": None, "skipped": False}
     try:
         # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
+        original_path = file_path
         file_path, docs = await _process_multimodal_upload(file_path, file_size)
         file_obj = Path(file_path)
+        # 判断是否为多模态转换生成的 md（pdf/pptx/docx/图片/音频 → {stem}.md）：
+        # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
+        converted_md = (
+            Path(file_path).suffix.lower() == ".md"
+            and Path(original_path).suffix.lower() != ".md"
+        )
 
         # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
         #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
         if docs is None:
-            docs = await asyncio.to_thread(_load_and_split_documents, file_obj)
+            docs = await asyncio.to_thread(_load_and_split_documents, file_obj, converted_md)
 
         # 5. 验证埋点
         _log_split_chunks(docs)
@@ -2005,8 +2012,15 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
     return file_path, None
 
 
-def _load_and_split_documents(file_obj: Path):
-    """根据文件类型加载并切分文档，返回 Document 列表。"""
+def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
+    """根据文件类型加载并切分文档，返回 Document 列表。
+
+    Args:
+        converted_md: True 表示该 .md 由多模态解析转换生成（pdf/pptx/docx/图片/音频
+            经 MinerU/ASR 转写而来）。这类文件使用「通用文档」组的切分参数（与界面
+            默认分组一致），避免用户配置「通用文档」chunk_size 后对 PDF 等不生效；
+            直接上传的 .md 仍使用「Markdown」组参数。
+    """
     loader_mng = get_loader_mng()
     loader_info = loader_mng.get_loader(file_obj.suffix)
     # 图片文件无注册 splitter（降级路径），其余文件正常获取
@@ -2017,12 +2031,25 @@ def _load_and_split_documents(file_obj: Path):
     # 打印实际生效的加载器与切分参数，便于测试时确认「文档切分」面板配置已生效
     logger.info(f"[切分参数生效] file={os.path.basename(str(file_obj))}, "
                 f"loader={loader_info.loader_class.__name__}, "
-                f"loader_params={loader_info.loader_params}")
+                f"loader_params={loader_info.loader_params}, "
+                f"converted_md={converted_md}")
+    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
+    if converted_md:
+        # 多模态转换生成的 md（pdf/pptx/docx/图片/音频）：切分参数取自「通用文档」组，
+        # 与界面默认分组对齐（MarkdownTextSplitter 保留标题结构，参数受通用文档组控制）
+        general_cfg = _config_manager.load_chunk_config().get("通用文档", {})
+        splitter = MarkdownTextSplitter(
+            chunk_size=int(general_cfg.get("chunk_size", 200)),
+            chunk_overlap=int(general_cfg.get("chunk_overlap", 50)),
+        )
+        logger.info(f"[切分参数生效] converted_md 使用通用文档组: "
+                    f"splitter=MarkdownTextSplitter, "
+                    f"splitter_params={{'chunk_size': {splitter.chunk_size}, "
+                    f"'chunk_overlap': {splitter.chunk_overlap}}}")
+        return loader.load_and_split(splitter)
     if splitter_info:
         logger.info(f"[切分参数生效] splitter={splitter_info.splitter_class.__name__}, "
                     f"splitter_params={splitter_info.splitter_params}")
-    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-    if splitter_info:
         splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
         return loader.load_and_split(splitter)
     # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）

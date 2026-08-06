@@ -1620,8 +1620,8 @@ with st.sidebar:
 
         cc = st.session_state.get("chunk_config", {})
         # 分组归属提示：各文件类型的切分参数实际由对应分组控制（修改前先确认所选分组）
-        st.caption("文件类型分组：通用文档（docx/txt/pdf/pptx）、Markdown（md）、"
-                   "CSV（csv/xlsx，表格按行聚合切分）")
+        st.caption("文件类型分组：通用文档（txt / PDF / PPTX / DOCX / 音频转写稿）、"
+                   "Markdown（直接上传的 md）、CSV（csv/xlsx，表格按行聚合切分）")
         file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
         group = cc.get(file_type, {})
         # key 带分组后缀：切换分组时输入框跟随显示该组配置（Streamlit widget state

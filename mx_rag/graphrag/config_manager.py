@@ -112,10 +112,12 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
 }
 
 # —— 文档切分默认配置 ——
+# 通用文档组同时控制：txt/docx/pdf/pptx（未转 md 时）以及多模态转换生成的 md
+# （pdf/pptx/docx/图片/音频转写稿）的切分参数；默认 chunk_size 200（原 50 过碎）
 DEFAULT_CHUNK_CONFIG: Dict[str, Dict[str, Any]] = {
-    "通用文档": {  # .docx / .txt / .pdf / .xlsx / .xls / .pptx
+    "通用文档": {  # .docx / .txt / .pdf / .pptx / 多模态转换 md
         "splitter_class": "CharacterTextSplitter",
-        "chunk_size": 50,
+        "chunk_size": 200,
         "chunk_overlap": 0,
         "separator": r"(?<=[.?!。！？])\s*",
         "is_separator_regex": True,
