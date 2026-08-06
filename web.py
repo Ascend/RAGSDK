@@ -1619,13 +1619,22 @@ with st.sidebar:
             st.session_state["chunk_config"] = _get_chunk_config_cached()
 
         cc = st.session_state.get("chunk_config", {})
+        # 分组归属提示：各文件类型的切分参数实际由对应分组控制（修改前先确认所选分组）
+        st.caption("文件类型分组：通用文档（docx/txt/pdf/pptx）、Markdown（md）、"
+                   "CSV（csv/xlsx，表格按行聚合切分）")
         file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
         group = cc.get(file_type, {})
-        cs = st.number_input("chunk_size", 1, 100000, value=int(group.get("chunk_size", 50)), key="chunk_cs")
-        co = st.number_input("chunk_overlap", 0, 100000, value=int(group.get("chunk_overlap", 0)), key="chunk_co")
+        # key 带分组后缀：切换分组时输入框跟随显示该组配置（Streamlit widget state
+        # 会保留旧值导致 value= 不生效，动态 key 强制重建 widget 回显正确分组值）
+        cs = st.number_input("chunk_size", 1, 100000,
+                             value=int(group.get("chunk_size", 50)), key=f"chunk_cs_{file_type}")
+        co = st.number_input("chunk_overlap", 0, 100000,
+                             value=int(group.get("chunk_overlap", 0)), key=f"chunk_co_{file_type}")
         if file_type != "Markdown":
-            sep = st.text_input("separator", value=group.get("separator", ""), key="chunk_sep")
-            is_regex = st.checkbox("正则分隔符", value=group.get("is_separator_regex", True), key="chunk_regex")
+            sep = st.text_input("separator", value=group.get("separator", ""),
+                                key=f"chunk_sep_{file_type}")
+            is_regex = st.checkbox("正则分隔符", value=group.get("is_separator_regex", True),
+                                   key=f"chunk_regex_{file_type}")
 
         col_s4, col_r4 = st.columns(2)
         with col_s4:
@@ -1646,6 +1655,11 @@ with st.sidebar:
                 request("POST", "/reset_chunk_config", timeout=30)
                 st.session_state.pop("chunk_config", None)
                 st.session_state.pop("_init_chunk_config", None)
+                # 清理动态分组 key 的 widget 状态，使输入框回显默认值
+                for _k in list(st.session_state.keys()):
+                    if (_k.startswith("chunk_cs_") or _k.startswith("chunk_co_")
+                            or _k.startswith("chunk_sep_") or _k.startswith("chunk_regex_")):
+                        st.session_state.pop(_k, None)
                 st.rerun()
 
     # ==================== 配置面板5: 自定义 Prompt ====================

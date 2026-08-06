@@ -98,9 +98,14 @@ class MarkdownTableSplitter(TextSplitter):
                         chunks.append(sub_table)
                         selected_data.clear()
                         current_data_len = 0
-                    # 超长行独立作为表格
-                    single_table = "\n".join([header_line, sep_line, line])
-                    chunks.append(single_table)
+                    # 超长行按 chunk_size 拆分为多段，每段作为独立子表格（表头+分隔线+段行），
+                    # 使 chunk_size 对超长数据行同样生效，避免「一行一 chunk」不受控；
+                    # 拆分步长考虑 chunk_overlap（防御 step>=1 防止死循环）。
+                    step = max(1, self.chunk_size - self.chunk_overlap)
+                    for seg_start in range(0, line_len, step):
+                        segment = line[seg_start: seg_start + self.chunk_size]
+                        single_table = "\n".join([header_line, sep_line, segment])
+                        chunks.append(single_table)
                     end_idx += 1
                     start_idx = end_idx
                     handle_long_line = True
