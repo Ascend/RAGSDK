@@ -570,6 +570,12 @@ VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm"}
 # .acc 为用户侧常见笔误扩展名（标准为 .aac），一并纳入兼容。
 AUDIO_EXTENSIONS = {".aac", ".acc", ".mp3", ".wav"}
 
+# 多模态解析后入库文档名变为 {stem}.md 的文件类型（与 _process_multimodal_upload
+# 的转换规则一致：pdf/pptx/docx 走 MinerU、图片走 md 路径、音频走 ASR 转写稿）。
+# 图片还可能在解析失败时降级为 ImageLoader（按原文件名入库），因此图片查重需双候选。
+MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".jpg", ".jpeg", ".png",
+                        ".aac", ".acc", ".mp3", ".wav"}
+
 
 def _is_audio_file(file_path):
     """判断文件是否为音频文件（ASR 语音转写分支）"""
@@ -2520,13 +2526,15 @@ class CheckFilesExistParam(BaseModel):
 
 @app.post("/check_files_exist")
 async def check_files_exist(param: CheckFilesExistParam):
-    """检查待上传文件在服务器侧的重复状态（磁盘 + 知识库双维度）。
+    """检查待上传文件在服务器侧的重复状态（以知识库入库记录为准）。
 
     供前端在上传前调用，用于展示重复文件提示并让用户确认是否重新处理。
     判定标准：
-      - 磁盘维度: /home/data/files/{filename} 存在 且 大小一致
-      - 知识库维度: check_document_exist(filename) 为 True
-      - is_duplicate = (disk_exists and disk_size_match) or db_exists
+      - 知识库维度: 按入库文档名（可能为 {stem}.md 或原文件名）查 check_document_exist
+      - is_duplicate = db_exists
+      - 磁盘同名同大小仅作为信息字段返回（disk_exists/disk_size_match），不参与判定：
+        两阶段上传流程中文件在解析阶段已写盘但尚未入库，若按磁盘判定会把
+        「刚上传待确认」的文件误报为重复。
     """
     logger.info(f"[/check_files_exist] 收到请求: knowledge_name={param.knowledge_name}, "
                 f"file_count={len(param.files)}, "
@@ -2550,16 +2558,29 @@ async def check_files_exist(param: CheckFilesExistParam):
             disk_size_actual = os.path.getsize(disk_path)
             disk_size_match = (disk_size_actual == item.size)
 
-        db_exists = knowledge_db.check_document_exist(filename)
+        # 入库文档名可能与原始文件名不同：多模态解析后为 {stem}.md（pdf/pptx/docx/音频），
+        # 图片可能走 md 路径或 ImageLoader 降级（原文件名），txt/md/csv/xlsx/视频为原文件名。
+        # 按类型推断候选名逐一查询知识库，避免 db 维度判定失效。
+        ext = Path(filename).suffix.lower()
+        if ext in MD_INGEST_EXTENSIONS:
+            md_candidate = Path(filename).stem + ".md"
+            if ext in IMAGE_EXTENSIONS:
+                ingest_candidates = [filename, md_candidate]
+            else:
+                ingest_candidates = [md_candidate]
+        else:
+            ingest_candidates = [filename]
+        db_exists = any(knowledge_db.check_document_exist(c) for c in ingest_candidates)
 
-        # 「相同文件」最终判定：磁盘同名同大小 或 知识库已入库
-        is_duplicate = (disk_exists and disk_size_match) or db_exists
+        # 「相同文件」最终判定：以知识库入库记录为准（磁盘同名文件不视为重复）
+        is_duplicate = db_exists
 
         logger.info(f"[/check_files_exist] file={filename}, "
                     f"upload_size={item.size}, "
                     f"disk_exists={disk_exists}, "
                     f"disk_size_actual={disk_size_actual}, "
                     f"disk_size_match={disk_size_match}, "
+                    f"ingest_candidates={ingest_candidates}, "
                     f"db_exists={db_exists}, "
                     f"is_duplicate={is_duplicate}")
 
