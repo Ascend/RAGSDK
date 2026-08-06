@@ -1723,7 +1723,14 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
-            knowledge_db.add_file(file_obj, texts, {"dense": emb.embed_documents}, meta_data)
+            # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
+            # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
+            # 高维模型单批响应 ≈ 批数×维度×20.6B：32 批在 8192 维时约 5.2MB 仍安全，
+            # 但 16K 维起会超 10MB；8 文本/批可容纳至 ~6.3 万维，覆盖未来高维模型。
+            # add_file 保持单次调用（embed 函数内部自行分批），避免重复 add_doc_info
+            # 触发 document_table UNIQUE constraint failed。
+            embed_fn = lambda texts, bs=8: emb.embed_documents(texts, batch_size=bs)
+            knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
             pipeline = get_pipeline(knowledge_name)
             pipeline.docs = docs
 
