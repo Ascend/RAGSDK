@@ -172,6 +172,20 @@ DEFAULT_PROMPTS: Dict[str, Dict[str, str]] = {
     },
 }
 
+# —— 检索问答专用模型配置（可选，默认关闭） ——
+# 启用并配置后，检索问答（graph_query/normal_query/fusion_query）的回答生成
+# 使用该模型；未启用或参数不完整时回退到默认 LLM（pipeline.primary_llm），
+# 完全不影响原有流程。token 为空时后端使用全局 CONFIG["token"]。
+DEFAULT_QUERY_LLM_CONFIG: Dict[str, Any] = {
+    "enabled": False,
+    "service_url": "",
+    "model_name": "",
+    "token": "",
+    "max_tokens": 8192,
+    "temperature": 0.01,
+    "timeout": 180,
+}
+
 # ======================== 校验规则 ========================
 
 _VALIDATORS: Dict[str, Any] = {
@@ -257,6 +271,7 @@ class ConfigManager:
             "multimodal": deepcopy(DEFAULT_MULTIMODAL_CONFIG),
             "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
             "audio": deepcopy(DEFAULT_AUDIO_CONFIG),
+            "query_llm": deepcopy(DEFAULT_QUERY_LLM_CONFIG),
         }
 
         if os.path.exists(self._config_file):
@@ -313,6 +328,7 @@ class ConfigManager:
                 "multimodal": deepcopy(DEFAULT_MULTIMODAL_CONFIG),
                 "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
                 "audio": deepcopy(DEFAULT_AUDIO_CONFIG),
+                "query_llm": deepcopy(DEFAULT_QUERY_LLM_CONFIG),
             }
 
             if section:
@@ -420,6 +436,22 @@ class ConfigManager:
                     v = _VALIDATORS.get(field)
                     if v and not v(ac[field]):
                         raise ValueError(f"audio.{field} 值不合法: {ac[field]}")
+
+        elif section == "query_llm":
+            qc = config.get("query_llm", {})
+            if not isinstance(qc, dict):
+                raise ValueError("query_llm 必须为字典")
+            # 未启用时允许空配置（走默认 LLM 流程）；启用后 service_url/model_name 必须合法
+            if qc.get("enabled", False):
+                for field in ["service_url", "model_name"]:
+                    validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
+                    if validator and not validator(qc.get(field, "")):
+                        raise ValueError(f"query_llm.{field} 格式不合法: {qc.get(field)}")
+            for field in ["max_tokens", "temperature", "timeout"]:
+                if field in qc:
+                    v = _VALIDATORS.get(field)
+                    if v and not v(qc[field]):
+                        raise ValueError(f"query_llm.{field} 值不合法: {qc[field]}")
 
     # ======================== 切分配置 ========================
 
@@ -574,6 +606,10 @@ class ConfigManager:
     def get_audio_config(self) -> Dict[str, Any]:
         """获取音频解析服务配置（ASR 语音转写）。"""
         return self.load_runtime_config()["audio"]
+
+    def get_query_llm_config(self) -> Dict[str, Any]:
+        """获取检索问答专用模型配置（未启用时检索问答走默认 LLM）。"""
+        return self.load_runtime_config()["query_llm"]
 
     # ======================== 通用工具方法 ========================
 

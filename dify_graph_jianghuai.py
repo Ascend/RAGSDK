@@ -264,6 +264,55 @@ def get_llms():
         llms.append(llm)
     return llms
 
+
+def _get_query_llm() -> Optional[Text2TextLLM]:
+    """获取检索问答专用 LLM（graph_query/normal_query/fusion_query 的回答生成）。
+
+    配置了检索问答模型（query_llm.enabled=True 且 service_url/model_name 完整）时返回
+    对应实例；未配置/参数不完整时返回 None，调用方回退到 pipeline.primary_llm，
+    完全不影响原有流程。
+    """
+    qcfg = _config_manager.get_query_llm_config()
+    # 打印实际生效的检索问答模型配置（变化时打印一次），便于测试时确认面板已生效
+    _log_config_if_changed("检索问答模型配置生效", qcfg)
+    if not qcfg.get("enabled", False):
+        return None
+    service_url = qcfg.get("service_url", "")
+    model_name = qcfg.get("model_name", "")
+    if not service_url or not model_name:
+        logger.warning("检索问答模型已启用但 service_url/model_name 不完整，回退到默认 LLM")
+        return None
+    return Text2TextLLM(
+        base_url=service_url,
+        model_name=model_name,
+        token=qcfg.get("token", "") or CONFIG["token"],
+        llm_config=LLMParameterConfig(
+            max_tokens=int(qcfg.get("max_tokens", 8192)),
+            temperature=float(qcfg.get("temperature", 0.01)),
+        ),
+        client_param=ClientParam(timeout=int(qcfg.get("timeout", 180)), use_http=True),
+    )
+
+
+def _query_llm_answer(prompt: str, fallback_llm: Text2TextLLM, max_retries: int = 3) -> str:
+    """使用检索问答专用 LLM 生成回答；未配置时回退到默认 LLM（原流程）。
+
+    两个 LLM 均可能返回空串（服务失败），按原逻辑重试。
+    """
+    query_llm = _get_query_llm()
+    response = ""
+    for attempt in range(1, max_retries + 1):
+        if query_llm is not None:
+            response = query_llm.chat(prompt)
+        else:
+            response = fallback_llm.chat(prompt)
+        if response.strip():
+            break
+        logger.warning(f"Failed to get response, retry {attempt}")
+    if response == "":
+        logger.warning(f'No response from LLM after {max_retries} attempts.')
+    return response
+
 def get_opengauss_vector(collection_name):
     dim = get_embedding_dim()
     url = URL.create(
@@ -2331,6 +2380,48 @@ class RetrievalParam(BaseModel):
     retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
+class TestQueryLLMParam(BaseModel):
+    """检索问答模型连通性测试参数（前端传当前输入框值，未保存也可测试）。"""
+    service_url: str
+    model_name: str
+    token: Optional[str] = ""
+
+
+@app.post("/test_query_llm")
+async def test_query_llm(param: TestQueryLLMParam):
+    """测试检索问答模型服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求。
+
+    与「测试后端连接」按钮定位一致：仅供前端在配置面板即时验证服务可达性，
+    不影响任何入库/检索流程。成功返回 {"success": true}，失败返回 {"success": false, message}。
+    """
+    try:
+        if not param.service_url or not param.model_name:
+            return JSONResponse(content={
+                "success": False,
+                "message": "请先填写服务URL与模型名称",
+            })
+        llm = Text2TextLLM(
+            base_url=param.service_url,
+            model_name=param.model_name,
+            token=param.token or CONFIG["token"],
+            client_param=ClientParam(timeout=15, use_http=True),
+            llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
+        )
+        resp = llm.chat("ping", llm_config=llm.llm_config)
+        if resp:
+            return JSONResponse(content={
+                "success": True,
+                "message": f"连接成功，模型已响应（{len(resp)} 字符）",
+            })
+        return JSONResponse(content={
+            "success": False,
+            "message": "服务可达但模型无响应，请检查模型名称、token 与接口路径",
+        })
+    except Exception as e:
+        logger.error(f"test query llm failed: {e}")
+        return JSONResponse(content={"success": False, "message": f"连接失败: {str(e)[:200]}"})
+
+
 @app.post("/graph_query")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
@@ -2365,16 +2456,8 @@ async def retrieve(arg: RetrievalParam):
     # 使用可能自定义的 RAG Template
     rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
     prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    max_retries = 3
-    response = ""
-    for attempt in range(1, max_retries + 1):
-        response = pipeline.primary_llm.chat(prompt)
-        if response.strip():
-            break
-        logger.warning(f"Failed to get response, retry {attempt}")
-
-    if response == "":
-        logger.warning(f'No response from LLM after {max_retries} attempts.')
+    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
+    response = _query_llm_answer(prompt, pipeline.primary_llm)
 
     return JSONResponse(content={"answer": response, "chunks":final_contexts})
 
@@ -2409,16 +2492,8 @@ async def retrieve(arg: RetrievalParam):
     prompts_cfg = _config_manager.load_prompts()
     rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
     prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    max_retries = 3
-    response = ""
-    for attempt in range(1, max_retries + 1):
-        response = pipeline.primary_llm.chat(prompt)
-        if response.strip():
-            break
-        logger.warning(f"Failed to get response, retry {attempt}")
-
-    if response == "":
-        logger.warning(f'No response from LLM after {max_retries} attempts.')
+    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
+    response = _query_llm_answer(prompt, pipeline.primary_llm)
 
     return JSONResponse(content={"answer": response, "chunks":final_contexts})
 
@@ -2466,16 +2541,8 @@ async def retrieve(arg: RetrievalParam):
     # 使用可能自定义的 RAG Template
     rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
     prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    max_retries = 3
-    response = ""
-    for attempt in range(1, max_retries + 1):
-        response = pipeline.primary_llm.chat(prompt)
-        if response.strip():
-            break
-        logger.warning(f"Failed to get response, retry {attempt}")
-
-    if response == "":
-        logger.warning(f'No response from LLM after {max_retries} attempts.')
+    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
+    response = _query_llm_answer(prompt, pipeline.primary_llm)
 
     return JSONResponse(content={"answer": response, "chunks": final_contexts})
 
@@ -3218,7 +3285,7 @@ async def get_config():
 @app.post("/update_config")
 async def update_config(param: UpdateConfigParam):
     """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio"}
+    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
     if param.section not in valid_sections:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,

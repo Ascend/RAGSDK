@@ -1393,7 +1393,78 @@ with st.sidebar:
                     st.session_state.pop("_init_config", None)
                     st.rerun()
 
-    # ==================== 配置面板2: Embedding / Reranker ====================
+    # ==================== 配置面板2: 检索问答模型（可选，默认关闭） ====================
+    # 启用并配置后，检索问答（图谱/普通/融合）的回答生成使用该模型；
+    # 未启用或参数不完整时回退到默认 LLM（pipeline.primary_llm），不影响原有流程。
+    with st.expander('检索问答模型', expanded=False):
+        if "qllm_config" not in st.session_state:
+            cfg = _get_config_cached()
+            st.session_state["qllm_config"] = cfg.get("query_llm", {})
+
+        qc = st.session_state.get("qllm_config", {})
+        st.caption("检索问答专用模型 — 配置后图谱/普通/融合检索的回答生成使用该模型；"
+                   "未启用时使用默认 LLM，完全不影响原有流程")
+        qllm_enabled = st.checkbox("启用检索问答模型", value=bool(qc.get("enabled", False)),
+                                   key="qllm_enabled")
+        qllm_url, qllm_model = _model_autoload_field(
+            "检索问答 服务URL", "检索问答 模型名称",
+            qc.get("service_url", ""), qc.get("model_name", ""),
+            key_prefix="qllm",
+        )
+        qllm_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                   value=qc.get("token", ""), key="qllm_token")
+
+        # 测试连接按钮：传当前输入框值（未保存也可测试），与「测试后端连接」定位一致
+        if st.button("测试连接", key="test_qllm", use_container_width=True):
+            if not qllm_url.strip() or not qllm_model.strip():
+                st.error("请先填写服务URL与模型名称")
+            else:
+                with st.spinner("正在测试连接..."):
+                    resp = request("POST", "/test_query_llm", json={
+                        "service_url": qllm_url.strip(),
+                        "model_name": qllm_model.strip(),
+                        "token": qllm_token.strip(),
+                    }, timeout=30)
+                if resp is None:
+                    st.error("无法连接到后端服务，请检查后端地址")
+                else:
+                    try:
+                        data = resp.json()
+                    except ValueError:
+                        st.error(f"响应解析失败: {resp.text[:200]}")
+                    else:
+                        if data.get("success"):
+                            st.success(data.get("message", "连接成功"))
+                        else:
+                            st.error(data.get("message", "连接失败"))
+
+        col_s2a, col_r2a = st.columns(2)
+        with col_s2a:
+            if st.button("保存配置", key="save_qllm", use_container_width=True):
+                data = {
+                    "enabled": qllm_enabled,
+                    "service_url": qllm_url.strip(),
+                    "model_name": qllm_model.strip(),
+                    "token": qllm_token.strip(),
+                }
+                resp = request("POST", "/update_config",
+                               json={"section": "query_llm", "data": data}, timeout=30)
+                if resp and resp.status_code < 300:
+                    # 与当前配置合并：保留未在面板暴露的字段（max_tokens 等）
+                    st.session_state["qllm_config"] = {**qc, **data}
+                    st.success("检索问答模型配置已保存并生效")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_r2a:
+            if st.button("恢复默认", key="reset_qllm", use_container_width=True):
+                request("POST", "/reset_config", params={"section": "query_llm"}, timeout=30)
+                st.session_state.pop("qllm_config", None)
+                st.session_state.pop("_init_config", None)
+                for _k in ("qllm_enabled", "qllm_url", "qllm_model", "qllm_token"):
+                    st.session_state.pop(_k, None)
+                st.rerun()
+
+    # ==================== 配置面板3: Embedding / Reranker ====================
     with st.expander('Embedding / Reranker', expanded=False):
         if "emb_config" not in st.session_state:
             cfg = _get_config_cached()
@@ -1632,6 +1703,7 @@ with st.sidebar:
             request("POST", "/reset_chunk_config", timeout=30)
             request("POST", "/reset_prompts", timeout=30)
             for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs", "audio_config",
+                     "qllm_config",
                      "chunk_config", "prompts_config",
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
