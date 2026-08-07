@@ -2397,6 +2397,7 @@ async def retrieve(arg: RetrievalParam):
         if score >= score_threshold:
             final_contexts.append((raw_text_nodes[idx], score))
 
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
     logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -2430,7 +2431,7 @@ async def retrieve(arg: RetrievalParam):
     for idx, score in enumerate(scores):
         if score >= score_threshold:
             final_contexts.append((chunks[idx], score))
-
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -2482,6 +2483,8 @@ async def retrieve(arg: RetrievalParam):
     for idx, score in enumerate(scores):
         if score >= score_threshold:
             final_contexts.append((chunks[idx], score))
+
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
