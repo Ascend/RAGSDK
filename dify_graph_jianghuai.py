@@ -46,7 +46,8 @@ from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, Mark
     XlsxLoader, PdfLoader, AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
-from mx_rag.graphrag.config_manager import ConfigManager
+from mx_rag.graphrag.config_manager import ConfigManager, \
+    QUERY_ENTITY_EXACT_PROMPT_DEFAULT, TEXT_RAG_TEMPLATE_DEFAULT
 
 import sys
 
@@ -76,27 +77,13 @@ logger.add(
 logger.success("start to run the server")
 
 # --------------------------- 配置 ---------------------------
+# 注意：LLM / Reranker / Embedding / Multimodal / Video / Audio / QueryLLM 等
+# 运行时服务配置统一由 ConfigManager 管理（mx_rag/graphrag/config_manager.py），
+# 默认值见其中 DEFAULT_* 常量，前端面板修改后持久化到 {work_dir}/runtime_config.json，
+# 热生效走 get_llms()/get_embedding() 等动态读取，不经过此处。
+# 本字典仅保留与配置管理器无关的静态常量。
 CONFIG = {
     "token": "12345678",
-    "llm": [{
-        "base_url": "http://192.168.9.146:2025/v1/chat/completions",
-        "model_name": "Llama3-8B-Chinese-Chat",
-        "max_tokens": 8192,
-        "temperature": 0.01,
-        "top_p": 0.9,
-        "timeout": 180
-    },
-    {
-        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
-        "model_name": "Llama3-8B-Chinese-Chat",
-        "max_tokens": 8192,
-        "temperature": 0.01,
-        "top_p": 0.9,
-        "timeout": 180
-    }
-    ],
-    "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
-    "embedding": {"url": "http://192.168.9.146:9123/v1/embeddings", "model_name": "bge-large-zh-v1.5"},
     "opengauss": {
         "username": "gaussdb",
         "password": "Huawei@123",
@@ -108,82 +95,11 @@ CONFIG = {
         "url": "./data/milvus.db"
     },
     "work_dir": "./data",
-    "graph_name": "dify_graph",
-    "multimodal": {
-        "enabled": True,
-        "parser_server": "http://192.168.9.146:8382",
-        "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],
-        "vlm_model_name": "qwen2.5-vl-7b-instruct",
-        "output_folder": "./multimodal_output",
-        "merge_type": "replace",
-        # ── 图片解析引擎切换（开闭原则：默认 vlm 保持现有行为，可切 mineru）──
-        # "vlm"    : 使用原有 Qwen2.5-VL 多轮推理（默认，兜底）
-        # "mineru" : 复用 MinerU 8382 服务解析图片（推荐，精度更高）
-        "image_parser": "mineru",
-        # ── MinerU 图片解析专用输出子目录（与文档解析输出隔离）──
-        "image_output_folder": "./multimodal_output/images",
-    },
-    # ── 新增：视频处理服务配置（与 multimodal 平级，配置驱动）──
-    "video": {
-        "enabled": True,
-        "service_url": "http://192.168.9.146:8001",
-        # "base_timeout": 300,
-        # "per_mb_timeout": 0.5,
-        # "max_timeout": 3600,
-        # "max_retries": 2,
-        # "retry_delay": 5.0,
-        # "segment_interval": 2.0,
-        # "sample_fps": 1.0,
-        # "concurrency": 3,
-        # 路径映射：本地上传路径 → 视频服务可访问路径
-        # 部署现状：ragsdk 在 146，上传目录 /home/data/files；视频服务在 144，
-        # 同一共享存储在 144 侧挂载为 /home/yym（与 curl 实测一致）。
-        # 前提：146 的 /home/data/files 与 144 的 /home/yym 必须是同一共享存储，
-        # 否则文件不会出现在 144 侧，path_mapping 仅改写路径字符串无法搬运文件。
-        # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
-        "path_mapping": {
-            "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/yym/VideoRAG/data",
-        },
-    },
-    # ── 新增：音频解析服务配置（与 multimodal 平级，配置驱动，ASR 语音转写）──
-    # 支持 .acc/.aac/.mp3/.wav 音频文件（.mp4 继续走视频解析分支，保持原有行为）
-    "audio": {
-        "enabled": True,
-        "service_url": "http://192.168.13.113:9090/v1/chat/completions",
-        "model_name": "Qwen3-ASR-1.7B",
-        # "batch_size": 5,
-        # "segment_duration": 10.0,
-        # "overlap_duration": 2.0,
-        # "max_tokens": 1024,  # 注意：Qwen3-ASR max_model_len=8192，max_tokens 过大（如 8192）会导致输入+输出超限返回 400
-        # "temperature": 0.1,
-        # "timeout": 300,
-    },
 }
 
 
 # --------------------------- 配置管理器（热更新支持） ---------------------------
 _config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
-
-query_entity_exact_prompt = """
-## 目标
-请从以下文本中提取所有重要实体信息，并严格遵守以下规则：
-
-## 要求
-1. 实体必须为名词，不能使用代词，尽量简洁，通常为中文词语，包含两个及以上中文字符；  
-2. 如果存在多个实体，实体与实体之间用逗号隔开；
-## 待分析文本
-
-"""
-
-TEXT_RAG_TEMPLATE = """You are an assistant for question-answering tasks. 
-        Use the following pieces of retrieved context to answer the question. If you don't know the answer, just say that you don't know. 
-        Use three sentences maximum and keep the answer as concise and accurate as possible.
-        Do NOT repeat the question or output any other words.
-        Context: {context} 
-        Question: {question} 
-        Answer:
-"""
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -835,7 +751,7 @@ async def _process_image_via_mineru(file_path: str):
     """使用 MinerU 服务解析图片为 Markdown（复用 8382 端口的 DocumentParser）。
 
     与 _process_image_to_md 并列，由 _process_multimodal_upload 根据
-    CONFIG["multimodal"]["image_parser"] 分流调用。
+    mm_cfg["image_parser"]（ConfigManager 多模态配置）分流调用。
 
     流程：
       1. 复用 mx_rag.graphrag.multimodal.parser.DocumentParser 提交 MinerU 任务
@@ -2465,7 +2381,7 @@ async def retrieve(arg: RetrievalParam):
 
     # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
-    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", query_entity_exact_prompt)
+    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
@@ -2485,7 +2401,7 @@ async def retrieve(arg: RetrievalParam):
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
     # 使用可能自定义的 RAG Template
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
     prompt = rag_template.format(context=knowledge_context, question=arg.query)
     # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
     response = _query_llm_answer(prompt, pipeline.primary_llm)
@@ -2521,7 +2437,7 @@ async def retrieve(arg: RetrievalParam):
     pipeline = get_pipeline(arg.knowledge_name)
     # 使用可能自定义的 RAG Template
     prompts_cfg = _config_manager.load_prompts()
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
     prompt = rag_template.format(context=knowledge_context, question=arg.query)
     # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
     response = _query_llm_answer(prompt, pipeline.primary_llm)
@@ -2545,7 +2461,7 @@ async def retrieve(arg: RetrievalParam):
     pipeline = get_pipeline(arg.knowledge_name)
     # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
-    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", query_entity_exact_prompt)
+    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
@@ -2570,7 +2486,7 @@ async def retrieve(arg: RetrievalParam):
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
     # 使用可能自定义的 RAG Template
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE)
+    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
     prompt = rag_template.format(context=knowledge_context, question=arg.query)
     # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
     response = _query_llm_answer(prompt, pipeline.primary_llm)
@@ -3334,8 +3250,6 @@ async def update_config(param: UpdateConfigParam):
         else:
             merged = param.data
         updated = _config_manager.save_runtime_config(param.section, merged)
-        # 同步更新全局 CONFIG 字典
-        CONFIG[param.section] = merged
         # 热更新：清缓存使下次请求使用新配置
         _pipeline_cache.clear()
         logger.info(f"[配置变更] update_config section={param.section}")

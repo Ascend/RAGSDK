@@ -75,6 +75,9 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
 }
 
 # —— 视频处理服务默认配置（List[Dict]，支持多实例并发） ——
+# path_mapping 说明：ragsdk 侧上传目录 /home/data/files 与视频服务侧 /home/yym 必须是
+# 同一共享存储，否则文件不会出现在视频服务侧，path_mapping 仅改写路径字符串无法搬运文件；
+# 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
 DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
     {
         "service_url": "http://192.168.9.146:8001",
@@ -116,19 +119,16 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
 # （pdf/pptx/docx/图片/音频转写稿）的切分参数；默认 chunk_size 200（原 50 过碎）
 DEFAULT_CHUNK_CONFIG: Dict[str, Dict[str, Any]] = {
     "通用文档": {  # .docx / .txt / .pdf / .pptx / 多模态转换 md
-        "splitter_class": "CharacterTextSplitter",
         "chunk_size": 200,
         "chunk_overlap": 0,
         "separator": r"(?<=[.?!。！？])\s*",
         "is_separator_regex": True,
     },
     "Markdown": {  # .md
-        "splitter_class": "MarkdownTextSplitter",
         "chunk_size": 200,
         "chunk_overlap": 50,
     },
     "CSV": {  # .csv
-        "splitter_class": "CharacterTextSplitter",
         "chunk_size": 500,
         "chunk_overlap": 50,
         "separator": "\n",
