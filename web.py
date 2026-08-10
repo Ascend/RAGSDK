@@ -2963,7 +2963,9 @@ with tab_query:
                     st.info("未检索到相关片段。")
             else:
                 try:
-                    err = resp.json().get("error_info", resp.text)
+                    err_json = resp.json()
+                    # FastAPI HTTPException 返回 {"detail": ...}，业务错误返回 {"error_info": ...}
+                    err = err_json.get("detail") or err_json.get("error_info") or resp.text
                 except ValueError:
                     err = resp.text
                 st.error(f"查询失败 (HTTP {resp.status_code})：{err}")

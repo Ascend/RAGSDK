@@ -15,13 +15,13 @@ import uvicorn
 import httpx
 from http import HTTPStatus
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
-from pymilvus import MilvusClient
+from pymilvus import MilvusClient, DataType
 
 from mx_rag.document.splitter import MarkdownTextSplitter, MarkdownTableSplitter
 from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
@@ -418,7 +418,68 @@ def get_pipeline(knowledge_name: str):
 
 
 # 根据问题从数据库中检索相似片段
+def _get_collection_dim(milvus_client, collection_name: str) -> Optional[int]:
+    """读取 Milvus 集合的向量维度（首个 FLOAT_VECTOR 字段的 dim）；读取失败返回 None。"""
+    try:
+        schema = milvus_client.describe_collection(collection_name)
+    except Exception as e:
+        logger.warning(f"describe_collection failed for {collection_name}: {e}")
+        return None
+    fields = getattr(schema, "fields", None)
+    if not fields and isinstance(schema, dict):
+        fields = schema.get("fields")
+    if not fields:
+        return None
+    for f in fields:
+        dtype = getattr(f, "dtype", None)
+        if dtype is None and isinstance(f, dict):
+            dtype = f.get("dtype")
+        if dtype in (DataType.FLOAT_VECTOR, DataType.BINARY_VECTOR):
+            params = getattr(f, "params", None)
+            if params is None and isinstance(f, dict):
+                params = f.get("params")
+            dim = (params or {}).get("dim")
+            if dim:
+                return int(dim)
+    return None
+
+
+def _check_vector_dim_mismatch(knowledge_name: str) -> Optional[str]:
+    """检查知识库主向量集合维度与当前 Embedding 模型维度是否一致。
+
+    背景：Milvus 集合维度在首次创建时固定（create_collection 对已存在集合直接跳过），
+    若用户修改了 Embedding 模型配置（模型输出维度变化），检索时查询向量维度
+    与集合维度不一致会抛 "vector dimension mismatch"（500 内部错误）。
+
+    本检查在检索前执行：维度一致返回 None（正常流程零影响）；
+    不一致返回中文提示（含两个集合的实际维度与处理建议）。
+    """
+    try:
+        collection_name = f"{knowledge_name}_chunk_vector"
+        milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+        if not milvus_client.has_collection(collection_name):
+            return None  # 集合不存在（未入库），首次检索会按当前维度创建
+        col_dim = _get_collection_dim(milvus_client, collection_name)
+        if col_dim is None:
+            return None  # 读取失败不阻塞检索（由 Milvus 自身报错兜底）
+        cur_dim = get_embedding_dim()
+        if col_dim != cur_dim:
+            logger.warning(f"[向量维度不匹配] knowledge={knowledge_name}, collection={collection_name}, "
+                           f"collection_dim={col_dim}, embedding_dim={cur_dim}")
+            return (f"知识库向量集合维度（{col_dim}）与当前 Embedding 模型维度（{cur_dim}）不一致，"
+                    f"检索无法执行。请恢复原来的 Embedding 模型配置，"
+                    f"或删除知识库「{knowledge_name}」后重新上传文档构建。")
+    except Exception as e:
+        logger.warning(f"check vector dim failed: {e}")
+    return None
+
+
 def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str):
+    # 检索前检查向量集合维度与当前 Embedding 模型维度是否一致：
+    # 维度不匹配时 Milvus 直接抛 "vector dimension mismatch"（500），此处提前给出明确提示
+    dim_msg = _check_vector_dim_mismatch(knowledge_name)
+    if dim_msg:
+        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=dim_msg)
     # 获取embedding对象
     emb = get_embedding()
     # 获取文本和向量数据库对象
