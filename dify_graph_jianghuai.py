@@ -2330,14 +2330,17 @@ async def upload_file(files: List[UploadFile]= File(...),
                     for d in pr["docs"]
                 ]
             files_info.append(item)
-        # 压缩包展示信息（含头部）
-        files_info.extend(archive_results)
+        # 压缩包展示信息：头部/汇总条目键名为 "file"（非 "filename"），直接追加进
+        # files_info 会导致前端取 filename 为空、渲染出"（0 个片段）"假条目，
+        # 因此仅把压缩包摘要并入 info 文本，不追加进逐文件预览列表
+        archive_summary = next((r.get("info") for r in archive_results if r.get("archive_details")), "")
+        info_suffix = f"｜{archive_summary}" if archive_summary else ""
         success_count = sum(1 for f in files_info if not f.get("error_info"))
         logger.info(f"manual upload parsed: {success_count}/{len(files_info)} file(s) ready, "
                     f"task_id={task_id}")
         return JSONResponse(content={
             "task_id": task_id,
-            "info": f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）",
+            "info": f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
             "files": files_info,
         })
 
