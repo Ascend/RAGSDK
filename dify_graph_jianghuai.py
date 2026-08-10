@@ -1400,10 +1400,35 @@ def _is_archive_file(filename: str) -> bool:
     return result
 
 
+def _repair_archive_filename(name: str) -> str:
+    """修复 zip 内非 UTF-8 编码的文件名（Windows 压缩的 GBK 中文名）。
+
+    Python zipfile 对未设置 UTF-8 flag（0x800）的条目按 CP437 解码文件名，
+    GBK 中文会变成乱码（如 药品清单.jpg → ╥⌐╞╖╟σ╡Ñ.jpg，日志中表现为 ????）。
+    尝试 CP437 字节还原后按 GBK / UTF-8 重新解码，成功且含中文字符则返回修复名，
+    否则原样返回（ASCII 名或已正确解码的名不受影响）。
+    """
+    if not name or name.isascii():
+        return name
+    try:
+        raw = name.encode("cp437")
+    except UnicodeEncodeError:
+        return name
+    for enc in ("gbk", "utf-8"):
+        try:
+            fixed = raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        if any('\u4e00' <= c <= '\u9fff' for c in fixed):
+            return fixed
+    return name
+
+
 def _safe_extract_zip(archive_path: str, dest_dir: str, stats: dict = None):
     """安全解压 ZIP：校验文件数、总大小（跨层累计）、防路径穿越。
 
     嵌套压缩包成员同样提取（不再跳过），由 _recursive_extract 递归解压。
+    解压前修复非 UTF-8（GBK）编码的中文文件名，避免乱码贯穿解析/入库/预览全流程。
     stats: 跨层累计统计 {"file_count": int, "total_size": int}，None 时本层独立校验。
     """
     stats = stats or {"file_count": 0, "total_size": 0}
@@ -1423,6 +1448,12 @@ def _safe_extract_zip(archive_path: str, dest_dir: str, stats: dict = None):
         stats["file_count"] += len(members)
         stats["total_size"] += total_size
         for member in members:
+            # 修复非 UTF-8 文件名（Windows GBK zip；UTF-8 flag 已设置的条目不受影响）
+            if not (member.flag_bits & 0x800):
+                fixed = _repair_archive_filename(member.filename)
+                if fixed != member.filename:
+                    logger.info(f"zip member filename repaired: {member.filename} → {fixed}")
+                    member.filename = fixed
             # 防路径穿越：跳过绝对路径和 .. 逃逸
             member_path = os.path.normpath(member.filename)
             if member_path.startswith("..") or os.path.isabs(member_path):
@@ -1526,6 +1557,69 @@ def _recursive_extract(archive_path: str, dest_dir: str, depth: int = 0, stats: 
             os.remove(nested_path)
 
 
+def _plan_archive_parse(extracted_files: List[str]) -> tuple:
+    """压缩包内文件解析规划：内容去重（跨嵌套层/跨目录）+ 目标文件名预分配。
+
+    背景：嵌套压缩包解压后，外层与内层可能出现同内容文件（同一批文件被重复打包），
+    逐一解析会造成预览/入库重复；不同目录的同名文件（内容不同）直接拷贝同名会互相覆盖。
+
+    本函数在解析前（单线程）完成两类处理，消除并行解析阶段的重名竞态：
+      1. 内容去重：按文件内容 md5，同内容只保留第一个，其余记入 skipped
+      2. 目标文件名预分配：同名（内容不同）文件追加序号（a.pdf → a_1.pdf），
+         每个源文件对应唯一目标文件名，_parse_one 拷贝时不再做检查-改名
+
+    Returns:
+        (parse_plans, skipped_files)
+        parse_plans: List[(源路径, 目标文件名)] —— 每个计划对应一次解析
+        skipped_files: 跳过的文件记录（扩展名不合规 / 内容重复）
+    """
+    import hashlib
+
+    parse_plans = []
+    skipped_files = []
+    seen_hashes = set()   # 已纳入解析的内容 md5
+    used_names = set()    # 已分配的目标文件名（小写不敏感，兼容 Windows 文件系统）
+    for fpath in extracted_files:
+        fname = os.path.basename(fpath)
+        try:
+            _validate_upload_extension(fname)
+        except UploadError as e:
+            skipped_files.append({
+                "file": fname,
+                "info": None,
+                "error_info": f"压缩包内文件跳过: {e.error_info}",
+            })
+            continue
+        # 内容去重：跨嵌套层/跨目录的同内容文件只保留第一个
+        h = hashlib.md5()
+        with open(fpath, "rb") as f:
+            while True:
+                block = f.read(1024 * 1024)
+                if not block:
+                    break
+                h.update(block)
+        file_hash = h.hexdigest()
+        if file_hash in seen_hashes:
+            skipped_files.append({
+                "file": fname,
+                "info": None,
+                "error_info": "压缩包内重复文件已跳过（内容与已解析文件相同）",
+            })
+            continue
+        seen_hashes.add(file_hash)
+        # 目标文件名预分配：同名（内容不同）追加序号，保证每个源文件目标唯一
+        dest_fn = fname
+        if dest_fn.lower() in used_names:
+            stem, suffix = os.path.splitext(fname)
+            seq = 1
+            while f"{stem}_{seq}{suffix}".lower() in used_names:
+                seq += 1
+            dest_fn = f"{stem}_{seq}{suffix}"
+        used_names.add(dest_fn.lower())
+        parse_plans.append((fpath, dest_fn))
+    return parse_plans, skipped_files
+
+
 async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto") -> tuple:
     """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。
 
@@ -1571,22 +1665,15 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
             })
             return results, pending_parse_results
 
-        # 对每个解压文件执行解析（并行解析阶段 + 串行入库阶段）
+        # 解析规划：内容去重（跨嵌套层）+ 目标文件名预分配（防并行重名竞态）
+        parse_plans, skipped_files = _plan_archive_parse(extracted_files)
+
+        # 对每个规划文件执行解析（并行解析阶段 + 串行入库阶段）
         parse_tasks = []
-        skipped_files = []  # 扩展名不合规的文件
-        for fpath in extracted_files:
-            fname = os.path.basename(fpath)
-            try:
-                _validate_upload_extension(fname)
-            except UploadError as e:
-                skipped_files.append({
-                    "file": fname,
-                    "info": None,
-                    "error_info": f"压缩包内文件跳过: {e.error_info}",
-                })
-                continue
-            # 解析阶段：并行执行（受 _parse_semaphore 限流）
-            async def _parse_one(fp=fpath, fn=fname):
+        for fpath, dest_fn in parse_plans:
+            # 解析阶段：并行执行（受 _parse_semaphore 限流）；目标文件名已在规划阶段
+            # 预分配唯一，拷贝不再做检查-改名，天然无竞态
+            async def _parse_one(fp=fpath, fn=dest_fn):
                 async with _parse_semaphore:
                     # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
                     dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
@@ -1596,17 +1683,6 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                     dest_dir = os.path.dirname(dest_path)
                     if dest_dir and not os.path.exists(dest_dir):
                         os.makedirs(dest_dir, exist_ok=True)
-                    # 压缩包内不同目录可能存在同名文件：目标已存在且内容不同时追加序号，
-                    # 避免互相覆盖导致部分文件丢失（a.pdf → a_1.pdf）
-                    if os.path.exists(dest_path) and os.path.getsize(dest_path) != os.path.getsize(fp):
-                        stem, suffix = os.path.splitext(fn)
-                        seq = 1
-                        while True:
-                            fn = f"{stem}_{seq}{suffix}"
-                            dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
-                            if not os.path.exists(dest_path) or os.path.getsize(dest_path) == os.path.getsize(fp):
-                                break
-                            seq += 1
                     if os.path.abspath(fp) != os.path.abspath(dest_path):
                         shutil.copy2(fp, dest_path)
                     file_size = os.path.getsize(dest_path)

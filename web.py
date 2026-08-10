@@ -2385,7 +2385,7 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
     for fname in skipped_files:
         st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
 
-    for f in files_info:
+    for _idx, f in enumerate(files_info):
         fname = f.get("filename", "")
         if f.get("error_info"):
             st.error(f"`{fname}`：{f['error_info']}")
@@ -2405,15 +2405,16 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
                             st.caption("metadata")
                             st.json(ch.get("metadata"))
             # 每文件独立确认/取消入库按钮
+            # key 带序号保证唯一：压缩包内同名/乱码文件并存时避免 StreamlitDuplicateElementKey
             if task_id:
                 _c1, _c2 = st.columns(2)
                 with _c1:
                     if st.button("确认入库", type="primary", use_container_width=True,
-                                 key=f"confirm_{fname}"):
+                                 key=f"confirm_{_idx}_{fname}"):
                         _do_confirm_single(task_id, fname)
                 with _c2:
                     if st.button("取消入库", use_container_width=True,
-                                 key=f"cancel_{fname}"):
+                                 key=f"cancel_{_idx}_{fname}"):
                         _do_cancel_single(task_id, fname)
 
 
