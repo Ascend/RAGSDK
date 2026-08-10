@@ -2405,6 +2405,8 @@ async def test_query_llm(param: TestQueryLLMParam):
 
     与「测试后端连接」按钮定位一致：仅供前端在配置面板即时验证服务可达性，
     不影响任何入库/检索流程。成功返回 {"success": true}，失败返回 {"success": false, message}。
+    注意：前端传当前输入框值（可能只填 ip:port），必须先规范化再发起请求，
+    否则 RequestUtils 的 URL 校验（is_url_valid 要求 http(s):// 前缀）会直接失败。
     """
     try:
         if not param.service_url or not param.model_name:
@@ -2413,7 +2415,7 @@ async def test_query_llm(param: TestQueryLLMParam):
                 "message": "请先填写服务URL与模型名称",
             })
         llm = Text2TextLLM(
-            base_url=param.service_url,
+            base_url=normalize_service_url(param.service_url, "/v1/chat/completions"),
             model_name=param.model_name,
             token=param.token or CONFIG["token"],
             client_param=ClientParam(timeout=15, use_http=True),
@@ -2592,19 +2594,25 @@ class TestMineruParam(BaseModel):
 
 @app.post("/test_mineru")
 async def test_mineru(param: TestMineruParam):
-    """测试 MinerU 服务连通性：GET /tasks 探测。
+    """测试 MinerU 服务连通性：优先探测 GET /openapi.json，失败降级 GET /tasks。
 
-    MinerU 为 FastAPI 服务，/tasks 用于提交解析任务；GET 到未定义路径返回 404/405
-    也说明服务进程存活，因此响应码 <500 即判定服务可达。
+    MinerU 为 FastAPI 服务：/openapi.json 是 FastAPI 标准端点（默认挂载，返回 200），
+    是最干净的存活判定；仅当服务显式关闭了 openapi（404）时降级探测 /tasks
+    （任务接口仅支持 POST，GET 返回 405 也说明服务进程存活），响应码 <500 即判定可达。
     """
     try:
         if not param.service_url:
             return _test_response(False, "请先填写服务URL")
         url = normalize_service_url(param.service_url, "")
-        resp = await asyncio.to_thread(httpx.get, f"{url.rstrip('/')}/tasks", timeout=15)
-        if resp.status_code < 500:
-            return _test_response(True, f"连接成功，MinerU 服务可达（HTTP {resp.status_code}）")
-        return _test_response(False, f"服务返回错误（HTTP {resp.status_code}）：{resp.text[:200]}")
+        base = url.rstrip("/")
+        resp = await asyncio.to_thread(httpx.get, f"{base}/openapi.json", timeout=15)
+        if resp.status_code == 200:
+            return _test_response(True, "连接成功，MinerU 服务可用（HTTP 200）")
+        # 降级：openapi 未暴露，探测任务接口（405 也说明 FastAPI 服务存活）
+        resp2 = await asyncio.to_thread(httpx.get, f"{base}/tasks", timeout=15)
+        if resp2.status_code < 500:
+            return _test_response(True, f"连接成功，MinerU 服务可达（HTTP {resp2.status_code}）")
+        return _test_response(False, f"服务返回错误（HTTP {resp2.status_code}）：{resp2.text[:200]}")
     except httpx.ConnectError:
         return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
     except httpx.TimeoutException:
