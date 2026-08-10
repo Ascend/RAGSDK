@@ -1085,6 +1085,27 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     return None
 
 
+def _do_test_connection(endpoint: str, payload: dict) -> None:
+    """「测试后端连接」按钮统一处理：调用后端测试接口并展示结果。
+
+    传当前输入框值（未保存也可测试）；后端统一返回 {"success": bool, "message": str}。
+    """
+    with st.spinner("正在测试连接..."):
+        resp = request("POST", endpoint, json=payload, timeout=30)
+    if resp is None:
+        st.error("无法连接到后端服务，请检查后端地址")
+    else:
+        try:
+            data = resp.json()
+        except ValueError:
+            st.error(f"响应解析失败: {resp.text[:200]}")
+        else:
+            if data.get("success"):
+                st.success(data.get("message", "连接成功"))
+            else:
+                st.error(data.get("message", "连接失败"))
+
+
 def _load_knowledge_list():
     """从后端拉取知识库列表，存入 session_state。"""
     resp = request("POST", "/list_knowledge_bases", timeout=30)
@@ -1110,13 +1131,33 @@ def get_knowledge_name() -> str:
     return (st.session_state.get("knowledge_name") or "").strip()
 
 
+def _normalize_service_url(raw: str, default_path: str = "") -> str:
+    """将用户输入的 ip:port 形式补全为完整服务 URL（与后端 normalize_service_url 规则一致）。
+
+    - 未带 http(s):// 前缀时自动补 http://（如 "192.168.9.146:2025"）
+    - 仅 host:port（无路径部分）时追加 default_path（如 /v1/chat/completions）；
+      已含完整路径的输入原样保留（兼容存量完整 URL 配置）
+    """
+    url = (raw or "").strip()
+    if not url:
+        return url
+    if not url.startswith("http://") and not url.startswith("https://"):
+        url = "http://" + url
+    url = url.rstrip("/")
+    rest = url.split("://", 1)[1] if "://" in url else url
+    if "/" not in rest and default_path:
+        url = url + default_path
+    return url
+
+
 def _resolve_models_url(base_url: str) -> str:
     """将 OpenAI 兼容的服务地址（/v1/chat/completions、/v1/embeddings、/v1/rerank 等）
-    统一规整为查询模型列表的 /v1/models 端点。
+    统一规整为查询模型列表的 /v1/models 端点。支持只填 ip:port（自动补 http://）。
     """
-    url = (base_url or "").strip().rstrip("/")
+    url = _normalize_service_url(base_url)
     if not url:
         return ""
+    url = url.rstrip("/")
     # 已是 /v1/models 直接返回
     if url.endswith("/v1/models"):
         return url
@@ -1329,8 +1370,8 @@ with st.sidebar:
 
     st.divider()
 
-    # ==================== 配置面板1: LLM 模型配置 ====================
-    with st.expander('LLM 模型配置', expanded=False):
+    # ==================== 配置面板1: 抽取知识图谱模型配置（LLM） ====================
+    with st.expander('抽取知识图谱模型配置', expanded=False):
         # 初始化 LLM 配置缓存
         if "llm_configs" not in st.session_state:
             cfg = _get_config_cached()
@@ -1339,10 +1380,12 @@ with st.sidebar:
                 st.session_state["llm_configs"] = [{
                     "base_url": "http://192.168.9.146:2025/v1/chat/completions",
                     "model_name": "Llama3-8B-Chinese-Chat",
+                    "token": "",
                     "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
                 }]
 
-        st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。")
+        st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。"
+                   "服务URL 可只填 ip:port（如 192.168.9.146:2025），其余自动拼接。")
 
         updated_llm = []
         for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
@@ -1360,18 +1403,32 @@ with st.sidebar:
                 with c4:
                     tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{i}")
                     to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{i}")
+                token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                      value=llm_cfg.get("token", ""), key=f"llm_token_{i}")
+                # 测试后端连接按钮：传当前输入框值（未保存也可测试）
+                if st.button("测试后端连接", key=f"test_llm_{i}", use_container_width=True):
+                    if not url.strip() or not model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_llm", {
+                            "base_url": url.strip(),
+                            "model_name": model.strip(),
+                            "token": token.strip(),
+                        })
                 if len(st.session_state["llm_configs"]) > 1:
                     if st.button("删除此实例", key=f"del_llm_{i}"):
                         st.session_state["llm_configs"].pop(i)
                         st.rerun()
                 updated_llm.append({
-                    "base_url": url, "model_name": model,
+                    "base_url": _normalize_service_url(url, "/v1/chat/completions"),
+                    "model_name": model, "token": token,
                     "max_tokens": mt, "temperature": temp, "top_p": tp, "timeout": to,
                 })
 
         if st.button("+ 添加 LLM 实例", key="add_llm", use_container_width=True):
             st.session_state["llm_configs"].append({
                 "base_url": "http://", "model_name": "",
+                "token": "",
                 "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
             })
             st.rerun()
@@ -1414,36 +1471,23 @@ with st.sidebar:
         qllm_token = st.text_input("Token（留空使用全局 Token）", type="password",
                                    value=qc.get("token", ""), key="qllm_token")
 
-        # 测试连接按钮：传当前输入框值（未保存也可测试），与「测试后端连接」定位一致
-        if st.button("测试连接", key="test_qllm", use_container_width=True):
+        # 测试后端连接按钮：传当前输入框值（未保存也可测试），与其它模型服务配置面板一致
+        if st.button("测试后端连接", key="test_qllm", use_container_width=True):
             if not qllm_url.strip() or not qllm_model.strip():
                 st.error("请先填写服务URL与模型名称")
             else:
-                with st.spinner("正在测试连接..."):
-                    resp = request("POST", "/test_query_llm", json={
-                        "service_url": qllm_url.strip(),
-                        "model_name": qllm_model.strip(),
-                        "token": qllm_token.strip(),
-                    }, timeout=30)
-                if resp is None:
-                    st.error("无法连接到后端服务，请检查后端地址")
-                else:
-                    try:
-                        data = resp.json()
-                    except ValueError:
-                        st.error(f"响应解析失败: {resp.text[:200]}")
-                    else:
-                        if data.get("success"):
-                            st.success(data.get("message", "连接成功"))
-                        else:
-                            st.error(data.get("message", "连接失败"))
+                _do_test_connection("/test_query_llm", {
+                    "service_url": qllm_url.strip(),
+                    "model_name": qllm_model.strip(),
+                    "token": qllm_token.strip(),
+                })
 
         col_s2a, col_r2a = st.columns(2)
         with col_s2a:
             if st.button("保存配置", key="save_qllm", use_container_width=True):
                 data = {
                     "enabled": qllm_enabled,
-                    "service_url": qllm_url.strip(),
+                    "service_url": _normalize_service_url(qllm_url.strip(), "/v1/chat/completions"),
                     "model_name": qllm_model.strip(),
                     "token": qllm_token.strip(),
                 }
@@ -1474,19 +1518,41 @@ with st.sidebar:
         st.caption("Reranker")
         rr_url = st.text_input("服务URL", value=st.session_state.get("rerank_config", {}).get("url", ""), key="rr_url")
         rr_model = st.text_input("模型名称", value=st.session_state.get("rerank_config", {}).get("model_name", ""), key="rr_model")
+        rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                 value=st.session_state.get("rerank_config", {}).get("token", ""), key="rr_token")
+        if st.button("测试后端连接", key="test_rr", use_container_width=True):
+            if not rr_url.strip() or not rr_model.strip():
+                st.error("请先填写服务URL与模型名称")
+            else:
+                _do_test_connection("/test_reranker", {
+                    "url": rr_url.strip(), "model_name": rr_model.strip(), "token": rr_token.strip(),
+                })
 
         st.caption("Embedding")
         emb_url = st.text_input("服务URL", value=st.session_state.get("emb_config", {}).get("url", ""), key="emb_url")
         emb_model = st.text_input("模型名称", value=st.session_state.get("emb_config", {}).get("model_name", ""), key="emb_model")
+        emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                  value=st.session_state.get("emb_config", {}).get("token", ""), key="emb_token")
+        if st.button("测试后端连接", key="test_emb", use_container_width=True):
+            if not emb_url.strip() or not emb_model.strip():
+                st.error("请先填写服务URL与模型名称")
+            else:
+                _do_test_connection("/test_embedding", {
+                    "url": emb_url.strip(), "model_name": emb_model.strip(), "token": emb_token.strip(),
+                })
 
         col_s2, col_r2 = st.columns(2)
         with col_s2:
             if st.button("保存配置", key="save_emb", use_container_width=True):
-                resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {"url": rr_url, "model_name": rr_model}}, timeout=30)
-                resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {"url": emb_url, "model_name": emb_model}}, timeout=30)
+                resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {
+                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
+                    "model_name": rr_model, "token": rr_token}}, timeout=30)
+                resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {
+                    "url": _normalize_service_url(emb_url, "/v1/embeddings"),
+                    "model_name": emb_model, "token": emb_token}}, timeout=30)
                 if resp1 and resp2 and resp1.status_code < 300 and resp2.status_code < 300:
-                    st.session_state["rerank_config"] = {"url": rr_url, "model_name": rr_model}
-                    st.session_state["emb_config"] = {"url": emb_url, "model_name": emb_model}
+                    st.session_state["rerank_config"] = {"url": rr_url, "model_name": rr_model, "token": rr_token}
+                    st.session_state["emb_config"] = {"url": emb_url, "model_name": emb_model, "token": emb_token}
                     st.success("已保存")
                 else:
                     st.error("保存失败")
@@ -1511,6 +1577,11 @@ with st.sidebar:
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
         parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key="parser_url")
         output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key="output_dir")
+        if st.button("测试后端连接", key="test_mineru", use_container_width=True):
+            if not parser_url.strip():
+                st.error("请先填写服务URL")
+            else:
+                _do_test_connection("/test_mineru", {"service_url": parser_url.strip()})
         st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
 
         st.caption("VLM 推理")
@@ -1528,15 +1599,25 @@ with st.sidebar:
         with c6:
             vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key="vlm_temp")
         vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key="vlm_to")
+        vlm_token = st.text_input("Token（留空不携带鉴权头）", type="password",
+                                  value=mm.get("vlm_token", ""), key="vlm_token")
+        if st.button("测试后端连接", key="test_vlm", use_container_width=True):
+            if not vlm_url.strip() or not vlm_model.strip():
+                st.error("请先填写服务URL与模型名称")
+            else:
+                _do_test_connection("/test_vlm", {
+                    "service_url": vlm_url.strip(), "model_name": vlm_model.strip(), "token": vlm_token.strip(),
+                })
 
         col_s3, col_r3 = st.columns(2)
         with col_s3:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
-                    "parser_server": parser_url,
+                    "parser_server": _normalize_service_url(parser_url, ""),
                     "output_folder": output_dir,
-                    "vlm_servers": [[vlm_url]] if vlm_url else (mm.get("vlm_servers") or []),
+                    "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else (mm.get("vlm_servers") or []),
                     "vlm_model_name": vlm_model,
+                    "vlm_token": vlm_token,
                     "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
                 }
                 resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
@@ -1565,6 +1646,16 @@ with st.sidebar:
             ac.get("service_url", ""), ac.get("model_name", ""),
             key_prefix="audio",
         )
+        audio_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                    value=ac.get("token", ""), key="audio_token")
+        if st.button("测试后端连接", key="test_audio", use_container_width=True):
+            if not audio_url.strip() or not audio_model.strip():
+                st.error("请先填写服务URL与模型名称")
+            else:
+                _do_test_connection("/test_audio", {
+                    "service_url": audio_url.strip(), "model_name": audio_model.strip(),
+                    "token": audio_token.strip(),
+                })
         # ASR 推理参数（与 VLM 推理区布局一致；max_tokens 上限受 Qwen3-ASR
         # max_model_len=8192 约束，后端已钳制 ≤2048，输入框范围保持一致。
         # value 同样钳制，避免存量配置（如旧版持久化的 8192）导致
@@ -1587,8 +1678,9 @@ with st.sidebar:
             if st.button("保存音频配置", key="save_audio", use_container_width=True):
                 data = {
                     "enabled": audio_enabled,
-                    "service_url": audio_url,
+                    "service_url": _normalize_service_url(audio_url, "/v1/chat/completions"),
                     "model_name": audio_model,
+                    "token": audio_token,
                     "max_tokens": audio_mt,
                     "temperature": audio_temp,
                     "timeout": audio_to,
@@ -1608,7 +1700,7 @@ with st.sidebar:
                 # 清除配置缓存（与其它面板恢复默认一致），否则 rerun 后仍读到旧值
                 st.session_state.pop("_init_config", None)
                 # 清除本面板 widget 状态，使输入框立即回显默认值（避免显示旧值造成误解）
-                for _k in ("audio_enabled", "audio_url", "audio_model",
+                for _k in ("audio_enabled", "audio_url", "audio_model", "audio_token",
                            "audio_mt", "audio_temp", "audio_to"):
                     st.session_state.pop(_k, None)
                 st.rerun()

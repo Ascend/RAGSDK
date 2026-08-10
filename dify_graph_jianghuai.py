@@ -46,7 +46,7 @@ from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, Mark
     XlsxLoader, PdfLoader, AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
-from mx_rag.graphrag.config_manager import ConfigManager, \
+from mx_rag.graphrag.config_manager import ConfigManager, normalize_service_url, \
     QUERY_ENTITY_EXACT_PROMPT_DEFAULT, TEXT_RAG_TEMPLATE_DEFAULT
 
 import sys
@@ -138,7 +138,8 @@ def get_embedding():
     # 检索场景 embed_query 单文本不受影响。
     return TEIEmbedding(url=emb_cfg["url"],
                         client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                        token=CONFIG["token"], model_name=emb_cfg["model_name"])
+                        token=emb_cfg.get("token") or CONFIG["token"],
+                        model_name=emb_cfg["model_name"])
 
 # 获取向量模型对象
 def get_embedding_dim():
@@ -153,7 +154,8 @@ def get_reranker():
     _log_config_if_changed("Reranker 配置生效",
                            {"url": rerank_cfg["url"], "model_name": rerank_cfg["model_name"]})
     return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
-                        token=CONFIG["token"], model_name=rerank_cfg["model_name"])
+                        token=rerank_cfg.get("token") or CONFIG["token"],
+                        model_name=rerank_cfg["model_name"])
 
 def get_llms():
     """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
@@ -175,7 +177,7 @@ def get_llms():
                 top_p=llm_config["top_p"]
             ),
             client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
-            token=CONFIG["token"]
+            token=llm_config.get("token") or CONFIG["token"]
         )
         llms.append(llm)
     return llms
@@ -481,6 +483,7 @@ def _get_multimodal_config():
         parser_server=mm_cfg["parser_server"],
         vlm_servers=mm_cfg["vlm_servers"],
         vlm_model_name=mm_cfg["vlm_model_name"],
+        vlm_token=mm_cfg.get("vlm_token", ""),
         output_folder=output_folder,
         merge_type=mm_cfg.get("merge_type", "replace"),
         # 以下为可选配置项，若 CONFIG 未设置则使用 MultimodalConfig 默认值
@@ -1260,6 +1263,7 @@ async def _process_audio_to_documents(file_path: str, file_size: int) -> str:
         vlm = AudioTextLLM(
             base_url=service_url,
             model_name=model_name,
+            token=audio_cfg.get("token") or CONFIG["token"],
             client_param=ClientParam(use_http=True, timeout=asr_timeout),
             llm_config=LLMParameterConfig(
                 max_tokens=asr_max_tokens,
@@ -1323,6 +1327,7 @@ ARCHIVE_EXTENSIONS = {".zip", ".tar", ".gz", ".tgz"}
 # 压缩包安全限制：文件数上限、解压后总大小上限、嵌套深度
 MAX_ARCHIVE_FILE_COUNT = 500
 MAX_ARCHIVE_TOTAL_SIZE = 2 * 1024 * 1024 * 1024  # 2GB
+MAX_ARCHIVE_DEPTH = 3  # 嵌套压缩包最大解压层数（防 zip bomb 递归）
 
 # 诊断日志：启动时打印上传白名单，确认新代码已加载（用于排查 zip 被拒问题）
 logger.info(f"[DIAG] _UPLOAD_ALLOWED_EXTENSIONS loaded {len(_UPLOAD_ALLOWED_EXTENSIONS)} extensions: "
@@ -1395,63 +1400,130 @@ def _is_archive_file(filename: str) -> bool:
     return result
 
 
-def _safe_extract_zip(archive_path: str, dest_dir: str):
-    """安全解压 ZIP：校验文件数、总大小、防路径穿越。"""
+def _safe_extract_zip(archive_path: str, dest_dir: str, stats: dict = None):
+    """安全解压 ZIP：校验文件数、总大小（跨层累计）、防路径穿越。
+
+    嵌套压缩包成员同样提取（不再跳过），由 _recursive_extract 递归解压。
+    stats: 跨层累计统计 {"file_count": int, "total_size": int}，None 时本层独立校验。
+    """
+    stats = stats or {"file_count": 0, "total_size": 0}
     with zipfile.ZipFile(archive_path, "r") as zf:
         members = zf.infolist()
-        if len(members) > MAX_ARCHIVE_FILE_COUNT:
+        if stats["file_count"] + len(members) > MAX_ARCHIVE_FILE_COUNT:
             raise UploadError(
                 HTTPStatus.BAD_REQUEST,
                 f"压缩包文件数超限（>{MAX_ARCHIVE_FILE_COUNT}）",
             )
         total_size = sum(m.file_size for m in members)
-        if total_size > MAX_ARCHIVE_TOTAL_SIZE:
+        if stats["total_size"] + total_size > MAX_ARCHIVE_TOTAL_SIZE:
             raise UploadError(
                 HTTPStatus.BAD_REQUEST,
                 "压缩包解压后总大小超限（>2GB）",
             )
+        stats["file_count"] += len(members)
+        stats["total_size"] += total_size
         for member in members:
             # 防路径穿越：跳过绝对路径和 .. 逃逸
             member_path = os.path.normpath(member.filename)
             if member_path.startswith("..") or os.path.isabs(member_path):
                 logger.warning(f"跳过可疑路径的压缩包成员: {member.filename}")
                 continue
-            # 禁止嵌套压缩包（防 zip bomb 递归）
-            if _is_archive_file(member.filename):
-                logger.warning(f"跳过嵌套压缩包成员: {member.filename}")
-                continue
             zf.extract(member, dest_dir)
 
 
-def _safe_extract_tar(archive_path: str, dest_dir: str):
-    """安全解压 TAR/TAR.GZ：校验文件数、总大小、防路径穿越。"""
+def _safe_extract_tar(archive_path: str, dest_dir: str, stats: dict = None):
+    """安全解压 TAR/TAR.GZ：校验文件数、总大小（跨层累计）、防路径穿越。
+
+    嵌套压缩包成员同样提取（不再跳过），由 _recursive_extract 递归解压。
+    stats: 跨层累计统计 {"file_count": int, "total_size": int}，None 时本层独立校验。
+    """
+    stats = stats or {"file_count": 0, "total_size": 0}
     with tarfile.open(archive_path, "r:*") as tf:
         members = tf.getmembers()
-        if len(members) > MAX_ARCHIVE_FILE_COUNT:
+        if stats["file_count"] + len(members) > MAX_ARCHIVE_FILE_COUNT:
             raise UploadError(
                 HTTPStatus.BAD_REQUEST,
                 f"压缩包文件数超限（>{MAX_ARCHIVE_FILE_COUNT}）",
             )
         total_size = sum(m.size for m in members if m.isfile())
-        if total_size > MAX_ARCHIVE_TOTAL_SIZE:
+        if stats["total_size"] + total_size > MAX_ARCHIVE_TOTAL_SIZE:
             raise UploadError(
                 HTTPStatus.BAD_REQUEST,
                 "压缩包解压后总大小超限（>2GB）",
             )
+        stats["file_count"] += len(members)
+        stats["total_size"] += total_size
         for member in members:
             # 防路径穿越
             member_path = os.path.normpath(member.name)
             if member_path.startswith("..") or os.path.isabs(member_path):
                 logger.warning(f"跳过可疑路径的压缩包成员: {member.name}")
                 continue
-            # 禁止嵌套压缩包
-            if _is_archive_file(member.name):
-                logger.warning(f"跳过嵌套压缩包成员: {member.name}")
-                continue
             try:
                 tf.extract(member, dest_dir)
             except Exception as e:
                 logger.warning(f"解压成员 {member.name} 失败: {e}")
+
+
+def _recursive_extract(archive_path: str, dest_dir: str, depth: int = 0, stats: dict = None):
+    """递归解压压缩包：支持嵌套压缩包与目录结构，安全限制跨层累计生效。
+
+    - 解压后扫描新出现的压缩包文件，逐个递归解压到其所在目录（保持目录结构），
+      递归完成后删除嵌套压缩包文件，避免其被当作普通文件收集
+    - stats["seen"] 记录已处理过的压缩包绝对路径：外层压缩包自身常驻解压目录，
+      内层扫描会再次发现它（同一路径的副本），命中 seen 直接删除跳过，防互相发现死循环
+    - 深度上限 MAX_ARCHIVE_DEPTH 兜底（如不同路径的深层嵌套）
+    - stats: 跨层累计 {"file_count", "total_size", "seen"}，各层共享同一统计
+    """
+    stats = stats or {"file_count": 0, "total_size": 0, "seen": set()}
+    if depth > MAX_ARCHIVE_DEPTH:
+        raise UploadError(
+            HTTPStatus.BAD_REQUEST,
+            f"压缩包嵌套层级过深（>{MAX_ARCHIVE_DEPTH} 层），已停止解压",
+        )
+    stats["seen"].add(os.path.abspath(archive_path))
+    archive_ext = Path(archive_path).suffix.lower()
+    if archive_ext == ".zip":
+        _safe_extract_zip(archive_path, dest_dir, stats)
+    elif archive_ext in (".tar", ".tgz"):
+        _safe_extract_tar(archive_path, dest_dir, stats)
+    elif archive_ext == ".gz":
+        # .gz 可能是 .tar.gz 或普通 gzip 单文件
+        try:
+            _safe_extract_tar(archive_path, dest_dir, stats)
+        except tarfile.ReadError:
+            logger.info(f"not a tar.gz, trying plain gzip decompress: {archive_path}")
+            import gzip
+            inner_name = Path(archive_path).stem  # 去掉 .gz 后缀
+            inner_path = os.path.join(dest_dir, inner_name)
+            with gzip.open(archive_path, "rb") as gz_f:
+                with open(inner_path, "wb") as out_f:
+                    out_f.write(gz_f.read())
+            stats["file_count"] += 1
+            stats["total_size"] += os.path.getsize(inner_path)
+            if stats["total_size"] > MAX_ARCHIVE_TOTAL_SIZE:
+                raise UploadError(HTTPStatus.BAD_REQUEST, "压缩包解压后总大小超限（>2GB）")
+    else:
+        raise UploadError(HTTPStatus.BAD_REQUEST, f"不支持的压缩包格式: {archive_ext}")
+
+    # 扫描解压目录中的压缩包文件，逐个递归解压（保持目录结构）；
+    # 已处理过的（含当前压缩包自身及其同路径副本）由 seen 机制删除跳过
+    nested_archives = []
+    for root, dirs, files in os.walk(dest_dir):
+        for fname in sorted(files):
+            fpath = os.path.join(root, fname)
+            if _is_archive_file(fname):
+                nested_archives.append(fpath)
+    for nested_path in nested_archives:
+        if os.path.abspath(nested_path) in stats["seen"]:
+            # 已处理过的压缩包（自身副本/外层包被内层扫描再次发现），删除避免误收集
+            if os.path.exists(nested_path):
+                os.remove(nested_path)
+            continue
+        _recursive_extract(nested_path, os.path.dirname(nested_path), depth + 1, stats)
+        # 解压完成后删除嵌套压缩包，避免其被当作普通文件收集
+        if os.path.exists(nested_path):
+            os.remove(nested_path)
 
 
 async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto") -> tuple:
@@ -1465,8 +1537,6 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
         (results, pending_parse_results)：results 为展示用结果列表（含压缩包头部信息）；
         pending_parse_results 为待入库的 parse_result 列表（manual 模式非空，auto 模式为空）。
     """
-    archive_ext = Path(file.filename).suffix.lower()
-    # 构造临时解压目录
     archive_stem = Path(file.filename).stem
     temp_dir = os.path.join(upload_file_dir, "_temp_archive", archive_stem)
     os.makedirs(temp_dir, exist_ok=True)
@@ -1481,26 +1551,10 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
     results = []
     pending_parse_results = []
     try:
-        # 安全校验 + 解压
-        if archive_ext == ".zip":
-            _safe_extract_zip(archive_path, temp_dir)
-        elif archive_ext in (".tar", ".tgz"):
-            _safe_extract_tar(archive_path, temp_dir)
-        elif archive_ext == ".gz":
-            # .gz 可能是 .tar.gz 或普通 gzip 单文件
-            try:
-                _safe_extract_tar(archive_path, temp_dir)
-            except tarfile.ReadError:
-                # 非 tar.gz，尝试普通 gzip 解压
-                logger.info(f"not a tar.gz, trying plain gzip decompress: {file.filename}")
-                import gzip
-                inner_name = Path(file.filename).stem  # 去掉 .gz 后缀
-                inner_path = os.path.join(temp_dir, inner_name)
-                with gzip.open(archive_path, "rb") as gz_f:
-                    with open(inner_path, "wb") as out_f:
-                        out_f.write(gz_f.read())
+        # 安全校验 + 递归解压（支持嵌套压缩包与目录结构，安全限制跨层累计）
+        _recursive_extract(archive_path, temp_dir, 0)
 
-        # 遍历解压后的文件（排除压缩包本身）
+        # 遍历解压后的文件（排除压缩包本身；嵌套压缩包已被递归解压并删除）
         extracted_files = []
         for root, dirs, files in os.walk(temp_dir):
             for fname in sorted(files):
@@ -1542,6 +1596,17 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                     dest_dir = os.path.dirname(dest_path)
                     if dest_dir and not os.path.exists(dest_dir):
                         os.makedirs(dest_dir, exist_ok=True)
+                    # 压缩包内不同目录可能存在同名文件：目标已存在且内容不同时追加序号，
+                    # 避免互相覆盖导致部分文件丢失（a.pdf → a_1.pdf）
+                    if os.path.exists(dest_path) and os.path.getsize(dest_path) != os.path.getsize(fp):
+                        stem, suffix = os.path.splitext(fn)
+                        seq = 1
+                        while True:
+                            fn = f"{stem}_{seq}{suffix}"
+                            dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
+                            if not os.path.exists(dest_path) or os.path.getsize(dest_path) == os.path.getsize(fp):
+                                break
+                            seq += 1
                     if os.path.abspath(fp) != os.path.abspath(dest_path):
                         shutil.copy2(fp, dest_path)
                     file_size = os.path.getsize(dest_path)
@@ -2367,6 +2432,186 @@ async def test_query_llm(param: TestQueryLLMParam):
     except Exception as e:
         logger.error(f"test query llm failed: {e}")
         return JSONResponse(content={"success": False, "message": f"连接失败: {str(e)[:200]}"})
+
+
+def _test_response(success: bool, message: str) -> JSONResponse:
+    """测试连接接口的统一响应包装：{"success": bool, "message": str}。"""
+    return JSONResponse(content={"success": success, "message": message})
+
+
+class TestLlmParam(BaseModel):
+    """LLM 服务连通性测试参数（前端传当前输入框值，未保存也可测试）。"""
+    base_url: str
+    model_name: str
+    token: Optional[str] = ""
+
+
+@app.post("/test_llm")
+async def test_llm(param: TestLlmParam):
+    """测试 LLM 服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求（同 /test_query_llm 模式）。"""
+    try:
+        if not param.base_url or not param.model_name:
+            return _test_response(False, "请先填写服务URL与模型名称")
+        base_url = normalize_service_url(param.base_url, "/v1/chat/completions")
+        llm = Text2TextLLM(
+            base_url=base_url,
+            model_name=param.model_name,
+            token=param.token or CONFIG["token"],
+            client_param=ClientParam(timeout=15, use_http=True),
+            llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
+        )
+        resp = llm.chat("ping", llm_config=llm.llm_config)
+        if resp:
+            return _test_response(True, f"连接成功，模型已响应（{len(resp)} 字符）")
+        return _test_response(False, "服务可达但模型无响应，请检查模型名称、token 与接口路径")
+    except Exception as e:
+        logger.error(f"test llm failed: {e}")
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
+
+
+class TestRerankerParam(BaseModel):
+    """Reranker 服务连通性测试参数。"""
+    url: str
+    model_name: str
+    token: Optional[str] = ""
+
+
+@app.post("/test_reranker")
+async def test_reranker(param: TestRerankerParam):
+    """测试 Reranker 服务连通性：最小 rerank 调用验证。"""
+    try:
+        if not param.url or not param.model_name:
+            return _test_response(False, "请先填写服务URL与模型名称")
+        url = normalize_service_url(param.url, "/v1/rerank")
+        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=15, use_http=True),
+                               token=param.token or CONFIG["token"], model_name=param.model_name)
+        scores = reranker.rerank("ping", ["ping"], batch_size=1)
+        if len(scores) > 0:
+            return _test_response(True, "连接成功，Reranker 服务正常（已重排 1 个文本）")
+        return _test_response(False, "服务可达但返回为空，请检查模型名称、token 与接口路径")
+    except Exception as e:
+        logger.error(f"test reranker failed: {e}")
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
+
+
+class TestEmbeddingParam(BaseModel):
+    """Embedding 服务连通性测试参数。"""
+    url: str
+    model_name: str
+    token: Optional[str] = ""
+
+
+@app.post("/test_embedding")
+async def test_embedding(param: TestEmbeddingParam):
+    """测试 Embedding 服务连通性：最小 embed_query 调用验证。"""
+    try:
+        if not param.url or not param.model_name:
+            return _test_response(False, "请先填写服务URL与模型名称")
+        url = normalize_service_url(param.url, "/v1/embeddings")
+        emb = TEIEmbedding(url=url, client_param=ClientParam(timeout=15, use_http=True,
+                                                             response_limit_size=10 * MB),
+                           token=param.token or CONFIG["token"], model_name=param.model_name)
+        vec = emb.embed_query("ping")
+        if vec:
+            return _test_response(True, f"连接成功，Embedding 服务正常（向量维度 {len(vec)}）")
+        return _test_response(False, "服务可达但返回为空，请检查模型名称、token 与接口路径")
+    except Exception as e:
+        logger.error(f"test embedding failed: {e}")
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
+
+
+async def _probe_openai_compatible(base_url: str, token: str, service_name: str) -> JSONResponse:
+    """探测 OpenAI 兼容服务（GET /v1/models）：VLM / 音频 ASR 共用。
+
+    vLLM 等 OpenAI 兼容服务均支持 /v1/models；无法携带音频/图片内容做最小真实调用，
+    因此以模型列表探测验证「服务可达 + 模型列表可返回」，失败时给出具体原因。
+    """
+    url = normalize_service_url(base_url, "/v1/chat/completions")
+    base = url.rsplit("/v1", 1)[0] if "/v1" in url else url
+    headers = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        resp = await asyncio.to_thread(httpx.get, f"{base}/v1/models", headers=headers, timeout=15)
+        if resp.status_code < 300:
+            data = resp.json()
+            items = data.get("data", []) if isinstance(data, dict) else []
+            names = []
+            for it in items:
+                if isinstance(it, dict):
+                    n = it.get("id") or it.get("model") or it.get("name")
+                    if n:
+                        names.append(str(n))
+            names_str = ", ".join(names[:5]) if names else "未返回模型列表"
+            return _test_response(True, f"连接成功，{service_name} 服务可用"
+                                        f"（HTTP {resp.status_code}，模型：{names_str}）")
+        return _test_response(False, f"服务可达但返回错误（HTTP {resp.status_code}）：{resp.text[:200]}")
+    except httpx.ConnectError:
+        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
+    except httpx.TimeoutException:
+        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
+    except Exception as e:
+        logger.error(f"probe openai compatible service failed: {e}")
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
+
+
+class TestVlmParam(BaseModel):
+    """VLM 服务连通性测试参数。"""
+    service_url: str
+    model_name: str
+    token: Optional[str] = ""
+
+
+@app.post("/test_vlm")
+async def test_vlm(param: TestVlmParam):
+    """测试 VLM 服务连通性：GET /v1/models 探测（vLLM OpenAI 兼容服务）。"""
+    if not param.service_url or not param.model_name:
+        return _test_response(False, "请先填写服务URL与模型名称")
+    return await _probe_openai_compatible(param.service_url, param.token, "VLM")
+
+
+class TestAudioParam(BaseModel):
+    """音频解析（ASR）服务连通性测试参数。"""
+    service_url: str
+    model_name: str
+    token: Optional[str] = ""
+
+
+@app.post("/test_audio")
+async def test_audio(param: TestAudioParam):
+    """测试音频解析（ASR）服务连通性：GET /v1/models 探测。"""
+    if not param.service_url or not param.model_name:
+        return _test_response(False, "请先填写服务URL与模型名称")
+    return await _probe_openai_compatible(param.service_url, param.token, "音频解析")
+
+
+class TestMineruParam(BaseModel):
+    """MinerU 解析服务连通性测试参数。"""
+    service_url: str
+
+
+@app.post("/test_mineru")
+async def test_mineru(param: TestMineruParam):
+    """测试 MinerU 服务连通性：GET /tasks 探测。
+
+    MinerU 为 FastAPI 服务，/tasks 用于提交解析任务；GET 到未定义路径返回 404/405
+    也说明服务进程存活，因此响应码 <500 即判定服务可达。
+    """
+    try:
+        if not param.service_url:
+            return _test_response(False, "请先填写服务URL")
+        url = normalize_service_url(param.service_url, "")
+        resp = await asyncio.to_thread(httpx.get, f"{url.rstrip('/')}/tasks", timeout=15)
+        if resp.status_code < 500:
+            return _test_response(True, f"连接成功，MinerU 服务可达（HTTP {resp.status_code}）")
+        return _test_response(False, f"服务返回错误（HTTP {resp.status_code}）：{resp.text[:200]}")
+    except httpx.ConnectError:
+        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
+    except httpx.TimeoutException:
+        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
+    except Exception as e:
+        logger.error(f"test mineru failed: {e}")
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
 
 
 @app.post("/graph_query")

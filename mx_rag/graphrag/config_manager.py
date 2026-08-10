@@ -29,10 +29,12 @@ from loguru import logger
 # ======================== 默认配置 (Default Configurations) ========================
 
 # —— LLM 模型默认配置（List[Dict]，支持多实例） ——
+# token 留空时后端使用全局 CONFIG["token"]（与 query_llm 语义一致）
 DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
     {
         "base_url": "http://192.168.9.146:2025/v1/chat/completions",
         "model_name": "Llama3-8B-Chinese-Chat",
+        "token": "",
         "max_tokens": 8192,
         "temperature": 0.01,
         "top_p": 0.9,
@@ -41,6 +43,7 @@ DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
     {
         "base_url": "http://192.168.9.146:1025/v1/chat/completions",
         "model_name": "Llama3-8B-Chinese-Chat",
+        "token": "",
         "max_tokens": 8192,
         "temperature": 0.01,
         "top_p": 0.9,
@@ -49,15 +52,19 @@ DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
 ]
 
 # —— Reranker 默认配置 ——
+# token 留空时后端使用全局 CONFIG["token"]
 DEFAULT_RERANKER_CONFIG: Dict[str, str] = {
     "url": "http://192.168.9.146:9124/v1/rerank",
     "model_name": "bge-reranker-large",
+    "token": "",
 }
 
 # —— Embedding 默认配置 ——
+# token 留空时后端使用全局 CONFIG["token"]
 DEFAULT_EMBEDDING_CONFIG: Dict[str, str] = {
     "url": "http://192.168.9.146:9123/v1/embeddings",
     "model_name": "bge-large-zh-v1.5",
+    "token": "",
 }
 
 # —— 多模态解析默认配置 ——
@@ -72,6 +79,7 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     "vlm_timeout": 300,
     "image_parser": "mineru",  # 内部配置：独立图片文件的解析引擎（mineru/vlm），仅后端使用，前端不暴露
     "output_folder": "./multimodal_output",
+    "vlm_token": "",  # VLM 服务 token（留空不使用 Authorization 头；适配第三方 API 鉴权）
 }
 
 # —— 视频处理服务默认配置（List[Dict]，支持多实例并发） ——
@@ -105,6 +113,7 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "service_url": "http://192.168.13.113:9090/v1/chat/completions",
     "model_name": "Qwen3-ASR-1.7B",
+    "token": "",  # 留空时后端使用全局 CONFIG["token"]
     # 单次请求转写的音频片段数（每个片段默认 10s）
     "batch_size": 5,
     "segment_duration": 10.0,
@@ -208,7 +217,80 @@ _VALIDATORS: Dict[str, Any] = {
     "batch_size": lambda v: isinstance(v, int) and 1 <= v <= 32,
     "segment_duration": lambda v: isinstance(v, (int, float)) and 1.0 <= v <= 600.0,
     "overlap_duration": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 300.0,
+    # token 允许为空串（留空使用全局 token），非空时仅限制长度
+    "token": lambda v: isinstance(v, str) and len(v) <= 128,
 }
+
+# ======================== 服务 URL 规范化 ========================
+
+# 各 section 的 URL 字段与默认补全路径（用户可只填 ip:port，剩余由代码拼接）
+# default_path 为空表示该服务地址不含路径（如 MinerU / 视频服务，仅 host:port）
+_NORMALIZE_RULES: Dict[str, Dict[str, str]] = {
+    "llm": {"base_url": "/v1/chat/completions"},
+    "query_llm": {"service_url": "/v1/chat/completions"},
+    "audio": {"service_url": "/v1/chat/completions"},
+    "reranker": {"url": "/v1/rerank"},
+    "embedding": {"url": "/v1/embeddings"},
+    "multimodal": {"parser_server": "", "vlm_servers": "/v1/chat/completions"},
+    "video": {"service_url": ""},
+}
+
+
+def normalize_service_url(raw: str, default_path: str = "") -> str:
+    """将用户输入的 ip:port 形式补全为完整服务 URL。
+
+    规则：
+      - 未带 http(s):// 前缀时自动补 http://（如 "192.168.9.146:2025"）
+      - 去除尾部斜杠
+      - 仅 host:port（无路径部分）时追加 default_path（如 /v1/chat/completions）；
+        已含完整路径的输入原样保留（兼容存量完整 URL 配置）
+
+    Examples:
+      normalize_service_url("192.168.9.146:2025", "/v1/chat/completions")
+        -> "http://192.168.9.146:2025/v1/chat/completions"
+      normalize_service_url("http://192.168.9.146:9124/v1/rerank") -> 原样
+      normalize_service_url("192.168.9.146:8382") -> "http://192.168.9.146:8382"
+    """
+    url = (raw or "").strip()
+    if not url:
+        return url
+    if not url.startswith("http://") and not url.startswith("https://"):
+        url = "http://" + url
+    url = url.rstrip("/")
+    rest = url.split("://", 1)[1] if "://" in url else url
+    if "/" not in rest and default_path:
+        url = url + default_path
+    return url
+
+
+def _normalize_section_urls(section: str, data: Any) -> Any:
+    """按 section 规则规范化 URL 字段（原地修改 data 并返回）。
+
+    - llm/video 为 list：逐实例规范化；其余为 dict
+    - multimodal.vlm_servers 为 List[List[str]]：逐地址规范化
+    """
+    rules = _NORMALIZE_RULES.get(section)
+    if not rules:
+        return data
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                for field, default_path in rules.items():
+                    if field in item:
+                        item[field] = normalize_service_url(item[field], default_path)
+        return data
+    if isinstance(data, dict):
+        for field, default_path in rules.items():
+            if field not in data:
+                continue
+            if field == "vlm_servers":
+                data[field] = [
+                    [normalize_service_url(addr, default_path) for addr in round_servers]
+                    for round_servers in data[field]
+                ]
+            else:
+                data[field] = normalize_service_url(data[field], default_path)
+    return data
 
 # ======================== ConfigManager 主类 ========================
 
@@ -305,6 +387,9 @@ class ConfigManager:
             current = self.load_runtime_config()
             current[section] = data
 
+            # 服务 URL 规范化：用户只填 ip:port 时补全协议与路径（如 /v1/chat/completions）
+            _normalize_section_urls(section, current[section])
+
             # 校验
             self._validate_runtime(current, section)
 
@@ -371,17 +456,20 @@ class ConfigManager:
                     validator = _VALIDATORS.get(field)
                     if validator and not validator(llm_cfg[field]):
                         raise ValueError(f"llm[{idx}].{field} 值不合法: {llm_cfg[field]}")
+                # token 为可选字段（存量配置可能缺失），存在时校验
+                if "token" in llm_cfg and not _VALIDATORS["token"](llm_cfg["token"]):
+                    raise ValueError(f"llm[{idx}].token 值不合法（长度≤128）")
 
         elif section == "reranker":
             cfg = config.get("reranker", {})
-            for field in ["url", "model_name"]:
+            for field in ["url", "model_name", "token"]:
                 validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
                 if validator and not validator(cfg.get(field, "")):
                     raise ValueError(f"reranker.{field} 值不合法: {cfg.get(field)}")
 
         elif section == "embedding":
             cfg = config.get("embedding", {})
-            for field in ["url", "model_name"]:
+            for field in ["url", "model_name", "token"]:
                 validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
                 if validator and not validator(cfg.get(field, "")):
                     raise ValueError(f"embedding.{field} 值不合法: {cfg.get(field)}")
@@ -408,6 +496,9 @@ class ConfigManager:
                     validator = _VALIDATORS.get(vname)
                     if validator and not validator(val):
                         raise ValueError(f"multimodal.{field} 值不合法: {val}")
+            # vlm_token 为可选字段，存在时校验（留空表示不使用 Authorization 头）
+            if "vlm_token" in mm and not _VALIDATORS["token"](mm["vlm_token"]):
+                raise ValueError("multimodal.vlm_token 值不合法（长度≤128）")
 
         elif section == "video":
             video_list = config.get("video", [])
@@ -429,7 +520,7 @@ class ConfigManager:
             ac = config.get("audio", {})
             if not isinstance(ac, dict):
                 raise ValueError("audio 必须为字典")
-            for field in ["service_url", "model_name"]:
+            for field in ["service_url", "model_name", "token"]:
                 validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
                 if validator and not validator(ac.get(field, "")):
                     raise ValueError(f"audio.{field} 格式不合法: {ac.get(field)}")

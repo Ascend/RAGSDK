@@ -67,6 +67,8 @@ class AudioTextLLM(LLM):
     model_name: str = Field(min_length=1, max_length=MAX_MODEL_NAME_LENGTH)
     llm_config: LLMParameterConfig = LLMParameterConfig()
     client_param: ClientParam = ClientParam()
+    # 第三方 API 鉴权 token；留空时不携带 Authorization 头（兼容无鉴权的内部服务）
+    token: str = ""
 
     @field_validator('prompt')
     @classmethod
@@ -78,6 +80,13 @@ class AudioTextLLM(LLM):
     @property
     def _client(self):
         return RequestUtils(client_param=self.client_param)
+
+    def _build_headers(self) -> dict:
+        """构造请求头：token 非空时附加 Bearer 鉴权头。"""
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
 
     @validate_params(
         audio_url=dict(validator=lambda x: _check_audio_url(x) if isinstance(x, dict) else all(_check_audio_url(item) for item in x),
@@ -102,7 +111,7 @@ class AudioTextLLM(LLM):
         request_body = self._get_request_body(effective_prompt, audio_url, sys_messages, role, llm_config)
         request_body["stream"] = False
         response = self._client.post(url=self.base_url, body=json.dumps(request_body),
-                                     headers={"Content-Type": "application/json"})
+                                     headers=self._build_headers())
         if response.success:
             try:
                 data = json.loads(response.data)

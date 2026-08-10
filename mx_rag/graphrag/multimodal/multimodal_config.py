@@ -37,6 +37,8 @@ class MultimodalConfig:
     vlm_model_name: str
     vlm_model_path: Optional[str] = None
     vlm_headers: Dict[str, str] = field(default_factory=lambda: {"Content-Type": "application/json"})
+    # 第三方 API 鉴权 token；留空时 VLM 请求不携带 Authorization 头（兼容无鉴权内部服务）
+    vlm_token: str = ""
     emb_model_path: Optional[str] = None
     emb_server_url: Optional[str] = None
     emb_model_name: Optional[str] = None

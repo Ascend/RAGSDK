@@ -68,6 +68,7 @@ class VLMInferenceEngine:
                     base_url=srv,
                     model_name=config.vlm_model_name,
                     client_param=ClientParam(use_http=True, timeout=self._timeout),
+                    token=config.vlm_token,
                 )
                 for srv in replicated
             ])
