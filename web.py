@@ -213,7 +213,7 @@ def _build_graph_legend() -> str:
 # ==================== 全局样式注入（已迁移至 inject_custom_css 主题系统） ====================
 
 st.set_page_config(
-    page_title="江淮 GraphRAG 知识库系统",
+    page_title="GraphRAG 知识库系统",
     layout="wide",
     initial_sidebar_state="expanded"
 )
@@ -1974,7 +1974,7 @@ st.markdown(f"""
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
             </div>
             <div>
-                <div class="brand-title">江淮 GraphRAG 知识图谱系统</div>
+                <div class="brand-title">GraphRAG 知识图谱系统</div>
                 <div class="brand-subtitle">多模态解析 · 实体提取 · 混合路径检索</div>
             </div>
         </div>
@@ -2891,7 +2891,7 @@ with tab_query:
         c1, c2 = st.columns([3, 2])
         with c1:
             query = st.text_input(
-                "查询表达式", placeholder="输入查询问题，例如：江淮汽车在 2025 年的核心研发方向是什么？",
+                "查询表达式", placeholder="请输入查询问题",
                 label_visibility="collapsed",
             )
         with c2:
