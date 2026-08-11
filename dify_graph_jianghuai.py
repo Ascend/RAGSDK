@@ -15,7 +15,7 @@ import uvicorn
 import httpx
 from http import HTTPStatus
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from typing import Optional, List, Dict, Any
@@ -2551,6 +2551,259 @@ async def cancel_ingest(param: CancelIngestParam):
 
     return JSONResponse(content={"message": "ok", "cancelled": True,
                                  "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining]})
+
+
+# ==================== 分片上传（断点续传 / 秒传） ====================
+# 新增独立路由，不改动原 /upload_file 等既有逻辑，不影响原有 Streamlit 前端。
+# 分片先落盘到临时目录，全部就绪后合并到 upload_file_dir，再复用既有的
+# _parse_file_from_disk / _ingest_file 完成解析与入库（auto 直接入库，manual 暂存待确认）。
+
+CHUNK_TMP_ROOT = os.path.join(upload_file_dir, ".chunk_tmp")
+CHUNK_STALE_SECONDS = 6 * 3600  # 临时分片超过 6 小时未合并则清理
+
+
+def _chunk_upload_dir(upload_id: str) -> str:
+    """返回指定 upload_id 的临时分片目录（防御路径穿越）。"""
+    safe_id = os.path.basename(upload_id)
+    d = os.path.abspath(os.path.normpath(os.path.join(CHUNK_TMP_ROOT, safe_id)))
+    root = os.path.abspath(CHUNK_TMP_ROOT)
+    if not d.startswith(root):
+        raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid upload_id")
+    return d
+
+
+def _cleanup_stale_chunks() -> None:
+    """清理超时未合并的陈旧分片目录，防止磁盘占用。"""
+    try:
+        if not os.path.isdir(CHUNK_TMP_ROOT):
+            return
+        now = time.time()
+        for upload_id in os.listdir(CHUNK_TMP_ROOT):
+            d = os.path.join(CHUNK_TMP_ROOT, upload_id)
+            try:
+                if now - os.path.getmtime(d) > CHUNK_STALE_SECONDS:
+                    shutil.rmtree(d, ignore_errors=True)
+            except OSError:
+                continue
+    except Exception:
+        logger.exception("cleanup stale chunks failed")
+
+
+def _uploaded_chunk_indexes(upload_dir: str) -> List[int]:
+    """返回该上传目录中已存在的分片序号（升序）。"""
+    if not os.path.isdir(upload_dir):
+        return []
+    idxs = []
+    for name in os.listdir(upload_dir):
+        if name.endswith(".part"):
+            try:
+                idxs.append(int(name[:-5]))
+            except ValueError:
+                continue
+    return sorted(idxs)
+
+
+def _merge_chunks_to_disk(upload_dir: str, filename: str, expected_size: int):
+    """按分片序号顺序合并到 upload_file_dir/{filename}，校验总大小。
+
+    返回 (file_path, file_size)。大小不符时清理目标文件并抛错。
+    """
+    # 规范化路径，防止路径穿越（与 _save_upload_file_to_disk 一致）
+    target = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    if not target.startswith(upload_dir_abs):
+        raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+    file_dir = os.path.dirname(target)
+    if file_dir and not os.path.exists(file_dir):
+        os.makedirs(file_dir, exist_ok=True)
+    elif not os.path.exists(upload_file_dir):
+        os.makedirs(upload_file_dir)
+
+    parts = _uploaded_chunk_indexes(upload_dir)
+    with open(target, "wb") as out:
+        for idx in parts:
+            with open(os.path.join(upload_dir, f"{idx:06d}.part"), "rb") as pf:
+                shutil.copyfileobj(pf, out, 1024 * 1024)
+    size = os.path.getsize(target)
+    if expected_size and size != expected_size:
+        try:
+            os.remove(target)
+        except OSError:
+            pass
+        raise UploadError(
+            HTTPStatus.BAD_REQUEST,
+            f"合并后文件大小不符: expected={expected_size}, actual={size}",
+        )
+    try:
+        os.chmod(target, 0o644)
+    except OSError:
+        pass
+    return target, size
+
+
+class ChunkInitParam(BaseModel):
+    upload_id: str
+    filename: str
+    size: int
+    total_chunks: int
+
+
+class ChunkListParam(BaseModel):
+    upload_id: str
+    filename: str
+
+
+class ChunkMergeParam(BaseModel):
+    upload_id: str
+    filename: str
+    size: int
+    total_chunks: int
+    knowledge_name: str = "test"
+    force_reprocess: Optional[str] = None
+    ingest_mode: str = "auto"
+
+
+@app.post("/chunk/init")
+async def chunk_init(param: ChunkInitParam):
+    """初始化分片上传：返回已上传的分片序号（断点续传）。
+
+    若目标文件已完整存在于 upload_file_dir 且大小一致，返回 instant=True（秒传），
+    前端可直接进入 merge 阶段跳过上传。
+    """
+    filename = _repair_filename_encoding(param.filename)
+    basename = os.path.basename(filename)
+    target = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, basename)))
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    if target.startswith(upload_dir_abs) and os.path.isfile(target) and os.path.getsize(target) == param.size:
+        return JSONResponse(content={
+            "upload_id": param.upload_id, "instant": True,
+            "uploaded": [], "total_chunks": param.total_chunks,
+        })
+
+    upload_dir = _chunk_upload_dir(param.upload_id)
+    os.makedirs(upload_dir, exist_ok=True)
+    uploaded = _uploaded_chunk_indexes(upload_dir)
+    return JSONResponse(content={
+        "upload_id": param.upload_id, "instant": False,
+        "uploaded": uploaded, "total_chunks": param.total_chunks,
+    })
+
+
+@app.post("/chunk/upload")
+async def chunk_upload(upload_id: str = Form(...), index: int = Form(...),
+                       file: UploadFile = File(...)):
+    """接收单个分片并落盘（幂等：同号分片直接覆盖，便于断点续传重传）。"""
+    upload_dir = _chunk_upload_dir(upload_id)
+    os.makedirs(upload_dir, exist_ok=True)
+    part_path = os.path.join(upload_dir, f"{int(index):06d}.part")
+    try:
+        with open(part_path, "wb") as f:
+            while True:
+                chunk = await file.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+    finally:
+        await file.close()
+    return JSONResponse(content={
+        "upload_id": upload_id, "index": int(index), "uploaded": True,
+    })
+
+
+@app.post("/chunk/list")
+async def chunk_list(param: ChunkListParam):
+    """查询某 upload_id 已上传的分片序号（用于页面刷新后断点续传）。"""
+    upload_dir = _chunk_upload_dir(param.upload_id)
+    uploaded = _uploaded_chunk_indexes(upload_dir)
+    return JSONResponse(content={"upload_id": param.upload_id, "uploaded": uploaded})
+
+
+@app.post("/chunk/merge")
+async def chunk_merge(param: ChunkMergeParam):
+    """合并分片并走既有解析+入库流程。
+
+    auto：合并后直接入库；manual：合并后仅解析暂存，返回 task_id 供前端确认。
+    返回结构与 /upload_file 单文件处理一致，前端可直接复用。
+    """
+    _cleanup_stale_chunks()
+    filename = _repair_filename_encoding(param.filename)
+    basename = os.path.basename(filename)
+    upload_dir = _chunk_upload_dir(param.upload_id)
+
+    # 目标文件已完整存在（秒传/历史已上传）：可跳过合并直接复用，此时允许分片不完整
+    target = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, basename)))
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    target_exists_match = (
+        target.startswith(upload_dir_abs) and os.path.isfile(target) and os.path.getsize(target) == param.size
+    )
+
+    uploaded = _uploaded_chunk_indexes(upload_dir)
+    expected = list(range(param.total_chunks))
+    if uploaded != expected:
+        if not target_exists_match:
+            missing = [i for i in expected if i not in uploaded]
+            return JSONResponse(
+                status_code=HTTPStatus.BAD_REQUEST,
+                content={"error_info": f"分片不完整，缺失: {missing[:20]}", "uploaded": uploaded},
+            )
+        # 秒传：跳过合并，直接复用磁盘上已存在的完整文件
+        file_path, file_size = target, param.size
+    else:
+        # 合并到 upload_file_dir，成功后清理临时分片
+        file_path, file_size = _merge_chunks_to_disk(upload_dir, basename, param.size)
+        shutil.rmtree(upload_dir, ignore_errors=True)
+
+    force = False
+    if param.force_reprocess:
+        force_set = {
+            os.path.basename(n.strip())
+            for n in param.force_reprocess.split(",")
+            if n.strip()
+        }
+        force = basename in force_set
+
+    # 解析（复用既有解析管线，受限流保护）
+    async with _parse_semaphore:
+        parse_result = await _parse_file_from_disk(
+            file_path, file_size, param.knowledge_name, basename,
+            force_reprocess=force,
+        )
+
+    # manual：仅解析暂存，返回 task_id 待前端确认入库
+    if param.ingest_mode == "manual":
+        _cleanup_stale_pending_ingest()
+        import uuid as _uuid
+        task_id = _uuid.uuid4().hex
+        item = {
+            "filename": basename,
+            "info": parse_result.get("info"),
+            "error_info": parse_result.get("error_info"),
+            "skipped": parse_result.get("skipped", False),
+        }
+        if not parse_result.get("error_info") and not parse_result.get("skipped") and parse_result.get("docs"):
+            item["chunks"] = [
+                {"page_content": d.page_content, "metadata": d.metadata}
+                for d in parse_result["docs"]
+            ]
+        _PENDING_INGEST[task_id] = {
+            "knowledge_name": param.knowledge_name,
+            "results": [parse_result],
+            "created_at": time.time(),
+        }
+        ok = 1 if not item.get("error_info") else 0
+        return JSONResponse(content={
+            "task_id": task_id,
+            "info": f"解析完成：{ok}/1 个文件可入库（待确认）",
+            "files": [item],
+        })
+
+    # auto：直接入库
+    async with _ingest_lock:
+        ingest_result = await _ingest_file(parse_result, param.knowledge_name)
+    return JSONResponse(content={
+        "info": "chunk upload finished",
+        "details": [ingest_result],
+    })
 
 
 class RetrievalParam(BaseModel):
