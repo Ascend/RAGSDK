@@ -1,7 +1,21 @@
 // 后端接口封装层：对应 dify_graph_jianghuai.py 全部 REST 接口
 import axios, { AxiosInstance } from 'axios';
 
-const DEFAULT_BACKEND = 'http://127.0.0.1:8039';
+// 默认后端地址：优先取「当前页面所在主机 + 8039 端口」。
+// 这样在服务器(5052)托管、用户浏览器远程访问时，默认即指向服务器自身，
+// 而非写死 127.0.0.1（那会指向用户本地机器，导致后端请求失败/挂起）。
+function defaultBackend(): string {
+  try {
+    if (typeof window !== 'undefined' && window.location?.hostname) {
+      return `http://${window.location.hostname}:8039`;
+    }
+  } catch {
+    /* 非浏览器环境回退 */
+  }
+  return 'http://127.0.0.1:8039';
+}
+
+const DEFAULT_BACKEND = defaultBackend();
 
 function getBackend(): string {
   try {
@@ -220,7 +234,7 @@ export const deleteGraph = (knowledge_name: string) =>
   client.delete('/delete_graph', { params: { knowledge_name } }).then((r) => r.data);
 
 // ---------- 服务配置 ----------
-export const getConfig = () => client.post('/get_config').then((r) => r.data);
+export const getConfig = () => client.post('/get_config', {}, { timeout: 20000 }).then((r) => r.data);
 
 export const updateConfig = (section: string, data: unknown) =>
   client.post('/update_config', { section, data }).then((r) => r.data);
@@ -228,14 +242,14 @@ export const updateConfig = (section: string, data: unknown) =>
 export const resetConfig = (section?: string) =>
   client.post('/reset_config', null, { params: section ? { section } : {} }).then((r) => r.data);
 
-export const getChunkConfig = () => client.post('/get_chunk_config').then((r) => r.data);
+export const getChunkConfig = () => client.post('/get_chunk_config', {}, { timeout: 20000 }).then((r) => r.data);
 
 export const updateChunkConfig = (splitters: unknown) =>
   client.post('/update_chunk_config', { splitters }).then((r) => r.data);
 
 export const resetChunkConfig = () => client.post('/reset_chunk_config').then((r) => r.data);
 
-export const getPrompts = () => client.post('/get_prompts').then((r) => r.data);
+export const getPrompts = () => client.post('/get_prompts', {}, { timeout: 20000 }).then((r) => r.data);
 
 export const updatePrompts = (data: { extraction?: Record<string, string>; retrieval?: Record<string, string> }) =>
   client.post('/update_prompts', data).then((r) => r.data);
