@@ -1515,9 +1515,13 @@ with st.sidebar:
             st.session_state["emb_config"] = cfg.get("embedding", {})
             st.session_state["rerank_config"] = cfg.get("reranker", {})
 
-        st.caption("Reranker")
-        rr_url = st.text_input("服务URL", value=st.session_state.get("rerank_config", {}).get("url", ""), key="rr_url")
-        rr_model = st.text_input("模型名称", value=st.session_state.get("rerank_config", {}).get("model_name", ""), key="rr_model")
+        st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
+        rr_url, rr_model = _model_autoload_field(
+            "服务URL", "模型名称",
+            st.session_state.get("rerank_config", {}).get("url", ""),
+            st.session_state.get("rerank_config", {}).get("model_name", ""),
+            key_prefix="rr",
+        )
         rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
                                  value=st.session_state.get("rerank_config", {}).get("token", ""), key="rr_token")
         if st.button("测试后端连接", key="test_rr", use_container_width=True):
@@ -1528,9 +1532,13 @@ with st.sidebar:
                     "url": rr_url.strip(), "model_name": rr_model.strip(), "token": rr_token.strip(),
                 })
 
-        st.caption("Embedding")
-        emb_url = st.text_input("服务URL", value=st.session_state.get("emb_config", {}).get("url", ""), key="emb_url")
-        emb_model = st.text_input("模型名称", value=st.session_state.get("emb_config", {}).get("model_name", ""), key="emb_model")
+        st.caption("Embedding（服务URL 可只填 ip:port，其余自动拼接）")
+        emb_url, emb_model = _model_autoload_field(
+            "服务URL", "模型名称",
+            st.session_state.get("emb_config", {}).get("url", ""),
+            st.session_state.get("emb_config", {}).get("model_name", ""),
+            key_prefix="emb",
+        )
         emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
                                   value=st.session_state.get("emb_config", {}).get("token", ""), key="emb_token")
         if st.button("测试后端连接", key="test_emb", use_container_width=True):
