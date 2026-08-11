@@ -2,7 +2,6 @@ import { useRef, useState } from 'react';
 import {
   Upload,
   Button,
-  Radio,
   message,
   Modal,
   List,
@@ -12,6 +11,7 @@ import {
   Space,
   Checkbox,
   Empty,
+  Collapse,
 } from 'antd';
 import { InboxOutlined, CloudUploadOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { UploadFile } from 'antd';
@@ -65,7 +65,6 @@ let uid = 0;
 export default function UploadPage() {
   const { knowledgeName } = useApp();
   const [fileList, setFileList] = useState<UploadFile[]>([]);
-  const [ingestMode, setIngestMode] = useState<'auto' | 'manual'>('auto');
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [uploading, setUploading] = useState(false);
   const [dupModal, setDupModal] = useState<{ list: { name: string; dup: boolean }[] } | null>(null);
@@ -190,30 +189,48 @@ export default function UploadPage() {
     }));
     setQ(items);
 
-    let manualResp: ManualResult | null = null;
+    // 与原 Streamlit 行为一致：>5 个文件自动入库，≤5 个先预览切分片段再逐文件确认入库
+    const mode: 'auto' | 'manual' = realFiles.length > 5 ? 'auto' : 'manual';
 
-    // 逐文件串行上传，展示真实进度
+    if (mode === 'manual') {
+      // 两阶段：一次性上传全部文件 → 解析切分（不入库），返回单一 task_id 与各文件片段预览
+      items.forEach((it) => patchItem(it.id, { status: 'uploading', percent: 5 }));
+      try {
+        const resp = (await uploadFile(
+          realFiles,
+          knowledgeName,
+          'manual',
+          force,
+          (percent) => items.forEach((it) => patchItem(it.id, { percent })),
+        )) as ManualResult;
+        items.forEach((it) => patchItem(it.id, { status: 'success', percent: 100 }));
+        setManualResult(resp);
+        setManualSelected(
+          resp.files.filter((f) => !f.error_info && !f.skipped).map((f) => f.filename),
+        );
+        const failed = queueRef.current.some((it) => it.status === 'error');
+        if (!failed) message.success('解析完成，请确认入库');
+      } catch (e) {
+        items.forEach((it) => patchItem(it.id, { status: 'error', error: errMsg(e) }));
+        message.error(`解析失败：${errMsg(e)}`);
+      }
+      return;
+    }
+
+    // auto：逐文件上传并直接入库（大文件走分片，断点续传 + 秒传）
     for (const item of items) {
       patchItem(item.id, { status: 'uploading', percent: 0 });
       try {
-        const resp = await uploadOne(
+        await uploadOne(
           item.file,
-          ingestMode,
+          'auto',
           force.filter((n) => n === item.name),
           (percent) => patchItem(item.id, { percent }),
         );
-        if (ingestMode === 'manual') {
-          manualResp = resp as ManualResult;
-        }
         patchItem(item.id, { status: 'success', percent: 100 });
       } catch (e) {
         patchItem(item.id, { status: 'error', error: errMsg(e) });
       }
-    }
-
-    if (ingestMode === 'manual' && manualResp) {
-      setManualResult(manualResp);
-      setManualSelected(manualResp.files.filter((f) => !f.error_info && !f.skipped).map((f) => f.filename));
     }
     const failed = queueRef.current.some((it) => it.status === 'error');
     if (!failed) message.success('全部文件处理完成');
@@ -230,6 +247,36 @@ export default function UploadPage() {
       setQueue([]);
     } catch (e) {
       message.error(`确认失败：${errMsg(e)}`);
+    }
+  };
+
+  // 单个文件确认入库（与“全部确认”共用后端 confirm_ingest，仅传该文件名）
+  const confirmOne = async (fname: string) => {
+    if (!manualResult) return;
+    try {
+      await confirmIngest(manualResult.task_id, [fname]);
+      message.success(`「${fname}」已入库`);
+      setManualResult((prev) =>
+        prev ? { ...prev, files: prev.files.filter((f) => f.filename !== fname) } : prev,
+      );
+      setManualSelected((prev) => prev.filter((n) => n !== fname));
+    } catch (e) {
+      message.error(`「${fname}」确认失败：${errMsg(e)}`);
+    }
+  };
+
+  // 单个文件取消入库
+  const cancelOne = async (fname: string) => {
+    if (!manualResult) return;
+    try {
+      await cancelIngest(manualResult.task_id, [fname]);
+      message.info(`「${fname}」已取消`);
+      setManualResult((prev) =>
+        prev ? { ...prev, files: prev.files.filter((f) => f.filename !== fname) } : prev,
+      );
+      setManualSelected((prev) => prev.filter((n) => n !== fname));
+    } catch (e) {
+      message.warning(`「${fname}」取消失败：${errMsg(e)}`);
     }
   };
 
@@ -279,14 +326,6 @@ export default function UploadPage() {
         </Dragger>
 
         <Space style={{ marginTop: 16 }} wrap>
-          <Radio.Group
-            value={ingestMode}
-            onChange={(e) => setIngestMode(e.target.value)}
-            disabled={uploading}
-          >
-            <Radio.Button value="auto">自动入库</Radio.Button>
-            <Radio.Button value="manual">两阶段（先预览再入库）</Radio.Button>
-          </Radio.Group>
           <Button
             type="primary"
             icon={<CloudUploadOutlined />}
@@ -372,41 +411,74 @@ export default function UploadPage() {
       <Modal
         title="解析完成，请确认入库"
         open={!!manualResult}
-        width={720}
+        width={760}
         onOk={confirmManual}
         onCancel={cancelManual}
-        okText="确认入库"
-        cancelText="取消（不入库）"
+        okText="全部确认入库"
+        cancelText="全部取消（不入库）"
       >
         <Alert message={manualResult?.info} type="info" showIcon style={{ marginBottom: 12 }} />
+        <Alert
+          type="warning"
+          showIcon
+          message="请先查看各文件切分片段，再逐个确认入库或取消入库；也可直接全部确认/全部取消。"
+          style={{ marginBottom: 12 }}
+        />
         <List
           size="small"
           dataSource={manualResult?.files || []}
           renderItem={(f) => (
-            <List.Item>
-              <Checkbox
-                checked={manualSelected.includes(f.filename)}
-                disabled={!!f.error_info || f.skipped}
-                onChange={(e) =>
-                  setManualSelected((prev) =>
-                    e.target.checked
-                      ? [...prev, f.filename]
-                      : prev.filter((n) => n !== f.filename),
-                  )
+            <List.Item
+              style={{ display: 'block' }}
+              actions={[
+                <Button key="ok" size="small" type="primary" disabled={!!f.error_info || f.skipped}
+                  onClick={() => confirmOne(f.filename)}>
+                  确认入库
+                </Button>,
+                <Button key="no" size="small" disabled={!!f.error_info || f.skipped}
+                  onClick={() => cancelOne(f.filename)}>
+                  取消
+                </Button>,
+              ]}
+            >
+              <List.Item.Meta
+                title={
+                  <Space>
+                    <span>{f.filename}</span>
+                    {f.error_info ? (
+                      <Tag color="error">{f.error_info}</Tag>
+                    ) : f.skipped ? (
+                      <Tag color="orange">已存在跳过</Tag>
+                    ) : (
+                      <Tag color="green">{f.chunks?.length || 0} 个片段</Tag>
+                    )}
+                  </Space>
                 }
-              >
-                <Space>
-                  <span>{f.filename}</span>
-                  {f.error_info ? (
-                    <Tag color="error">{f.error_info}</Tag>
-                  ) : (
-                    <Tag color="green">{f.chunks?.length || 0} 个片段</Tag>
-                  )}
-                </Space>
-              </Checkbox>
+              />
+              {!f.error_info && !f.skipped && f.chunks?.length ? (
+                <Collapse
+                  ghost
+                  size="small"
+                  style={{ marginTop: 4 }}
+                  items={f.chunks.map((c, i) => ({
+                    key: String(i),
+                    label: `片段 ${i + 1}`,
+                    children: (
+                      <div>
+                        <pre className="qa-block" style={{ margin: 0 }}>{c.page_content}</pre>
+                        {c.metadata && Object.keys(c.metadata).length > 0 && (
+                          <div style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                            metadata: {JSON.stringify(c.metadata)}
+                          </div>
+                        )}
+                      </div>
+                    ),
+                  }))}
+                />
+              ) : null}
             </List.Item>
           )}
-          locale={{ emptyText: <Empty description="无可用文件" /> }}
+          locale={{ emptyText: <Empty description="已全部处理完毕" /> }}
         />
       </Modal>
     </div>

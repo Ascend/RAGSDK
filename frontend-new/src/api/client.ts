@@ -102,8 +102,8 @@ export const uploadFile = (
 export const confirmIngest = (task_id: string, file_names?: string[]) =>
   client.post('/confirm_ingest', { task_id, file_names }).then((r) => r.data);
 
-export const cancelIngest = (task_id: string) =>
-  client.post('/cancel_ingest', { task_id }).then((r) => r.data);
+export const cancelIngest = (task_id: string, file_names?: string[]) =>
+  client.post('/cancel_ingest', { task_id, file_names }).then((r) => r.data);
 
 export const checkFilesExist = (knowledge_name: string, files: { filename: string; size: number }[]) =>
   client.post('/check_files_exist', { knowledge_name, files }).then((r) => r.data as { files: CheckFileResult[] });
@@ -245,6 +245,44 @@ export const resetPrompts = () => client.post('/reset_prompts').then((r) => r.da
 // ---------- 连通性测试 ----------
 export const testQueryLlm = (service_url: string, model_name: string, token?: string) =>
   client.post('/test_query_llm', { service_url, model_name, token }).then((r) => r.data);
+
+// ---------- 模型列表自动拉取（与 web.py _resolve_models_url/_fetch_models 一致） ----------
+export async function fetchModels(raw: string): Promise<string[]> {
+  const baseUrl = (raw || '').trim();
+  if (!baseUrl) return [];
+  let url = baseUrl;
+  if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+  url = url.replace(/\/+$/, '');
+
+  let modelsUrl = url + '/v1/models';
+  if (url.endsWith('/v1/models')) {
+    modelsUrl = url;
+  } else {
+    let done = false;
+    for (const seg of ['/chat/completions', '/embeddings', '/rerank', '/completions']) {
+      const idx = url.indexOf(seg);
+      if (idx !== -1 && url.slice(0, idx).endsWith('/v1')) {
+        modelsUrl = url.slice(0, idx) + '/models';
+        done = true;
+        break;
+      }
+    }
+    if (!done) {
+      if (url.endsWith('/v1')) modelsUrl = url + '/models';
+      else {
+        const m = url.match(/(\/v1)(\/.*)?$/);
+        if (m && m.index != null) modelsUrl = url.slice(0, m.index + 3) + '/models';
+      }
+    }
+  }
+
+  const res = await client.get(modelsUrl, { timeout: 8000 });
+  const items = res.data && (Array.isArray(res.data) ? res.data : res.data.data);
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((it: any) => (typeof it === 'string' ? it : it?.id ?? it?.model ?? it?.name))
+    .filter((n: any) => n);
+}
 
 export const testLlm = (base_url: string, model_name: string, token?: string) =>
   client.post('/test_llm', { base_url, model_name, token }).then((r) => r.data);
