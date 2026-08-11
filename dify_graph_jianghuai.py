@@ -419,7 +419,11 @@ def get_pipeline(knowledge_name: str):
 
 # 根据问题从数据库中检索相似片段
 def _get_collection_dim(milvus_client, collection_name: str) -> Optional[int]:
-    """读取 Milvus 集合的向量维度（首个 FLOAT_VECTOR 字段的 dim）；读取失败返回 None。"""
+    """读取 Milvus 集合的向量维度（首个 FLOAT/BINARY_VECTOR 字段的 dim）；读取失败返回 None。
+
+    兼容 pymilvus 各版本 describe_collection 返回形态：
+    CollectionSchema 对象（FieldSchema.dtype/.params）或 dict（fields[].dtype|type/.params）。
+    """
     try:
         schema = milvus_client.describe_collection(collection_name)
     except Exception as e:
@@ -433,14 +437,28 @@ def _get_collection_dim(milvus_client, collection_name: str) -> Optional[int]:
     for f in fields:
         dtype = getattr(f, "dtype", None)
         if dtype is None and isinstance(f, dict):
-            dtype = f.get("dtype")
-        if dtype in (DataType.FLOAT_VECTOR, DataType.BINARY_VECTOR):
+            dtype = f.get("dtype") or f.get("type")  # 不同版本键名可能为 dtype/type
+        try:
+            dtype_val = int(dtype) if dtype is not None else None
+        except (TypeError, ValueError):
+            dtype_val = None
+        if dtype_val in (int(DataType.FLOAT_VECTOR), int(DataType.BINARY_VECTOR)):
             params = getattr(f, "params", None)
             if params is None and isinstance(f, dict):
                 params = f.get("params")
             dim = (params or {}).get("dim")
             if dim:
                 return int(dim)
+    return None
+
+
+def _milvus_dim_error_message(e: Exception) -> Optional[str]:
+    """将 Milvus 向量维度不匹配异常转换为中文提示；非维度问题返回 None（继续原异常）。"""
+    msg = str(e)
+    if "dimension mismatch" in msg or "dimension is not equal" in msg:
+        return ("知识库向量集合维度与当前 Embedding 模型维度不一致，检索无法执行。"
+                "请恢复原来的 Embedding 模型配置，或删除知识库后重新上传文档构建。"
+                f"（Milvus: {msg[:120]}）")
     return None
 
 
@@ -461,7 +479,8 @@ def _check_vector_dim_mismatch(knowledge_name: str) -> Optional[str]:
             return None  # 集合不存在（未入库），首次检索会按当前维度创建
         col_dim = _get_collection_dim(milvus_client, collection_name)
         if col_dim is None:
-            return None  # 读取失败不阻塞检索（由 Milvus 自身报错兜底）
+            logger.warning(f"[向量维度检查] 无法读取集合 {collection_name} 的维度，跳过预检查")
+            return None  # 读取失败不阻塞检索（由 invoke 层的 MilvusException 兜底转换）
         cur_dim = get_embedding_dim()
         if col_dim != cur_dim:
             logger.warning(f"[向量维度不匹配] knowledge={knowledge_name}, collection={collection_name}, "
@@ -495,7 +514,15 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
     )
 
     # 调用检索器从向量数据库中查找出和query最相近的tok个文档chunk
-    dense_res = dense_retriever.invoke(query)
+    # 兜底：即使预检查未拦截（如集合维度读取失败），Milvus 抛出的维度不匹配异常
+    # 也转换为 400 中文提示，避免 500 内部错误
+    try:
+        dense_res = dense_retriever.invoke(query)
+    except Exception as e:
+        dim_msg = _milvus_dim_error_message(e)
+        if dim_msg:
+            raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=dim_msg)
+        raise
 
     # 配置全文检索器，其实现原理为BM25检索
     full_text_retriever = FullTextRetriever(document_store=chunk_store, k=top_k)
@@ -2762,6 +2789,21 @@ async def test_mineru(param: TestMineruParam):
         return _test_response(False, f"连接失败: {str(e)[:200]}")
 
 
+def _fallback_contexts(final_contexts: list, raw_chunks: list, mode: str) -> list:
+    """Reranker 未返回有效分数时回退使用全部召回片段（降级容错）。
+
+    场景：Reranker 服务不可达（如连接被拒）时 rerank 返回空数组，最终上下文为空，
+    回答会基于空 context（质量差且无提示）。回退后回答仍有召回内容可参考。
+
+    仅在「有召回内容但精排结果为空」时回退；Reranker 正常（有分数）时行为完全不变。
+    """
+    if final_contexts or not raw_chunks:
+        return final_contexts
+    logger.warning(f"[{mode}] Reranker 未返回有效分数（服务不可达或全部低于阈值），"
+                   f"回退使用全部 {len(raw_chunks)} 个召回片段")
+    return [(c, 0.0) for c in raw_chunks]
+
+
 @app.post("/graph_query")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
@@ -2791,6 +2833,8 @@ async def retrieve(arg: RetrievalParam):
             final_contexts.append((raw_text_nodes[idx], score))
 
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
+    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
+    final_contexts = _fallback_contexts(final_contexts, raw_text_nodes, "graph_query")
     logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -2825,6 +2869,8 @@ async def retrieve(arg: RetrievalParam):
         if score >= score_threshold:
             final_contexts.append((chunks[idx], score))
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
+    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
+    final_contexts = _fallback_contexts(final_contexts, chunks, "normal_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -2878,6 +2924,8 @@ async def retrieve(arg: RetrievalParam):
             final_contexts.append((chunks[idx], score))
 
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
+    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
+    final_contexts = _fallback_contexts(final_contexts, chunks, "fusion_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
