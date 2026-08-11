@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Graph } from '@antv/g6';
+import { Spin } from 'antd';
 import type { SubgraphNode, SubgraphLink } from '../api/client';
 
 interface Props {
@@ -59,7 +60,7 @@ function nodeType(attrs?: Record<string, unknown>): string {
 }
 
 // LOD：节点过多时只展示前 maxNodes 个，避免首帧卡顿
-function lod(nodes: SubgraphNode[], links: SubgraphLink[], maxNodes = 800) {
+function lod(nodes: SubgraphNode[], links: SubgraphLink[], maxNodes = 600) {
   if (nodes.length <= maxNodes) return { nodes, links };
   const keep = new Set(nodes.slice(0, maxNodes).map((n) => n.name));
   const n = nodes.filter((x) => keep.has(x.name));
@@ -70,12 +71,14 @@ function lod(nodes: SubgraphNode[], links: SubgraphLink[], maxNodes = 800) {
 export default function GraphView({ nodes, links, height = '70vh', loading }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const graphRef = useRef<Graph | null>(null);
+  const [rendering, setRendering] = useState(false);
 
   useEffect(() => {
     if (!containerRef.current || loading) return;
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     const labelFill = isDark ? '#e6e6e6' : '#0f172a';
     const { nodes: vn, links: ve } = lod(nodes, links);
+    if (!vn.length) return;
 
     const data = {
       nodes: vn.map((n) => {
@@ -119,32 +122,52 @@ export default function GraphView({ nodes, links, height = '70vh', loading }: Pr
       }),
     };
 
+    setRendering(true);
     const graph = new Graph({
       container: containerRef.current,
       autoResize: true,
       data,
+      // 静态布局：有限迭代后停止，避免力导向持续运行导致剧烈抖动/重叠
       layout: {
-        type: 'force',
-        preventOverlap: true,
-        linkDistance: 100,
-        nodeStrength: -30,
-        edgeStrength: 1,
+        type: 'fruchterman',
+        maxIteration: 1500,
+        gravity: 10,
+        speed: 2,
+        nodeSize: 24,
       },
-      behaviors: ['drag-canvas', 'zoom-canvas', 'drag-element', 'click-select'],
+      behaviors: [
+        'drag-canvas',
+        { type: 'zoom-canvas', minZoom: 0.05, maxZoom: 4 },
+        'drag-element',
+        'click-select',
+      ],
     });
 
     graphRef.current = graph;
-    graph.render();
+    // render() 为异步，等待布局完成后再隐藏渲染指示，并自动缩放居中，
+    // 避免初始画面过大/跑出视窗后找不到图谱
+    Promise.resolve(graph.render())
+      .then(() => graph.fitView())
+      .finally(() => setRendering(false));
+
     return () => {
       graph.destroy();
       graphRef.current = null;
+      setRendering(false);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodes, links, loading]);
 
   return (
     <div>
-      <div ref={containerRef} style={{ width: '100%', height }} className="graph-container" />
+      <div style={{ position: 'relative', width: '100%', height }}>
+        <div ref={containerRef} style={{ width: '100%', height: '100%' }} className="graph-container" />
+        {rendering && (
+          <div className="graph-rendering">
+            <Spin /> 正在渲染图谱…
+          </div>
+        )}
+      </div>
       <div className="graph-legend">
         {Object.keys(NODE_LABEL_MAP).map((t) => {
           const st = NODE_STYLES[t];

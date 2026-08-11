@@ -97,6 +97,21 @@ body {
   overflow: hidden;
 }
 
+/* 图谱渲染指示（覆盖在画布上） */
+.graph-rendering {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+  z-index: 10;
+  pointer-events: none;
+}
+
 /* 图谱图例 */
 .graph-legend {
   display: flex;

@@ -269,10 +269,10 @@ function QueryLlmForm({ cfg, onSaved }: { cfg: Record<string, any>; onSaved: () 
         </Form.Item>
         <Form.Item label="服务URL"><Input value={url} onChange={(e) => setUrl(e.target.value)} /></Form.Item>
         <Form.Item label="模型名称">
-          <Space.Compact>
+          <div style={{ display: 'flex', gap: 8 }}>
             <Input value={model} onChange={(e) => setModel(e.target.value)} />
-            <FetchModelButton url={url} onFetched={setModel} size="small" />
-          </Space.Compact>
+            <FetchModelButton url={url} onFetched={setModel} />
+          </div>
         </Form.Item>
         <Form.Item label="Token（留空使用全局）"><Input.Password value={token} onChange={(e) => setToken(e.target.value)} /></Form.Item>
         <Space>
@@ -312,20 +312,20 @@ function EmbForm({ cfg, onSaved }: { cfg: Record<string, any>; onSaved: () => vo
       <Divider orientation="left">Reranker</Divider>
       <Space wrap size={[12, 12]}>
         <Input placeholder="服务URL" style={{ width: 320 }} value={rrUrl} onChange={(e) => setRrUrl(e.target.value)} />
-        <Space.Compact>
+        <div style={{ display: 'flex', gap: 8 }}>
           <Input placeholder="模型名称" style={{ width: 220 }} value={rrModel} onChange={(e) => setRrModel(e.target.value)} />
-          <FetchModelButton url={rrUrl} onFetched={setRrModel} size="small" />
-        </Space.Compact>
+          <FetchModelButton url={rrUrl} onFetched={setRrModel} />
+        </div>
         <Input.Password placeholder="Token" style={{ width: 200 }} value={rrToken} onChange={(e) => setRrToken(e.target.value)} />
         <Button icon={<ApiOutlined />} onClick={() => doTest(() => testReranker(rrUrl, rrModel, rrToken))}>测试</Button>
       </Space>
       <Divider orientation="left">Embedding</Divider>
       <Space wrap size={[12, 12]}>
         <Input placeholder="服务URL" style={{ width: 320 }} value={embUrl} onChange={(e) => setEmbUrl(e.target.value)} />
-        <Space.Compact>
+        <div style={{ display: 'flex', gap: 8 }}>
           <Input placeholder="模型名称" style={{ width: 220 }} value={embModel} onChange={(e) => setEmbModel(e.target.value)} />
-          <FetchModelButton url={embUrl} onFetched={setEmbModel} size="small" />
-        </Space.Compact>
+          <FetchModelButton url={embUrl} onFetched={setEmbModel} />
+        </div>
         <Input.Password placeholder="Token" style={{ width: 200 }} value={embToken} onChange={(e) => setEmbToken(e.target.value)} />
         <Button icon={<ApiOutlined />} onClick={() => doTest(() => testEmbedding(embUrl, embModel, embToken))}>测试</Button>
       </Space>
@@ -373,10 +373,10 @@ function MultimodalForm({ cfg, onSaved }: { cfg: Record<string, any>; onSaved: (
       <Divider orientation="left">VLM 推理</Divider>
       <Space wrap size={[12, 12]}>
         <Input placeholder="VLM 服务URL" style={{ width: 340 }} value={vlmUrl} onChange={(e) => setVlmUrl(e.target.value)} />
-        <Space.Compact>
+        <div style={{ display: 'flex', gap: 8 }}>
           <Input placeholder="VLM 模型名称" style={{ width: 220 }} value={vlmModel} onChange={(e) => setVlmModel(e.target.value)} />
-          <FetchModelButton url={vlmUrl} onFetched={setVlmModel} size="small" />
-        </Space.Compact>
+          <FetchModelButton url={vlmUrl} onFetched={setVlmModel} />
+        </div>
         <Input.Password placeholder="Token" style={{ width: 200 }} value={vlmToken} onChange={(e) => setVlmToken(e.target.value)} />
         <Button icon={<ApiOutlined />} onClick={() => doTest(() => testVlm(vlmUrl, vlmModel, vlmToken))}>测试</Button>
       </Space>
@@ -422,10 +422,10 @@ function AudioForm({ cfg, onSaved }: { cfg: Record<string, any>; onSaved: () => 
         <Form.Item label="启用音频解析"><Switch checked={enabled} onChange={setEnabled} /></Form.Item>
         <Form.Item label="服务URL"><Input value={url} onChange={(e) => setUrl(e.target.value)} /></Form.Item>
         <Form.Item label="模型名称">
-          <Space.Compact>
+          <div style={{ display: 'flex', gap: 8 }}>
             <Input value={model} onChange={(e) => setModel(e.target.value)} />
-            <FetchModelButton url={url} onFetched={setModel} size="small" />
-          </Space.Compact>
+            <FetchModelButton url={url} onFetched={setModel} />
+          </div>
         </Form.Item>
         <Form.Item label="Token"><Input.Password value={token} onChange={(e) => setToken(e.target.value)} /></Form.Item>
         <Space>

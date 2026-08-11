@@ -16,19 +16,18 @@ import {
 import { ReloadOutlined, EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons';
 import { useApp } from '../context/AppContext';
 import {
-  listSubgraphs,
+  listFiles,
   getFileSubgraph,
   queryFileContent,
   errMsg,
   type SubgraphData,
-  type SubgraphItem,
   type QAChunk,
 } from '../api/client';
 import GraphView from '../components/GraphView';
 
 export default function SubgraphPage() {
   const { knowledgeName } = useApp();
-  const [files, setFiles] = useState<SubgraphItem[]>([]);
+  const [files, setFiles] = useState<string[]>([]);
   const [selected, setSelected] = useState<string | undefined>();
   const [graph, setGraph] = useState<SubgraphData | null>(null);
   const [chunks, setChunks] = useState<QAChunk[]>([]);
@@ -40,10 +39,10 @@ export default function SubgraphPage() {
   const loadFiles = async () => {
     setListLoading(true);
     try {
-      const res = await listSubgraphs(knowledgeName);
-      const subs = res.subgraphs || [];
-      setFiles(subs);
-      if (!subs.some((f) => f.file_name === selected)) setSelected(undefined);
+      // 用 /list_files 取数据库文档名，保证片段查询(query_file_content)能匹配到文档
+      const names = await listFiles(knowledgeName);
+      setFiles(names || []);
+      if (selected && !(names || []).includes(selected)) setSelected(undefined);
     } catch (e) {
       message.error(`加载失败：${errMsg(e)}`);
     } finally {
@@ -98,10 +97,7 @@ export default function SubgraphPage() {
           value={selected}
           onChange={selectFile}
           loading={listLoading}
-          options={files.map((f) => ({
-            value: f.file_name,
-            label: `${f.file_name}（${f.node_count} 节点 / ${f.edge_count} 边）`,
-          }))}
+          options={files.map((f) => ({ value: f, label: f }))}
         />
         <Button icon={<ReloadOutlined />} onClick={loadFiles}>
           刷新

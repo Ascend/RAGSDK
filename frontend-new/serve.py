@@ -31,6 +31,12 @@ class SpaHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        # 缓存策略：带内容哈希的静态资源可长缓存；index.html 必须 no-cache，
+        # 避免浏览器缓存旧入口导致拿到旧版页面（旧逻辑会把单文件当 auto 直接入库）
+        if self.path.startswith("/assets"):
+            self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        else:
+            self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
     def do_OPTIONS(self):
