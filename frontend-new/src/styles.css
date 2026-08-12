@@ -181,7 +181,10 @@ body {
   color: var(--text);
   word-break: break-word;
   overflow-wrap: anywhere;
+  width: 100%;
   max-width: 100%;
+  /* 表格内容超宽时容器产生横向滚动条，避免把列撑得很宽 */
+  overflow-x: auto;
 }
 .md-content p {
   margin: 0 0 8px;
@@ -211,19 +214,19 @@ body {
   padding: 1px 4px;
 }
 .md-content table {
-  max-width: 100%;
-  table-layout: auto;
-  display: block;
-  overflow-x: auto;
   border-collapse: collapse;
-  margin: 8px 0;
   border-spacing: 0;
+  margin: 8px 0;
+  min-width: 100%;
+  /* 允许表格保持自然宽度，超出容器时由 .md-content 横向滚动 */
+  width: max-content;
 }
 .md-content table th,
 .md-content table td {
   border: 1px solid var(--border);
   padding: 6px 10px;
   text-align: left;
+  white-space: normal;
   word-break: break-word;
   overflow-wrap: anywhere;
 }

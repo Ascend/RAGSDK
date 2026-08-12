@@ -204,6 +204,12 @@ export default function UploadPage() {
           force,
           (percent) => items.forEach((it) => patchItem(it.id, { percent })),
         )) as ManualResult;
+        // 防御校验：后端必须返回 manual 预览结果（含 task_id 与文件列表）。
+        // 若后端因版本过旧走了 auto 路径（返回无 task_id 的结果），直接报错，
+        // 避免弹出无法入库的空弹窗、以及 confirm_ingest 422。
+        if (!resp || !resp.task_id || !Array.isArray(resp.files)) {
+          throw new Error('后端未返回手动预览结果，请确认后端支持 manual 模式');
+        }
         items.forEach((it) => patchItem(it.id, { status: 'success', percent: 100 }));
         setManualResult(resp);
         setManualSelected(

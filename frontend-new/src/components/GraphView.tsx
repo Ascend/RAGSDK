@@ -172,14 +172,20 @@ export default function GraphView({ nodes, links, height = '70vh', loading }: Pr
       autoResize: true,
       data,
       layout: {
-        type: 'fruchterman',
-        // 关键：一次完成全部迭代（animate:false），不产生可见的节点移动动画/抖动，
-        // 避免旧版力导向持续运行导致的卡顿。一次性计算也比逐帧动画快得多。
-        maxIteration: 400,
-        minMovement: 0.8,
-        gravity: 10,
-        speed: 2,
-        nodeSize: 24,
+        // d3-force + preventOverlap：节点互相排斥、碰撞检测防重叠，
+        // 避免 fruchterman 在大图上出现的密集/扁平/重叠，视觉更舒展
+        type: 'd3-force',
+        preventOverlap: true,
+        nodeSize: 32,
+        nodeSpacing: 40,
+        linkDistance: 90,
+        nodeStrength: -60,
+        edgeStrength: 0.4,
+        collideStrength: 0.9,
+        collideIterations: 4,
+        centerStrength: 0.15,
+        // 一次完成全部迭代（animate:false），不产生可见的节点移动动画/抖动
+        maxIteration: vn.length > 300 ? 150 : 300,
         animate: false,
       },
       behaviors: [
