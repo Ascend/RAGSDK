@@ -2965,7 +2965,9 @@ with tab_query:
                             score = item.get("score", 0)
                         else:
                             text, score = str(item), 0
-                        with st.expander(f'片段 {i}　(score: {score:.4f})'):
+                        # score<=0 表示 Reranker 降级回退（未评分），不显示误导性的 0.0000
+                        _score_str = f"score: {score:.4f}" if score > 0 else "未评分"
+                        with st.expander(f'片段 {i}　({_score_str})'):
                             st.write(text)
                 else:
                     st.info("未检索到相关片段。")

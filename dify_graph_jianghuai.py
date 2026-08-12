@@ -3042,18 +3042,18 @@ async def test_mineru(param: TestMineruParam):
         return _test_response(False, f"连接失败: {str(e)[:200]}")
 
 
-def _fallback_contexts(final_contexts: list, raw_chunks: list, mode: str) -> list:
-    """Reranker 未返回有效分数时回退使用全部召回片段（降级容错）。
+def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str) -> list:
+    """Reranker 服务不可达（返回空分数数组）时回退使用全部召回片段（降级容错）。
 
-    场景：Reranker 服务不可达（如连接被拒）时 rerank 返回空数组，最终上下文为空，
-    回答会基于空 context（质量差且无提示）。回退后回答仍有召回内容可参考。
-
-    仅在「有召回内容但精排结果为空」时回退；Reranker 正常（有分数）时行为完全不变。
+    仅当 `scores` 为空数组（服务失败特征：连接被拒/超时等）时回退，避免回答上下文为空。
+    注意与「分数全部低于 score_threshold」区分：后者 scores 非空（服务正常），
+    过滤后为空是用户的阈值语义，必须保持为空（不塞回低相关片段）。
+    回退的片段无真实分数，统一标记 score=0.0（前端展示为"未评分"）。
     """
-    if final_contexts or not raw_chunks:
+    if len(scores) > 0 or not raw_chunks:
         return final_contexts
-    logger.warning(f"[{mode}] Reranker 未返回有效分数（服务不可达或全部低于阈值），"
-                   f"回退使用全部 {len(raw_chunks)} 个召回片段")
+    logger.warning(f"[{mode}] Reranker 未返回有效分数（服务不可达），"
+                   f"回退使用全部 {len(raw_chunks)} 个召回片段（score=0.0，未评分）")
     return [(c, 0.0) for c in raw_chunks]
 
 
@@ -3087,7 +3087,7 @@ async def retrieve(arg: RetrievalParam):
 
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, raw_text_nodes, "graph_query")
+    final_contexts = _fallback_contexts(final_contexts, raw_text_nodes, scores, "graph_query")
     logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -3123,7 +3123,7 @@ async def retrieve(arg: RetrievalParam):
             final_contexts.append((chunks[idx], score))
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, chunks, "normal_query")
+    final_contexts = _fallback_contexts(final_contexts, chunks, scores, "normal_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -3178,7 +3178,7 @@ async def retrieve(arg: RetrievalParam):
 
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, chunks, "fusion_query")
+    final_contexts = _fallback_contexts(final_contexts, chunks, scores, "fusion_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
