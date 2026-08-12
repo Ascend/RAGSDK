@@ -52,7 +52,7 @@ from mx_rag.graphrag.config_manager import ConfigManager, normalize_service_url,
 import sys
 
 sys.tracebacklimit = 1000
-# 上传文件存储目录：默认 /home/data/files（与 video.path_mapping.local_prefix 对齐）
+# 上传文件存储目录：默认 /home/data/files（与 video.path_mapping.local_prefix对齐）
 # 可通过环境变量 UPLOAD_FILE_DIR 覆盖
 upload_file_dir = os.environ.get("UPLOAD_FILE_DIR", "/home/data/files")
 
