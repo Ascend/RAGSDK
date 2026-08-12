@@ -116,7 +116,11 @@ class TEIReranker(Reranker):
             raise ValueError('url is not supported')
 
         if len(scores_info) != scores_len:
-            raise ValueError('tei response has different data length with request')
+            # 容错：TEI 服务端可能对部分文本缺失/截断结果（如超长文本被服务端过滤），
+            # 缺失的 index 由 _calculate_score 补 0 分，避免整体失败导致全部分数丢失
+            # （重复 index / 越界 index 仍由 _calculate_score 报错，属于真实数据异常）。
+            logger.warning(f"tei response length {len(scores_info)} != request length {scores_len}, "
+                           f"missing scores filled with 0")
 
         return self._calculate_score(scores_info, scores_len)
 
@@ -151,6 +155,23 @@ class TEIReranker(Reranker):
                                 'model': self.model_name}
 
             resp = self.client.post(self.url, json.dumps(request_body), headers=self.headers)
+            if not resp.success and self.url.endswith('/v1/rerank'):
+                # 兼容旧版 TEI（无 OpenAI 兼容 /v1/rerank 端点，仅支持 /rerank）：
+                # /v1/rerank 请求失败时降级到 /rerank 重试一次（请求体用 texts 格式），
+                # 成功后切换端点，后续批次与解析逻辑（_process_data 按 url 后缀分支）自动适配。
+                # 成功路径（/v1/rerank 正常）完全不受影响。
+                fallback_url = self.url[: -len('/v1/rerank')] + '/rerank'
+                logger.warning(f"rerank request failed on {self.url}, "
+                               f"retrying legacy endpoint {fallback_url}")
+                resp = self.client.post(fallback_url, json.dumps({
+                    'query': query,
+                    'texts': texts_batch,
+                    'truncate': True,
+                    'model': self.model_name,
+                }), headers=self.headers)
+                if resp.success:
+                    self.url = fallback_url
+
             if resp.success:
                 try:
                     resp_data = json.loads(resp.data)

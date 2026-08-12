@@ -3052,8 +3052,16 @@ def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str
     """
     if len(scores) > 0 or not raw_chunks:
         return final_contexts
+    # 诊断增强：打印 Reranker 配置与排查指引，便于定位服务不可达原因
+    try:
+        _rcfg = _config_manager.get_reranker_config()
+        _rerank_hint = f"url={_rcfg.get('url')}, model_name={_rcfg.get('model_name')}"
+    except Exception:
+        _rerank_hint = "url 读取失败"
     logger.warning(f"[{mode}] Reranker 未返回有效分数（服务不可达），"
-                   f"回退使用全部 {len(raw_chunks)} 个召回片段（score=0.0，未评分）")
+                   f"回退使用全部 {len(raw_chunks)} 个召回片段（score=0.0，未评分）。"
+                   f"Reranker 配置: {_rerank_hint}；"
+                   f"请确认 Reranker 服务已启动且地址正确（可用面板「测试后端连接」验证）")
     return [(c, 0.0) for c in raw_chunks]
 
 
