@@ -17,6 +17,10 @@ import { InboxOutlined, CloudUploadOutlined, ReloadOutlined } from '@ant-design/
 import type { UploadFile } from 'antd';
 import { useApp } from '../context/AppContext';
 import {
+  asyncUpload,
+  asyncUploadStatus,
+  type AsyncUploadFileStatus,
+  type AsyncUploadStatus,
   uploadFile,
   checkFilesExist,
   confirmIngest,
@@ -179,6 +183,23 @@ export default function UploadPage() {
     return await uploadFile([file], knowledgeName, mode, force, onProgress);
   };
 
+  // 轮询后台异步任务，直至完成或出错。后台解析/入库期间浏览器连接已释放，
+  // 避免跨 VPN 长时间占用活跃连接被隧道重置（Socket error 10053）。
+  const pollUntilDone = async (
+    taskId: string,
+    onFiles?: (files: AsyncUploadFileStatus[]) => void,
+  ): Promise<AsyncUploadStatus> => {
+    const poll = async () => {
+      const st = await asyncUploadStatus(taskId);
+      onFiles?.(st.files);
+      if (st.status === 'done') return st;
+      if (st.status === 'error') throw new Error(st.error || '后台处理失败');
+      await new Promise((r) => setTimeout(r, 2500));
+      return poll();
+    };
+    return poll();
+  };
+
   const doUpload = async (realFiles: File[], force: string[]) => {
     const items: QueueItem[] = realFiles.map((f) => ({
       id: `q${++uid}`,
@@ -193,55 +214,78 @@ export default function UploadPage() {
     // 与原 Streamlit 行为一致：>5 个文件自动入库，≤5 个先预览切分片段再逐文件确认入库
     const mode: 'auto' | 'manual' = realFiles.length > 5 ? 'auto' : 'manual';
 
-    if (mode === 'manual') {
-      // 两阶段：一次性上传全部文件 → 解析切分（不入库），返回单一 task_id 与各文件片段预览
-      items.forEach((it) => patchItem(it.id, { status: 'uploading', percent: 5 }));
-      try {
-        const resp = (await uploadFile(
-          realFiles,
-          knowledgeName,
-          'manual',
-          force,
-          (percent) => items.forEach((it) => patchItem(it.id, { percent })),
-        )) as ManualResult;
-        // 防御校验：后端必须返回 manual 预览结果（含 task_id 与文件列表）。
-        // 若后端因版本过旧走了 auto 路径（返回无 task_id 的结果），直接报错，
-        // 避免弹出无法入库的空弹窗、以及 confirm_ingest 422。
-        if (!resp || !resp.task_id || !Array.isArray(resp.files)) {
-          throw new Error('后端未返回手动预览结果，请确认后端支持 manual 模式');
-        }
-        items.forEach((it) => patchItem(it.id, { status: 'success', percent: 100 }));
-        setManualResult(resp);
-        setManualSelected(
-          resp.files.filter((f) => !f.error_info && !f.skipped).map((f) => f.filename),
-        );
-        const failed = queueRef.current.some((it) => it.status === 'error');
-        if (!failed) message.success('解析完成，请确认入库');
-      } catch (e) {
-        items.forEach((it) => patchItem(it.id, { status: 'error', error: errMsg(e) }));
-        message.error(`解析失败：${errMsg(e)}`);
-      }
+    // 上传阶段：一次 POST 全部文件，秒级返回 task_id；解析/入库在后台执行
+    let taskId: string;
+    try {
+      items.forEach((it) => patchItem(it.id, { status: 'uploading', percent: 2 }));
+      taskId = await asyncUpload(
+        realFiles,
+        knowledgeName,
+        mode,
+        force,
+        (percent) => items.forEach((it) => patchItem(it.id, { percent })),
+      );
+    } catch (e) {
+      items.forEach((it) => patchItem(it.id, { status: 'error', error: errMsg(e) }));
+      message.error(`上传失败：${errMsg(e)}`);
       return;
     }
 
-    // auto：逐文件上传并直接入库（大文件走分片，断点续传 + 秒传）
-    for (const item of items) {
-      patchItem(item.id, { status: 'uploading', percent: 0 });
-      try {
-        await uploadOne(
-          item.file,
-          'auto',
-          force.filter((n) => n === item.name),
-          (percent) => patchItem(item.id, { percent }),
+    try {
+      // 解析/入库在后台执行，前端轮询进度
+      const st = await pollUntilDone(taskId, (files) => {
+        files.forEach((f) => {
+          const it = queueRef.current.find((q) => q.name === f.filename);
+          if (it && it.status !== 'error') {
+            if (f.status === 'error') {
+              patchItem(it.id, { status: 'error', error: f.error_info || '解析失败' });
+            } else if (f.status === 'parsed') {
+              patchItem(it.id, { percent: 90 });
+            }
+          }
+        });
+      });
+
+      // 终态：标记各文件成功/失败
+      st.files.forEach((f) => {
+        const it = queueRef.current.find((q) => q.name === f.filename);
+        if (it && f.status === 'error' && it.status !== 'error') {
+          patchItem(it.id, { status: 'error', error: f.error_info || '解析失败' });
+        }
+      });
+
+      if (mode === 'manual') {
+        const res = st.result;
+        if (!res || !Array.isArray(res.files)) {
+          throw new Error('后端未返回手动预览结果，请确认后端支持 manual 模式');
+        }
+        const manual: ManualResult = {
+          task_id: st.task_id,
+          info: res.info || '',
+          files: res.files,
+        };
+        items.forEach((it) => {
+          if (it.status !== 'error') patchItem(it.id, { status: 'success', percent: 100 });
+        });
+        setManualResult(manual);
+        setManualSelected(
+          manual.files.filter((f) => !f.error_info && !f.skipped).map((f) => f.filename),
         );
-        patchItem(item.id, { status: 'success', percent: 100 });
-      } catch (e) {
-        patchItem(item.id, { status: 'error', error: errMsg(e) });
+        message.success('解析完成，请确认入库');
+      } else {
+        items.forEach((it) => {
+          if (it.status !== 'error') patchItem(it.id, { status: 'success', percent: 100 });
+        });
+        const failed = queueRef.current.some((it) => it.status === 'error');
+        if (!failed) message.success('全部文件处理完成');
+        else message.warning('部分文件处理失败，请查看队列');
       }
+    } catch (e) {
+      items.forEach((it) => {
+        if (it.status !== 'error') patchItem(it.id, { status: 'error', error: errMsg(e) });
+      });
+      message.error(`处理失败：${errMsg(e)}`);
     }
-    const failed = queueRef.current.some((it) => it.status === 'error');
-    if (!failed) message.success('全部文件处理完成');
-    else message.warning('部分文件处理失败，请查看队列');
   };
 
   const confirmManual = async () => {

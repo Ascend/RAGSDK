@@ -119,6 +119,62 @@ export const confirmIngest = (task_id: string, file_names?: string[]) =>
 export const cancelIngest = (task_id: string, file_names?: string[]) =>
   client.post('/cancel_ingest', { task_id, file_names }).then((r) => r.data);
 
+// ---------- 异步上传（后台解析，避免长连接占用 VPN 隧道） ----------
+
+export interface ManualFile {
+  filename: string;
+  info?: string;
+  error_info?: string;
+  skipped?: boolean;
+  chunks?: { page_content: string; metadata?: Record<string, unknown> }[];
+}
+
+export interface AsyncUploadFileStatus {
+  filename: string;
+  status: 'pending' | 'parsed' | 'error';
+  error_info?: string | null;
+}
+export interface AsyncUploadStatus {
+  task_id: string;
+  status: 'parsing' | 'ingesting' | 'done' | 'error';
+  ingest_mode: 'auto' | 'manual';
+  knowledge_name: string;
+  files: AsyncUploadFileStatus[];
+  result?: {
+    mode?: 'auto' | 'manual';
+    info?: string;
+    files?: ManualFile[];
+    details?: unknown[];
+  } | null;
+  error?: string | null;
+}
+
+export const asyncUpload = (
+  files: File[],
+  knowledge_name: string,
+  ingest_mode: 'auto' | 'manual',
+  force_reprocess?: string[],
+  onProgress?: (percent: number, loaded: number, total: number) => void,
+) => {
+  const form = new FormData();
+  files.forEach((f) => form.append('files', f));
+  form.append('knowledge_name', knowledge_name);
+  form.append('ingest_mode', ingest_mode);
+  if (force_reprocess && force_reprocess.length) {
+    form.append('force_reprocess', force_reprocess.join(','));
+  }
+  return client
+    .post<{ task_id: string }>('/async_upload', form, {
+      onUploadProgress: (e) => {
+        if (e.total) onProgress?.(Math.round((e.loaded / e.total) * 100), e.loaded, e.total);
+      },
+    })
+    .then((r) => r.data.task_id);
+};
+
+export const asyncUploadStatus = (task_id: string) =>
+  client.get<AsyncUploadStatus>(`/async_upload_status/${task_id}`).then((r) => r.data);
+
 export const checkFilesExist = (knowledge_name: string, files: { filename: string; size: number }[]) =>
   client.post('/check_files_exist', { knowledge_name, files }).then((r) => r.data as { files: CheckFileResult[] });
 
