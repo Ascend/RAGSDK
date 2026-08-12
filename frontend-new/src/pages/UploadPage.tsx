@@ -27,6 +27,7 @@ import {
   errMsg,
   type CheckFileResult,
 } from '../api/client';
+import MarkdownContent from '../components/MarkdownContent';
 
 const { Dragger } = Upload;
 
@@ -465,7 +466,7 @@ export default function UploadPage() {
                     label: `片段 ${i + 1}`,
                     children: (
                       <div>
-                        <pre className="qa-block" style={{ margin: 0 }}>{c.page_content}</pre>
+                        <MarkdownContent content={c.page_content} />
                         {c.metadata && Object.keys(c.metadata).length > 0 && (
                           <div style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
                             metadata: {JSON.stringify(c.metadata)}

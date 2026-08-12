@@ -174,6 +174,85 @@ body {
   line-height: 1.7;
 }
 
+/* ---- Markdown 内容（文档切分片段）：表格自适应，长文本换行 ---- */
+.md-content {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.md-content p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.md-content pre {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+  max-width: 100%;
+}
+.md-content code {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+}
+.md-content :not(pre) > code {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+.md-content table {
+  max-width: 100%;
+  table-layout: auto;
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 8px 0;
+  border-spacing: 0;
+}
+.md-content table th,
+.md-content table td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.md-content table th {
+  background: var(--bg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.md-content ul,
+.md-content ol {
+  padding-left: 20px;
+  margin: 4px 0;
+}
+.md-content li {
+  margin: 2px 0;
+}
+.md-content h1, .md-content h2, .md-content h3,
+.md-content h4, .md-content h5, .md-content h6 {
+  margin: 10px 0 6px;
+  line-height: 1.4;
+}
+.md-content blockquote {
+  margin: 8px 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--accent);
+  color: var(--text-secondary);
+  background: var(--bg);
+}
+
 @media (max-width: 768px) {
   .content { padding: 12px; }
   .upload-item .name { width: 120px; }

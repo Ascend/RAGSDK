@@ -24,6 +24,7 @@ import {
   type QAChunk,
 } from '../api/client';
 import GraphView from '../components/GraphView';
+import MarkdownContent from '../components/MarkdownContent';
 
 export default function SubgraphPage() {
   const { knowledgeName } = useApp();
@@ -116,7 +117,7 @@ export default function SubgraphPage() {
                     label: `片段 ${i + 1}`,
                     children: (
                       <div>
-                        <pre className="qa-block" style={{ margin: 0 }}>{c.page_content}</pre>
+                        <MarkdownContent content={c.page_content} />
                         {c.metadata && Object.keys(c.metadata).length > 0 && (
                           <div style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
                             metadata: {JSON.stringify(c.metadata)}

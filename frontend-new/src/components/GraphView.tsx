@@ -46,6 +46,15 @@ function truncate(text: string, maxLen = 10): string {
   return s.slice(0, maxLen) + '…';
 }
 
+function escapeHtml(s: unknown): string {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function classifyRelation(relation?: string): string {
   const r = String(relation || '').toLowerCase();
   for (const [cat, kws] of Object.entries(RELATION_KEYWORDS)) {
@@ -91,6 +100,8 @@ export default function GraphView({ nodes, links, height = '70vh', loading }: Pr
             : truncate(full, 10);
         return {
           id: full || `n_${Math.random().toString(36).slice(2, 8)}`,
+          // 完整名称与属性存进 data，供 hover tooltip 展示完整信息
+          data: { full, type: t, attrs: n.attributes || {} },
           style: {
             shape: st.shape as 'circle' | 'diamond' | 'rect',
             size: st.size,
@@ -106,15 +117,18 @@ export default function GraphView({ nodes, links, height = '70vh', loading }: Pr
       }),
       edges: ve.map((e, i) => {
         const cat = classifyRelation(e.relation);
+        // 边很多时省略边 label，显著降低渲染开销（信息仍可在 hover tooltip 查看）
+        const hideEdgeLabel = ve.length > 400;
         return {
           id: `e${i}`,
           source: e.source,
           target: e.target,
+          data: { relation: e.relation || '', category: cat },
           style: {
             stroke: EDGE_COLORS[cat],
             endArrow: true,
             lineWidth: 1,
-            labelText: e.relation ? truncate(e.relation, 6) : '',
+            labelText: hideEdgeLabel ? '' : (e.relation ? truncate(e.relation, 6) : ''),
             labelFill: EDGE_COLORS[cat],
             labelFontSize: 9,
           },
@@ -122,18 +136,51 @@ export default function GraphView({ nodes, links, height = '70vh', loading }: Pr
       }),
     };
 
+    // hover tooltip：节点展示完整名称 + 属性，边展示关系与分类（与 pyvis 行为一致）
+    const tooltipGetContent = (_event: any, items: any[]) => {
+      const item = items?.[0];
+      if (!item) return '';
+      // 边：data 含 source/target
+      if (item.source !== undefined && item.target !== undefined) {
+        const rel = item.data?.relation ?? '';
+        const cat = item.data?.category ?? classifyRelation(rel);
+        return (
+          '<div style="font-size:12px;line-height:1.5;">' +
+          `关系: ${escapeHtml(rel || '-')}<br/>分类: ${EDGE_LABEL_MAP[cat] || cat}` +
+          '</div>'
+        );
+      }
+      // 节点：完整名称 + 全部属性
+      const d = item.data || {};
+      const full = d.full ?? item.id ?? '';
+      const type = d.type ?? 'entity';
+      const attrs = d.attrs ?? {};
+      let html = `<div style="font-size:12px;line-height:1.5;max-width:300px;word-break:break-word;">`;
+      html += `<div style="font-weight:600;margin-bottom:4px;">[${escapeHtml(type)}] ${escapeHtml(full)}</div>`;
+      for (const [k, v] of Object.entries(attrs)) {
+        let val = String(v ?? '');
+        if (k === 'file_id' && val.length > 80) val = val.slice(0, 80) + '…';
+        html += `<div><span style="opacity:.65">${escapeHtml(k)}:</span> ${escapeHtml(val)}</div>`;
+      }
+      html += '</div>';
+      return html;
+    };
+
     setRendering(true);
     const graph = new Graph({
       container: containerRef.current,
       autoResize: true,
       data,
-      // 静态布局：有限迭代后停止，避免力导向持续运行导致剧烈抖动/重叠
       layout: {
         type: 'fruchterman',
-        maxIteration: 1500,
+        // 关键：一次完成全部迭代（animate:false），不产生可见的节点移动动画/抖动，
+        // 避免旧版力导向持续运行导致的卡顿。一次性计算也比逐帧动画快得多。
+        maxIteration: 400,
+        minMovement: 0.8,
         gravity: 10,
         speed: 2,
         nodeSize: 24,
+        animate: false,
       },
       behaviors: [
         'drag-canvas',
@@ -141,16 +188,38 @@ export default function GraphView({ nodes, links, height = '70vh', loading }: Pr
         'drag-element',
         'click-select',
       ],
+      plugins: [
+        {
+          type: 'tooltip',
+          trigger: 'hover',
+          getContent: tooltipGetContent,
+        },
+      ],
     });
 
     graphRef.current = graph;
-    // render() 为异步，等待布局完成后再隐藏渲染指示，并自动缩放居中，
-    // 避免初始画面过大/跑出视窗后找不到图谱
-    Promise.resolve(graph.render())
-      .then(() => graph.fitView())
-      .finally(() => setRendering(false));
+    // 布局完成（afterlayout）后 fitView 居中并隐藏渲染指示；另加兜底定时器，
+    // 避免极端情况下 afterlayout 未触发导致「正在渲染图谱…」常驻
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      try {
+        graph.fitView();
+      } catch {
+        /* ignore */
+      }
+      setRendering(false);
+    };
+    const onLayoutDone = () => finish();
+    graph.on('afterlayout', onLayoutDone);
+    const fallback = window.setTimeout(finish, 3000);
+    graph.render().catch(() => {
+      /* render 由 afterlayout 兜底 */
+    });
 
     return () => {
+      window.clearTimeout(fallback);
       graph.destroy();
       graphRef.current = null;
       setRendering(false);
