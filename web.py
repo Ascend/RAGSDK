@@ -1332,14 +1332,10 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         _cur = st.session_state.get(model_key, model_value)
         if not _cur and cached_models:
             _cur = cached_models[0]
-        # 仅当 key 尚未写入 session_state 时传 value=：
-        # 「拉取模型」通过 Session State API 回写 model_key 后，若仍同时传 value=
-        # 会触发 "created with a default value but also had its value set via the
-        # Session State API" 警告；条件传值行为与之前完全一致（session_state 值优先），
-        # 仅消除重复赋值警告、保证用户手动输入不被覆盖。
+        # 模型名称不预填默认值：由用户手动输入，或点击「拉取模型」自动填充。
+        # 不传 value= —— session_state 已有值（用户输入过/拉取过）时 Streamlit 自动保留，
+        # 刷新（同会话 rerun）后自动填入；新会话初始为空。
         _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
-        if model_key not in st.session_state:
-            _model_kwargs["value"] = _cur
         model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
 
     return url_text, model_text
@@ -1831,13 +1827,19 @@ with st.sidebar:
 
         pc = st.session_state.get("prompts_config", {})
         prompt_type = st.selectbox("Prompt 类别", ["extraction", "retrieval"], key="prompt_type")
+        # 注意：prompt_field / prompt_text 的 widget key 必须随类别/子类型变化——
+        # Streamlit 的 widget state 按 key 持久化，固定 key 时切换类别后 value 参数
+        # 会被旧 state 覆盖，导致 extraction 与 retrieval 显示相同内容
         if prompt_type == "extraction":
-            prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"], key="prompt_field")
+            prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"],
+                                        key=f"prompt_field_{prompt_type}")
         else:
-            prompt_field = st.selectbox("子类型", ["entity_extract", "rag_template"], key="prompt_field")
+            prompt_field = st.selectbox("子类型", ["entity_extract", "rag_template"],
+                                        key=f"prompt_field_{prompt_type}")
 
         current_text = pc.get(prompt_type, {}).get(prompt_field, "")
-        new_text = st.text_area("Prompt 内容", value=current_text, height=200, key="prompt_text")
+        new_text = st.text_area("Prompt 内容", value=current_text, height=200,
+                                key=f"prompt_text_{prompt_type}_{prompt_field}")
         st.caption("请确保包含必要的变量占位符（如 {text}、{context}、{question}）")
 
         col_s5, col_r5 = st.columns(2)
@@ -2097,6 +2099,82 @@ _STRIP_PYVIS_RELATIVE_RE = re.compile(
     r"<script[^>]*\bsrc=[\"'](?:lib/|\.\./)[^\"']*[\"'][^>]*>\s*</script>"
 )
 
+# 节点数超过该阈值时切换静态布局（关闭 vis.js 物理引擎 + 隐藏边标签），
+# 大图（数千节点）从"物理引擎收敛数十秒"优化为"秒开"；小图保持力导向交互。
+_GRAPH_BIG_THRESHOLD = 400
+_GRAPH_RENDER_TIMEOUT = 60  # 图谱渲染超时（秒），超过后提示失败
+
+
+def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool) -> tuple:
+    """生成 pyvis 图谱 HTML（纯计算，供后台线程调用）。
+
+    Returns:
+        (html, iframe_h)：html 为去除相对资源引用后的完整 iframe 内容；
+        iframe_h 为画布高度 + 图例边距。
+    """
+    from pyvis.network import Network as PyvisNetwork
+
+    graph_bg = "#0b0e14" if is_dark else "#f8fafc"
+    graph_font = "#f1f5f9" if is_dark else "#0f172a"
+    net = PyvisNetwork(height=height, width="100%", directed=True,
+                       bgcolor=graph_bg, font_color=graph_font)
+    big = len(nodes) > _GRAPH_BIG_THRESHOLD
+    opts = {
+        "interaction": {"tooltipDelay": 200, "hover": True},
+        "layout": {"improvedLayout": big},
+    }
+    if big:
+        # 大图静态布局：关闭物理引擎秒开；隐藏边标签（hover tooltip 仍显示关系）
+        opts["physics"] = {"enabled": False}
+        opts["edges"] = {"smooth": {"enabled": True}, "font": {"size": 0}}
+    net.set_options(json.dumps(opts))
+
+    for node in nodes:
+        attrs = node.get("attributes", {})
+        node_type = attrs.get("type", "entity")
+        style = _get_node_style(node_type)
+        full_name = node["name"]
+
+        # raw_text 节点特殊处理：label 显示"文本块"前缀
+        if node_type == "raw_text":
+            label = "文本块: " + _truncate_label(full_name, 5)
+        else:
+            label = _truncate_label(full_name, 10)
+
+        tooltip = _format_tooltip(full_name, attrs)
+        net.add_node(
+            full_name,
+            label=label,
+            color={"border": style["border"],
+                   "background": style["background"],
+                   "highlight": {"background": style["background"],
+                                 "border": style["border"]}},
+            shape=style["shape"],
+            size=style["size"],
+            title=tooltip,
+        )
+
+    for link in links:
+        relation = link.get("relation", "")
+        category = _classify_relation(relation)
+        edge_color = GRAPH_THEME["edge_colors"][category]
+        label = _truncate_label(relation, 6)
+        tooltip = f"关系: {relation}\n分类: {category}"
+        net.add_edge(
+            link["source"], link["target"],
+            label=label,
+            color={"color": edge_color, "highlight": edge_color},
+            title=tooltip,
+        )
+
+    html = net.generate_html(notebook=False)
+    # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
+    # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
+    html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
+    # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
+    iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
+    return html, iframe_h
+
 
 def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = "650px"):
     """使用 pyvis 渲染交互式知识图谱。
@@ -2110,9 +2188,11 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
     - 图谱 HTML 按「数据 + 主题 + 高度」签名缓存：数据未变化时复用上一轮生成的
       HTML，srcdoc 字符串一致 → 浏览器不重载 iframe（vis 物理引擎不重启），
       修复任何无关交互触发整页 rerun 导致图谱 iframe 反复重载的点击/切换卡顿
+    - 异步渲染：HTML 生成放到后台线程，页面立即给出「正在渲染图谱中...」反馈，
+      完成后自动 rerun 显示；大图（>400 节点）自动切换静态布局（关闭物理引擎）秒开
     """
     try:
-        from pyvis.network import Network as PyvisNetwork
+        from pyvis.network import Network as PyvisNetwork  # noqa: F401 提前校验依赖
     except ImportError:
         st.error("缺少 pyvis 依赖，请运行：pip install pyvis")
         return
@@ -2131,62 +2211,42 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
         html = _cached["html"]
         _iframe_h = _cached["iframe_h"]
     else:
-        graph_bg = "#0b0e14" if is_dark else "#f8fafc"
-        graph_font = "#f1f5f9" if is_dark else "#0f172a"
-        net = PyvisNetwork(height=height, width="100%", directed=True,
-                           bgcolor=graph_bg, font_color=graph_font)
-        # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
-        net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}, "layout": {"improvedLayout": false}}')
+        # 未命中缓存：后台线程生成 HTML，主线程给出渲染反馈并轮询
+        _job_key = f"_graph_job_{key_suffix}"
+        job = st.session_state.get(_job_key)
+        if not job or job.get("sig") != _sig:
+            # 启动后台渲染线程（线程只写普通 dict，主线程再写入 session_state，避免跨线程访问）
+            job = {"sig": _sig, "done": False, "result": None, "error": None, "start": time.time()}
+            st.session_state[_job_key] = job
 
-        for node in nodes:
-            attrs = node.get("attributes", {})
-            node_type = attrs.get("type", "entity")
-            style = _get_node_style(node_type)
-            full_name = node["name"]
+            def _gen():
+                try:
+                    html, iframe_h = _build_graph_html(nodes, links, height, is_dark)
+                    job["result"] = {"html": html, "iframe_h": iframe_h}
+                except Exception as e:
+                    job["error"] = str(e)
+                finally:
+                    job["done"] = True
 
-            # raw_text 节点特殊处理：label 显示"文本块"前缀
-            if node_type == "raw_text":
-                label = "文本块: " + _truncate_label(full_name, 5)
-            else:
-                label = _truncate_label(full_name, 10)
+            threading.Thread(target=_gen, daemon=True).start()
 
-            tooltip = _format_tooltip(full_name, attrs)
-            net.add_node(
-                full_name,
-                label=label,
-                color={"border": style["border"],
-                       "background": style["background"],
-                       "highlight": {"background": style["background"],
-                                     "border": style["border"]}},
-                shape=style["shape"],
-                size=style["size"],
-                title=tooltip,
-            )
-
-        for link in links:
-            relation = link.get("relation", "")
-            category = _classify_relation(relation)
-            edge_color = GRAPH_THEME["edge_colors"][category]
-            label = _truncate_label(relation, 6)
-            tooltip = f"关系: {relation}\n分类: {category}"
-            net.add_edge(
-                link["source"], link["target"],
-                label=label,
-                color={"color": edge_color, "highlight": edge_color},
-                title=tooltip,
-            )
-
-        try:
-            html = net.generate_html(notebook=False)
-            # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
-            # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
-            html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
-            # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
-            _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-            st.session_state[_cache_key] = {"sig": _sig, "html": html, "iframe_h": _iframe_h}
-        except Exception as e:
-            st.error(f"图谱渲染失败：{e}")
+        if job.get("done") and job.get("result"):
+            # 渲染完成：缓存结果并展示
+            st.session_state[_cache_key] = {"sig": _sig, **job["result"]}
+            html = job["result"]["html"]
+            _iframe_h = job["result"]["iframe_h"]
+        elif job.get("error"):
+            st.error(f"图谱渲染失败：{job['error']}")
             return
+        elif time.time() - job.get("start", time.time()) > _GRAPH_RENDER_TIMEOUT:
+            st.error(f"图谱渲染超时（{_GRAPH_RENDER_TIMEOUT}s），请刷新页面重试")
+            return
+        else:
+            # 仍在渲染：给出反馈并稍后重试（st.rerun 中断脚本，下一帧再查）
+            big_hint = "（节点数较多，已切换静态布局，即将显示）" if len(nodes) > _GRAPH_BIG_THRESHOLD else ""
+            st.info(f"⏳ 正在渲染图谱中（{len(nodes)} 节点 / {len(links)} 边）{big_hint}，请稍候...")
+            time.sleep(1.0)
+            st.rerun()
 
     st.iframe(html, height=_iframe_h)
 
