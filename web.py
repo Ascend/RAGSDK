@@ -1384,6 +1384,13 @@ def _get_prompts_cached(timeout: int = 10) -> dict:
     return st.session_state.get("_init_prompts_config", {})
 
 
+def _clear_prompt_widget_state() -> None:
+    """清理 Prompt 面板 widget 状态，避免导入/重置后 text_area 继续显示旧值。"""
+    for _k in list(st.session_state.keys()):
+        if _k == "prompt_type" or _k.startswith("prompt_field_") or _k.startswith("prompt_text_"):
+            st.session_state.pop(_k, None)
+
+
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
     # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
@@ -1822,6 +1829,9 @@ with st.sidebar:
 
     # ==================== 配置面板5: 自定义 Prompt ====================
     with st.expander('自定义 Prompt', expanded=False):
+        if st.session_state.pop("_clear_prompt_widget_state", False):
+            _clear_prompt_widget_state()
+
         if "prompts_config" not in st.session_state:
             st.session_state["prompts_config"] = _get_prompts_cached()
 
@@ -1862,6 +1872,7 @@ with st.sidebar:
                 request("POST", "/reset_prompts", timeout=30)
                 st.session_state.pop("prompts_config", None)
                 st.session_state.pop("_init_prompts_config", None)
+                st.session_state["_clear_prompt_widget_state"] = True
                 st.rerun()
 
     # ==================== 全局操作 + 知识库管理 ====================
@@ -1885,6 +1896,7 @@ with st.sidebar:
                      "chunk_config", "prompts_config",
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
+            st.session_state["_clear_prompt_widget_state"] = True
             # 消息存入 session_state：st.rerun() 后仍能显示（与删除子图谱反馈同模式）
             st.session_state["global_reset_msg"] = "已全部恢复默认"
             st.rerun()
@@ -1903,6 +1915,7 @@ with st.sidebar:
                           "audio_config", "qllm_config", "chunk_config", "prompts_config",
                           "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                     st.session_state.pop(k, None)
+                st.session_state["_clear_prompt_widget_state"] = True
                 if result.get("warnings"):
                     st.warning("; ".join(result["warnings"]))
                 st.session_state["global_import_msg"] = (
@@ -1918,7 +1931,7 @@ with st.sidebar:
     if "global_import_msg" in st.session_state:
         st.success(st.session_state.pop("global_import_msg"))
 
-    st.caption("修改配置后需点击各面板的「保存配置」方可生效。")
+    st.caption("手动修改面板参数后需点击对应「保存配置」方可生效；导入配置会立即保存并生效。")
 
     st.divider()
     st.markdown(f'{icon_md("book-open", 22, "currentColor")}**知识图谱数据库**', unsafe_allow_html=True)
