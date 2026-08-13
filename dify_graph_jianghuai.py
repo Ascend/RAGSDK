@@ -1989,14 +1989,17 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
         texts = parse_result["texts"]
         meta_data = parse_result["meta_data"]
         docs = parse_result["docs"]
+        # 嵌入长度兜底：超长片段按行分片（信息零丢失），meta_data 同步扩展；
+        # 正常片段不受影响，避免嵌入请求 400 整体失败。
+        # 注意：必须在此处（_do_ingest 定义之前）处理并赋值——若在闭包内
+        # 执行 "texts, meta_data = ..." 赋值，Python 会将其判为闭包局部变量，
+        # 赋值前读取即抛 UnboundLocalError（cannot access local variable 'texts'）。
+        texts, meta_data = _guard_embed_texts(texts, meta_data)
 
         def _do_ingest():
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
-            # 嵌入长度兜底：超长片段按行分片（信息零丢失），meta_data 同步扩展；
-            # 正常片段不受影响，避免嵌入请求 400 整体失败
-            texts, meta_data = _guard_embed_texts(texts, meta_data)
             # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
             # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
             # 高维模型单批响应 ≈ 批数×维度×20.6B：32 批在 8192 维时约 5.2MB 仍安全，
