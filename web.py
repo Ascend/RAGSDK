@@ -1384,27 +1384,15 @@ def _get_prompts_cached(timeout: int = 10) -> dict:
     return st.session_state.get("_init_prompts_config", {})
 
 
-def _clear_config_widget_state() -> None:
-    """清理所有配置面板 widget 状态，使 rerun 后按后端最新配置回显。"""
-    exact_keys = {
-        "parser_url", "output_dir", "audio_enabled", "chunk_ft", "import_config_file",
-    }
-    prefixes = (
-        "llm_", "_llm_", "qllm_", "_qllm_", "rr_", "_rr_", "emb_", "_emb_",
-        "vlm_", "_vlm_", "audio_", "_audio_",
-        "chunk_cs_", "chunk_co_", "chunk_sep_", "chunk_regex_",
-        "prompt_field_", "prompt_text_",
-    )
+def _clear_prompt_widget_state() -> None:
+    """清理 Prompt 面板 widget 状态，避免导入/重置后 text_area 继续显示旧值。"""
     for _k in list(st.session_state.keys()):
-        if _k == "prompt_type" or _k in exact_keys or any(_k.startswith(prefix) for prefix in prefixes):
+        if _k == "prompt_type" or _k.startswith("prompt_field_") or _k.startswith("prompt_text_"):
             st.session_state.pop(_k, None)
 
 
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
-    if st.session_state.pop("_clear_config_widget_state", False):
-        _clear_config_widget_state()
-
     # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
     _is_dark = st.session_state.get("theme_mode", "dark") == "dark"
     _btn_bg = "#1f242d" if _is_dark else "#ffffff"
@@ -1525,7 +1513,6 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     st.session_state.pop("llm_configs", None)
                     st.session_state.pop("_init_config", None)
-                    st.session_state["_clear_config_widget_state"] = True
                     st.rerun()
 
     # ==================== 配置面板2: 检索问答模型（可选，默认关闭） ====================
@@ -1582,7 +1569,8 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "query_llm"}, timeout=30)
                 st.session_state.pop("qllm_config", None)
                 st.session_state.pop("_init_config", None)
-                st.session_state["_clear_config_widget_state"] = True
+                for _k in ("qllm_enabled", "qllm_url", "qllm_model", "qllm_token"):
+                    st.session_state.pop(_k, None)
                 st.rerun()
 
     # ==================== 配置面板3: Embedding / Reranker ====================
@@ -1648,7 +1636,6 @@ with st.sidebar:
                 st.session_state.pop("emb_config", None)
                 st.session_state.pop("rerank_config", None)
                 st.session_state.pop("_init_config", None)
-                st.session_state["_clear_config_widget_state"] = True
                 st.rerun()
 
     # ==================== 配置面板3: 多模态解析 ====================
@@ -1717,7 +1704,6 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
                 st.session_state.pop("mm_config", None)
                 st.session_state.pop("_init_config", None)
-                st.session_state["_clear_config_widget_state"] = True
                 st.rerun()
 
         # ===== 音频解析服务配置（ASR 语音转写）=====
@@ -1786,7 +1772,10 @@ with st.sidebar:
                 st.session_state.pop("audio_config", None)
                 # 清除配置缓存（与其它面板恢复默认一致），否则 rerun 后仍读到旧值
                 st.session_state.pop("_init_config", None)
-                st.session_state["_clear_config_widget_state"] = True
+                # 清除本面板 widget 状态，使输入框立即回显默认值（避免显示旧值造成误解）
+                for _k in ("audio_enabled", "audio_url", "audio_model", "audio_token",
+                           "audio_mt", "audio_temp", "audio_to"):
+                    st.session_state.pop(_k, None)
                 st.rerun()
 
     # ==================== 配置面板4: 文档切分 ====================
@@ -1831,11 +1820,18 @@ with st.sidebar:
                 request("POST", "/reset_chunk_config", timeout=30)
                 st.session_state.pop("chunk_config", None)
                 st.session_state.pop("_init_chunk_config", None)
-                st.session_state["_clear_config_widget_state"] = True
+                # 清理动态分组 key 的 widget 状态，使输入框回显默认值
+                for _k in list(st.session_state.keys()):
+                    if (_k.startswith("chunk_cs_") or _k.startswith("chunk_co_")
+                            or _k.startswith("chunk_sep_") or _k.startswith("chunk_regex_")):
+                        st.session_state.pop(_k, None)
                 st.rerun()
 
     # ==================== 配置面板5: 自定义 Prompt ====================
     with st.expander('自定义 Prompt', expanded=False):
+        if st.session_state.pop("_clear_prompt_widget_state", False):
+            _clear_prompt_widget_state()
+
         if "prompts_config" not in st.session_state:
             st.session_state["prompts_config"] = _get_prompts_cached()
 
@@ -1876,7 +1872,7 @@ with st.sidebar:
                 request("POST", "/reset_prompts", timeout=30)
                 st.session_state.pop("prompts_config", None)
                 st.session_state.pop("_init_prompts_config", None)
-                st.session_state["_clear_config_widget_state"] = True
+                st.session_state["_clear_prompt_widget_state"] = True
                 st.rerun()
 
     # ==================== 全局操作 + 知识库管理 ====================
@@ -1900,7 +1896,7 @@ with st.sidebar:
                      "chunk_config", "prompts_config",
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
-            st.session_state["_clear_config_widget_state"] = True
+            st.session_state["_clear_prompt_widget_state"] = True
             # 消息存入 session_state：st.rerun() 后仍能显示（与删除子图谱反馈同模式）
             st.session_state["global_reset_msg"] = "已全部恢复默认"
             st.rerun()
@@ -1919,7 +1915,7 @@ with st.sidebar:
                           "audio_config", "qllm_config", "chunk_config", "prompts_config",
                           "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                     st.session_state.pop(k, None)
-                st.session_state["_clear_config_widget_state"] = True
+                st.session_state["_clear_prompt_widget_state"] = True
                 if result.get("warnings"):
                     st.warning("; ".join(result["warnings"]))
                 st.session_state["global_import_msg"] = (
