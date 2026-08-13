@@ -1888,7 +1888,7 @@ with st.sidebar:
             prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"],
                                         key=f"prompt_field_{prompt_type}")
         else:
-            prompt_field = st.selectbox("子类型", ["entity_extract", "rag_template"],
+            prompt_field = st.selectbox("子类型", ["rag_template"],
                                         key=f"prompt_field_{prompt_type}")
 
         current_text = pc.get(prompt_type, {}).get(prompt_field, "")

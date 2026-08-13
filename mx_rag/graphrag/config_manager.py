@@ -193,9 +193,13 @@ DEFAULT_PROMPTS: Dict[str, Dict[str, str]] = {
         "event_relation": "",
     },
     "retrieval": {
-        "entity_extract": QUERY_ENTITY_EXACT_PROMPT_DEFAULT,
         "rag_template": TEXT_RAG_TEMPLATE_DEFAULT,
     },
+}
+
+_ALLOWED_PROMPT_FIELDS: Dict[str, set] = {
+    "extraction": {"entity_relation", "event_entity", "event_relation"},
+    "retrieval": {"rag_template"},
 }
 
 # —— 检索问答专用模型配置（可选，默认关闭） ——
@@ -647,6 +651,7 @@ class ConfigManager:
             try:
                 with open(self._prompts_config_file, "r", encoding="utf-8") as f:
                     user_config = json.load(f)
+                user_config = self._filter_prompts(user_config)
                 self._deep_merge(config, user_config)
             except (json.JSONDecodeError, Exception) as e:
                 logger.warning(f"Failed to load prompts config: {e}")
@@ -661,6 +666,7 @@ class ConfigManager:
             (更新后的配置, 警告列表): 警告列表列出缺失必要变量的字段
         """
         with self._lock:
+            data = self._filter_prompts(data)
             warnings = self._validate_prompts(data)
 
             current = self.load_prompts()
@@ -692,7 +698,6 @@ class ConfigManager:
             "extraction.entity_relation": ["{text}"],
             "extraction.event_entity": ["{text}"],
             "extraction.event_relation": ["{text}"],
-            "retrieval.entity_extract": ["{query_text}"],
             "retrieval.rag_template": ["{context}", "{question}"],
         }
 
@@ -706,6 +711,25 @@ class ConfigManager:
                 if var not in prompt_text:
                     warnings.append(f"{key} 缺少必要变量 {var}，可能导致运行异常")
         return warnings
+
+    @staticmethod
+    def _filter_prompts(data: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, str]]:
+        """仅保留允许用户配置的 Prompt 字段，丢弃历史配置中的内部字段。"""
+        if not isinstance(data, dict):
+            return {}
+        filtered: Dict[str, Dict[str, str]] = {}
+        for section, allowed_fields in _ALLOWED_PROMPT_FIELDS.items():
+            section_data = data.get(section, {})
+            if not isinstance(section_data, dict):
+                continue
+            kept = {
+                field: value
+                for field, value in section_data.items()
+                if field in allowed_fields and isinstance(value, str)
+            }
+            if kept:
+                filtered[section] = kept
+        return filtered
 
     # ======================== 便捷读取方法 ========================
 

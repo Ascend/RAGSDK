@@ -2889,9 +2889,7 @@ async def retrieve(arg: RetrievalParam):
 
     pipeline = get_pipeline(arg.knowledge_name)
 
-    # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
-    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
@@ -2899,7 +2897,7 @@ async def retrieve(arg: RetrievalParam):
                                             reranker_top_k=top_k,
                                             subgraph_depth=subgraph_depth,
                                             use_text=False,
-                                            entity_extract_prompt=entity_extract_prompt)
+                                            entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
     reranker = get_reranker()
     scores = reranker.rerank(arg.query, raw_text_nodes)
     final_contexts = []
@@ -2974,9 +2972,7 @@ async def retrieve(arg: RetrievalParam):
     q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
 
     pipeline = get_pipeline(arg.knowledge_name)
-    # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
-    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
 
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
@@ -2985,7 +2981,7 @@ async def retrieve(arg: RetrievalParam):
                                                  reranker_top_k=top_k,
                                                  subgraph_depth=subgraph_depth,
                                                  use_text=False,
-                                                 entity_extract_prompt=entity_extract_prompt)
+                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     graph_chunks = [info['content'] for info in sub_graph['chunks']]
 
