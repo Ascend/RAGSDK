@@ -1429,6 +1429,11 @@ def _clear_prompt_widget_state() -> None:
             st.session_state.pop(_k, None)
 
 
+def _config_widget_version() -> str:
+    """配置导入/全量重置后递增版本，使配置面板 widget 重建并回显最新值。"""
+    return str(st.session_state.get("_config_widget_version", 0))
+
+
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
     # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
@@ -1436,6 +1441,7 @@ with st.sidebar:
     _btn_bg = "#1f242d" if _is_dark else "#ffffff"
     _btn_text = "#f1f5f9" if _is_dark else "#0f172a"
     _btn_border = "#262d3d" if _is_dark else "#e2e8f0"
+    _cfg_ver = _config_widget_version()
     st.markdown(f"""<style>
     .stButton button[kind="secondary"] {{
         background-color: {_btn_bg} !important;
@@ -1497,17 +1503,17 @@ with st.sidebar:
                 url, model = _model_autoload_field(
                     "服务URL", "模型名称",
                     llm_cfg.get("base_url", ""), llm_cfg.get("model_name", ""),
-                    key_prefix=f"llm_{i}",
+                    key_prefix=f"llm_{_cfg_ver}_{i}",
                 )
                 c3, c4 = st.columns(2)
                 with c3:
-                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{i}")
-                    temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{i}")
+                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{_cfg_ver}_{i}")
+                    temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{_cfg_ver}_{i}")
                 with c4:
-                    tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{i}")
-                    to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{i}")
+                    tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{_cfg_ver}_{i}")
+                    to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{_cfg_ver}_{i}")
                 token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                      value=llm_cfg.get("token", ""), key=f"llm_token_{i}")
+                                      value=llm_cfg.get("token", ""), key=f"llm_token_{_cfg_ver}_{i}")
                 # 测试后端连接按钮：传当前输入框值（未保存也可测试）
                 if st.button("测试后端连接", key=f"test_llm_{i}", use_container_width=True):
                     if not url.strip() or not model.strip():
@@ -1569,10 +1575,10 @@ with st.sidebar:
         qllm_url, qllm_model = _model_autoload_field(
             "检索问答 服务URL", "检索问答 模型名称",
             qc.get("service_url", ""), qc.get("model_name", ""),
-            key_prefix="qllm",
+            key_prefix=f"qllm_{_cfg_ver}",
         )
         qllm_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                   value=qc.get("token", ""), key="qllm_token")
+                                   value=qc.get("token", ""), key=f"qllm_token_{_cfg_ver}")
 
         # 测试后端连接按钮：传当前输入框值（未保存也可测试），与其它模型服务配置面板一致
         if st.button("测试后端连接", key="test_qllm", use_container_width=True):
@@ -1623,10 +1629,10 @@ with st.sidebar:
             "服务URL", "模型名称",
             st.session_state.get("rerank_config", {}).get("url", ""),
             st.session_state.get("rerank_config", {}).get("model_name", ""),
-            key_prefix="rr",
+            key_prefix=f"rr_{_cfg_ver}",
         )
         rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                 value=st.session_state.get("rerank_config", {}).get("token", ""), key="rr_token")
+                                 value=st.session_state.get("rerank_config", {}).get("token", ""), key=f"rr_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_rr", use_container_width=True):
             if not rr_url.strip() or not rr_model.strip():
                 st.error("请先填写服务URL与模型名称")
@@ -1640,10 +1646,10 @@ with st.sidebar:
             "服务URL", "模型名称",
             st.session_state.get("emb_config", {}).get("url", ""),
             st.session_state.get("emb_config", {}).get("model_name", ""),
-            key_prefix="emb",
+            key_prefix=f"emb_{_cfg_ver}",
         )
         emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                  value=st.session_state.get("emb_config", {}).get("token", ""), key="emb_token")
+                                  value=st.session_state.get("emb_config", {}).get("token", ""), key=f"emb_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_emb", use_container_width=True):
             if not emb_url.strip() or not emb_model.strip():
                 st.error("请先填写服务URL与模型名称")
@@ -1686,8 +1692,8 @@ with st.sidebar:
 
         mm = st.session_state.get("mm_config", {})
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
-        parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key="parser_url")
-        output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key="output_dir")
+        parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key=f"parser_url_{_cfg_ver}")
+        output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key=f"output_dir_{_cfg_ver}")
         if st.button("测试后端连接", key="test_mineru", use_container_width=True):
             if not parser_url.strip():
                 st.error("请先填写服务URL")
@@ -1702,16 +1708,16 @@ with st.sidebar:
         vlm_url, vlm_model = _model_autoload_field(
             "VLM 服务URL", "VLM 模型名称",
             vlm_default_url, mm.get("vlm_model_name", ""),
-            key_prefix="vlm",
+            key_prefix=f"vlm_{_cfg_ver}",
         )
         c5, c6 = st.columns(2)
         with c5:
-            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key="vlm_mt")
+            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key=f"vlm_mt_{_cfg_ver}")
         with c6:
-            vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key="vlm_temp")
-        vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key="vlm_to")
+            vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key=f"vlm_temp_{_cfg_ver}")
+        vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key=f"vlm_to_{_cfg_ver}")
         vlm_token = st.text_input("Token（留空不携带鉴权头）", type="password",
-                                  value=mm.get("vlm_token", ""), key="vlm_token")
+                                  value=mm.get("vlm_token", ""), key=f"vlm_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_vlm", use_container_width=True):
             if not vlm_url.strip() or not vlm_model.strip():
                 st.error("请先填写服务URL与模型名称")
@@ -1751,14 +1757,14 @@ with st.sidebar:
         st.caption("音频解析（ASR）— 负责 MP3/WAV/AAC 音频的语音转写，转写结果按文档流程切分入库")
         ac = st.session_state.get("audio_config", {})
         audio_enabled = st.checkbox("启用音频解析", value=bool(ac.get("enabled", True)),
-                                    key="audio_enabled")
+                                    key=f"audio_enabled_{_cfg_ver}")
         audio_url, audio_model = _model_autoload_field(
             "音频解析 服务URL", "音频解析 模型名称",
             ac.get("service_url", ""), ac.get("model_name", ""),
-            key_prefix="audio",
+            key_prefix=f"audio_{_cfg_ver}",
         )
         audio_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                    value=ac.get("token", ""), key="audio_token")
+                                    value=ac.get("token", ""), key=f"audio_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_audio", use_container_width=True):
             if not audio_url.strip() or not audio_model.strip():
                 st.error("请先填写服务URL与模型名称")
@@ -1775,15 +1781,15 @@ with st.sidebar:
         with c5a:
             audio_mt = st.number_input("max_tokens", 1, 2048,
                                        value=int(min(ac.get("max_tokens", 1024), 2048)),
-                                       key="audio_mt")
+                                       key=f"audio_mt_{_cfg_ver}")
         with c6a:
             audio_temp = st.number_input(
                 "temperature", 0.0, 2.0,
                 value=min(max(float(ac.get("temperature", 0.1)), 0.0), 2.0),
-                key="audio_temp")
+                key=f"audio_temp_{_cfg_ver}")
         audio_to = st.number_input("timeout(秒)", 1, 600,
                                    value=min(max(int(ac.get("timeout", 300)), 1), 600),
-                                   key="audio_to")
+                                   key=f"audio_to_{_cfg_ver}")
         col_s3a, col_r3a = st.columns(2)
         with col_s3a:
             if st.button("保存音频配置", key="save_audio", use_container_width=True):
@@ -1825,19 +1831,19 @@ with st.sidebar:
         # 分组归属提示：各文件类型的切分参数实际由对应分组控制（修改前先确认所选分组）
         st.caption("文件类型分组：通用文档（txt / PDF / PPTX / DOCX / 音频转写稿）、"
                    "Markdown（直接上传的 md）、CSV（csv/xls/xlsx，表格按行聚合切分）")
-        file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
+        file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key=f"chunk_ft_{_cfg_ver}")
         group = cc.get(file_type, {})
         # key 带分组后缀：切换分组时输入框跟随显示该组配置（Streamlit widget state
         # 会保留旧值导致 value= 不生效，动态 key 强制重建 widget 回显正确分组值）
         cs = st.number_input("chunk_size", 1, 100000,
-                             value=int(group.get("chunk_size", 50)), key=f"chunk_cs_{file_type}")
+                             value=int(group.get("chunk_size", 50)), key=f"chunk_cs_{_cfg_ver}_{file_type}")
         co = st.number_input("chunk_overlap", 0, 100000,
-                             value=int(group.get("chunk_overlap", 0)), key=f"chunk_co_{file_type}")
+                             value=int(group.get("chunk_overlap", 0)), key=f"chunk_co_{_cfg_ver}_{file_type}")
         if file_type != "Markdown":
             sep = st.text_input("separator", value=group.get("separator", ""),
-                                key=f"chunk_sep_{file_type}")
+                                key=f"chunk_sep_{_cfg_ver}_{file_type}")
             is_regex = st.checkbox("正则分隔符", value=group.get("is_separator_regex", True),
-                                   key=f"chunk_regex_{file_type}")
+                                   key=f"chunk_regex_{_cfg_ver}_{file_type}")
 
         col_s4, col_r4 = st.columns(2)
         with col_s4:
@@ -1935,6 +1941,7 @@ with st.sidebar:
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
             st.session_state["_clear_prompt_widget_state"] = True
+            st.session_state["_config_widget_version"] = int(st.session_state.get("_config_widget_version", 0)) + 1
             # 消息存入 session_state：st.rerun() 后仍能显示（与删除子图谱反馈同模式）
             st.session_state["global_reset_msg"] = "已全部恢复默认"
             st.rerun()
@@ -1954,6 +1961,7 @@ with st.sidebar:
                           "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                     st.session_state.pop(k, None)
                 st.session_state["_clear_prompt_widget_state"] = True
+                st.session_state["_config_widget_version"] = int(st.session_state.get("_config_widget_version", 0)) + 1
                 if result.get("warnings"):
                     st.warning("; ".join(result["warnings"]))
                 st.session_state["global_import_msg"] = (
