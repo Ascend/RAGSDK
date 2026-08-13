@@ -776,7 +776,8 @@ div[data-testid="stPopoverBody"] {
    注意：带 help 的按钮（如「拉取模型」↻ 按钮）会被 BaseWeb Tooltip 包裹层
    插入 .stButton 与 <button> 之间，必须用后代选择器 .stButton button，
    否则按钮不受主题控制、日间模式下仍为内置暗色背景。 */
-.stButton button {
+.stButton button,
+[data-testid="stDownloadButton"] button {
     border-radius: 6px !important;
     font-weight: 600 !important;
     font-size: 0.85rem !important;
@@ -785,15 +786,38 @@ div[data-testid="stPopoverBody"] {
     border: 1px solid var(--border-color) !important;
     transition: all 0.15s ease !important;
 }
-.stButton button:hover {
+.stButton button p,
+.stButton button span,
+[data-testid="stDownloadButton"] button p,
+[data-testid="stDownloadButton"] button span {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+.stButton button:hover,
+[data-testid="stDownloadButton"] button:hover {
     border-color: var(--accent-color) !important;
     color: var(--accent-color) !important;
     background-color: var(--btn-hover-bg) !important;
 }
-.stButton button[kind="primary"] {
+.stButton button:hover p,
+.stButton button:hover span,
+[data-testid="stDownloadButton"] button:hover p,
+[data-testid="stDownloadButton"] button:hover span {
+    color: var(--accent-color) !important;
+    -webkit-text-fill-color: var(--accent-color) !important;
+}
+.stButton button[kind="primary"],
+[data-testid="stDownloadButton"] button[kind="primary"] {
     background-color: var(--accent-color) !important;
     color: #ffffff !important;
     border: none !important;
+}
+.stButton button[kind="primary"] p,
+.stButton button[kind="primary"] span,
+[data-testid="stDownloadButton"] button[kind="primary"] p,
+[data-testid="stDownloadButton"] button[kind="primary"] span {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
 }
 
 /* ---- Markdown 文案强制颜色映射 ---- */
@@ -882,10 +906,24 @@ div[data-testid="stPopoverBody"] {
 }
 
 /* ==== 按钮背景强制覆盖（修复日间模式按钮仍为黑色）==== */
-.stButton button:not([kind="primary"]) {
+.stButton button:not([kind="primary"]),
+[data-testid="stDownloadButton"] button:not([kind="primary"]) {
     background-color: var(--btn-bg) !important;
     color: var(--text-primary) !important;
     border-color: var(--border-color) !important;
+}
+.stButton button:not([kind="primary"]):hover,
+[data-testid="stDownloadButton"] button:not([kind="primary"]):hover {
+    background-color: var(--btn-hover-bg) !important;
+    color: var(--accent-color) !important;
+    border-color: var(--accent-color) !important;
+}
+.stButton button:not([kind="primary"]):hover p,
+.stButton button:not([kind="primary"]):hover span,
+[data-testid="stDownloadButton"] button:not([kind="primary"]):hover p,
+[data-testid="stDownloadButton"] button:not([kind="primary"]):hover span {
+    color: var(--accent-color) !important;
+    -webkit-text-fill-color: var(--accent-color) !important;
 }
 
 /* =====================================================================

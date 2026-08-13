@@ -28,8 +28,23 @@ from loguru import logger
 
 # ======================== 默认配置 (Default Configurations) ========================
 
+# —— 应用基础配置 ——
+DEFAULT_APP_CONFIG: Dict[str, Any] = {
+    "token": "12345678",
+    "opengauss": {
+        "username": "gaussdb",
+        "password": "Huawei@123",
+        "host": "192.168.9.146",
+        "port": "8888",
+        "database": "postgres",
+    },
+    "milvus": {
+        "url": "./data/milvus.db",
+    },
+}
+
 # —— LLM 模型默认配置（List[Dict]，支持多实例） ——
-# token 留空时后端使用全局 CONFIG["token"]（与 query_llm 语义一致）
+# token 留空时后端使用 app.token（与 query_llm 语义一致）
 DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
     {
         "base_url": "http://192.168.9.146:2025/v1/chat/completions",
@@ -52,7 +67,7 @@ DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
 ]
 
 # —— Reranker 默认配置 ——
-# token 留空时后端使用全局 CONFIG["token"]
+# token 留空时后端使用 app.token
 DEFAULT_RERANKER_CONFIG: Dict[str, str] = {
     "url": "http://192.168.9.146:9124/v1/rerank",
     "model_name": "bge-reranker-large",
@@ -60,7 +75,7 @@ DEFAULT_RERANKER_CONFIG: Dict[str, str] = {
 }
 
 # —— Embedding 默认配置 ——
-# token 留空时后端使用全局 CONFIG["token"]
+# token 留空时后端使用 app.token
 DEFAULT_EMBEDDING_CONFIG: Dict[str, str] = {
     "url": "http://192.168.9.146:9123/v1/embeddings",
     "model_name": "bge-large-zh-v1.5",
@@ -113,7 +128,7 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "service_url": "http://192.168.13.113:9090/v1/chat/completions",
     "model_name": "Qwen3-ASR-1.7B",
-    "token": "",  # 留空时后端使用全局 CONFIG["token"]
+    "token": "",  # 留空时后端使用 app.token
     # 单次请求转写的音频片段数（每个片段默认 10s）
     "batch_size": 5,
     "segment_duration": 10.0,
@@ -186,7 +201,7 @@ DEFAULT_PROMPTS: Dict[str, Dict[str, str]] = {
 # —— 检索问答专用模型配置（可选，默认关闭） ——
 # 启用并配置后，检索问答（graph_query/normal_query/fusion_query）的回答生成
 # 使用该模型；未启用或参数不完整时回退到默认 LLM（pipeline.primary_llm），
-# 完全不影响原有流程。token 为空时后端使用全局 CONFIG["token"]。
+# 完全不影响原有流程。token 为空时后端使用 app.token。
 DEFAULT_QUERY_LLM_CONFIG: Dict[str, Any] = {
     "enabled": False,
     "service_url": "",
@@ -349,6 +364,7 @@ class ConfigManager:
             return deepcopy(self._runtime_cache)
 
         config: Dict[str, Any] = {
+            "app": deepcopy(DEFAULT_APP_CONFIG),
             "llm": deepcopy(DEFAULT_LLM_CONFIGS),
             "reranker": deepcopy(DEFAULT_RERANKER_CONFIG),
             "embedding": deepcopy(DEFAULT_EMBEDDING_CONFIG),
@@ -409,6 +425,7 @@ class ConfigManager:
         """
         with self._lock:
             defaults: Dict[str, Any] = {
+                "app": deepcopy(DEFAULT_APP_CONFIG),
                 "llm": deepcopy(DEFAULT_LLM_CONFIGS),
                 "reranker": deepcopy(DEFAULT_RERANKER_CONFIG),
                 "embedding": deepcopy(DEFAULT_EMBEDDING_CONFIG),
@@ -443,7 +460,23 @@ class ConfigManager:
         Raises:
             ValueError: 配置不合法时抛出，消息带索引位置
         """
-        if section == "llm":
+        if section == "app":
+            cfg = config.get("app", {})
+            if not isinstance(cfg, dict):
+                raise ValueError("app 必须为字典")
+            if "token" in cfg and not _VALIDATORS["token"](cfg["token"]):
+                raise ValueError("app.token 值不合法（长度≤128）")
+            opengauss = cfg.get("opengauss", {})
+            if not isinstance(opengauss, dict):
+                raise ValueError("app.opengauss 必须为字典")
+            for field in ["username", "password", "host", "port", "database"]:
+                if not isinstance(opengauss.get(field), str) or not opengauss.get(field):
+                    raise ValueError(f"app.opengauss.{field} 值不合法: {opengauss.get(field)}")
+            milvus = cfg.get("milvus", {})
+            if not isinstance(milvus, dict) or not isinstance(milvus.get("url"), str) or not milvus.get("url"):
+                raise ValueError(f"app.milvus.url 值不合法: {milvus.get('url') if isinstance(milvus, dict) else milvus}")
+
+        elif section == "llm":
             llm_list = config.get("llm", [])
             if not isinstance(llm_list, list) or len(llm_list) < 1:
                 raise ValueError("至少需要配置 1 个 LLM 服务实例")
@@ -679,6 +712,10 @@ class ConfigManager:
     def get_llm_configs(self) -> List[Dict[str, Any]]:
         """获取 LLM 配置列表。"""
         return self.load_runtime_config()["llm"]
+
+    def get_app_config(self) -> Dict[str, Any]:
+        """获取应用基础配置。"""
+        return self.load_runtime_config()["app"]
 
     def get_reranker_config(self) -> Dict[str, str]:
         """获取 Reranker 配置。"""

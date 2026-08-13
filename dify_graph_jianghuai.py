@@ -77,29 +77,25 @@ logger.add(
 logger.success("start to run the server")
 
 # --------------------------- 配置 ---------------------------
-# 注意：LLM / Reranker / Embedding / Multimodal / Video / Audio / QueryLLM 等
-# 运行时服务配置统一由 ConfigManager 管理（mx_rag/graphrag/config_manager.py），
-# 默认值见其中 DEFAULT_* 常量，前端面板修改后持久化到 {work_dir}/runtime_config.json，
-# 热生效走 get_llms()/get_embedding() 等动态读取，不经过此处。
-# 本字典仅保留与配置管理器无关的静态常量。
-CONFIG = {
-    "token": "12345678",
-    "opengauss": {
-        "username": "gaussdb",
-        "password": "Huawei@123",
-        "host": "192.168.9.146",
-        "port": "8888",
-        "database": "postgres"
-    },
-    "milvus": {
-        "url": "./data/milvus.db"
-    },
-    "work_dir": "./data",
-}
-
-
 # --------------------------- 配置管理器（热更新支持） ---------------------------
-_config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
+WORK_DIR = os.environ.get("RAGSDK_WORK_DIR", "./data")
+_config_manager = ConfigManager(work_dir=WORK_DIR)
+
+
+def _get_app_config() -> Dict[str, Any]:
+    return _config_manager.get_app_config()
+
+
+def _get_global_token() -> str:
+    return _get_app_config().get("token", "")
+
+
+def _get_opengauss_config() -> Dict[str, str]:
+    return _get_app_config().get("opengauss", {})
+
+
+def _get_milvus_url() -> str:
+    return _get_app_config().get("milvus", {}).get("url", "./data/milvus.db")
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -138,7 +134,7 @@ def get_embedding():
     # 检索场景 embed_query 单文本不受影响。
     return TEIEmbedding(url=emb_cfg["url"],
                         client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                        token=emb_cfg.get("token") or CONFIG["token"],
+                        token=emb_cfg.get("token") or _get_global_token(),
                         model_name=emb_cfg["model_name"])
 
 # 获取向量模型对象
@@ -154,7 +150,7 @@ def get_reranker():
     _log_config_if_changed("Reranker 配置生效",
                            {"url": rerank_cfg["url"], "model_name": rerank_cfg["model_name"]})
     return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
-                        token=rerank_cfg.get("token") or CONFIG["token"],
+                        token=rerank_cfg.get("token") or _get_global_token(),
                         model_name=rerank_cfg["model_name"])
 
 def get_llms():
@@ -177,7 +173,7 @@ def get_llms():
                 top_p=llm_config["top_p"]
             ),
             client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
-            token=llm_config.get("token") or CONFIG["token"]
+            token=llm_config.get("token") or _get_global_token()
         )
         llms.append(llm)
     return llms
@@ -203,7 +199,7 @@ def _get_query_llm() -> Optional[Text2TextLLM]:
     return Text2TextLLM(
         base_url=service_url,
         model_name=model_name,
-        token=qcfg.get("token", "") or CONFIG["token"],
+        token=qcfg.get("token", "") or _get_global_token(),
         llm_config=LLMParameterConfig(
             max_tokens=int(qcfg.get("max_tokens", 8192)),
             temperature=float(qcfg.get("temperature", 0.01)),
@@ -235,7 +231,7 @@ def get_opengauss_vector(collection_name):
     dim = get_embedding_dim()
     url = URL.create(
         "opengauss+psycopg2",
-        **CONFIG["opengauss"]
+        **_get_opengauss_config()
     )
     engine = create_engine(url)
     vector_store = OpenGaussDB.create(
@@ -247,7 +243,7 @@ def get_opengauss_vector(collection_name):
 
 # 获取向量数据库对象
 def get_milvus_vector(collection_name):
-    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    milvus_client = MilvusClient(_get_milvus_url())
     dim = get_embedding_dim()
     vector_store = MilvusDB.create(
         client=milvus_client,
@@ -258,14 +254,14 @@ def get_milvus_vector(collection_name):
 
 
 def get_chunk_store(knowledge_name: str):
-    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    milvus_client = MilvusClient(_get_milvus_url())
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
 
 def get_chunk_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_chunk_vector")
 
 def get_graph_triples_chunks_store(knowledge_name: str):
-    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    milvus_client = MilvusClient(_get_milvus_url())
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_triples_chunk")
 
 # 获取向量数据库对象
@@ -354,7 +350,7 @@ def get_loader_mng():
 def get_knowledge_db(knowledge_name: str):
     chunk_store = get_chunk_store(knowledge_name)
     vector_store = get_chunk_vector_store(knowledge_name)
-    knowledge_store = KnowledgeStore(db_path=os.path.join(CONFIG['work_dir'],"knowledge_store_sql.db"))
+    knowledge_store = KnowledgeStore(db_path=os.path.join(WORK_DIR,"knowledge_store_sql.db"))
     knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
 
     # 初始化知识库管理
@@ -378,7 +374,7 @@ def get_knowledge_store() -> KnowledgeStore:
     """返回单例 KnowledgeStore（SQLite 元数据管理器），用于多知识库的创建/列表/删除。"""
     global _knowledge_store_cache
     if _knowledge_store_cache is None:
-        db_path = os.path.join(CONFIG["work_dir"], "knowledge_store_sql.db")
+        db_path = os.path.join(WORK_DIR, "knowledge_store_sql.db")
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         _knowledge_store_cache = KnowledgeStore(db_path)
     return _knowledge_store_cache
@@ -394,13 +390,13 @@ def init_global_pipeline(knowledge_name: str):
     # 模型
     # rerank_model = get_reranker()
     embedding_model = get_embedding()
-    if not os.path.lexists(CONFIG["work_dir"]):
-        os.makedirs(CONFIG["work_dir"])
+    if not os.path.lexists(WORK_DIR):
+        os.makedirs(WORK_DIR)
     # Pipeline：使用知识库专属 graph_name，确保不同知识库的图谱文件相互隔离
     safe_kb = re.sub(r'\W', '_', knowledge_name)
     graph_name = f"dify_graph_{safe_kb}"
     pipeline = GraphRAGPipeline(
-        os.path.abspath(CONFIG["work_dir"]), llms, embedding_model, get_embedding_dim(),
+        os.path.abspath(WORK_DIR), llms, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=graph_name,
         node_vector_store=get_graph_node_vector_store(knowledge_name),
@@ -475,7 +471,7 @@ def _check_vector_dim_mismatch(knowledge_name: str) -> Optional[str]:
     """
     try:
         collection_name = f"{knowledge_name}_chunk_vector"
-        milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+        milvus_client = MilvusClient(_get_milvus_url())
         if not milvus_client.has_collection(collection_name):
             return None  # 集合不存在（未入库），首次检索会按当前维度创建
         col_dim = _get_collection_dim(milvus_client, collection_name)
@@ -1352,7 +1348,7 @@ async def _process_audio_to_documents(file_path: str, file_size: int) -> str:
         vlm = AudioTextLLM(
             base_url=service_url,
             model_name=model_name,
-            token=audio_cfg.get("token") or CONFIG["token"],
+            token=audio_cfg.get("token") or _get_global_token(),
             client_param=ClientParam(use_http=True, timeout=asr_timeout),
             llm_config=LLMParameterConfig(
                 max_tokens=asr_max_tokens,
@@ -2655,7 +2651,7 @@ async def test_query_llm(param: TestQueryLLMParam):
         llm = Text2TextLLM(
             base_url=normalize_service_url(param.service_url, "/v1/chat/completions"),
             model_name=param.model_name,
-            token=param.token or CONFIG["token"],
+            token=param.token or _get_global_token(),
             client_param=ClientParam(timeout=15, use_http=True),
             llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
         )
@@ -2696,7 +2692,7 @@ async def test_llm(param: TestLlmParam):
         llm = Text2TextLLM(
             base_url=base_url,
             model_name=param.model_name,
-            token=param.token or CONFIG["token"],
+            token=param.token or _get_global_token(),
             client_param=ClientParam(timeout=15, use_http=True),
             llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
         )
@@ -2724,7 +2720,7 @@ async def test_reranker(param: TestRerankerParam):
             return _test_response(False, "请先填写服务URL与模型名称")
         url = normalize_service_url(param.url, "/v1/rerank")
         reranker = TEIReranker(url=url, client_param=ClientParam(timeout=15, use_http=True),
-                               token=param.token or CONFIG["token"], model_name=param.model_name)
+                               token=param.token or _get_global_token(), model_name=param.model_name)
         scores = reranker.rerank("ping", ["ping"], batch_size=1)
         if len(scores) > 0:
             return _test_response(True, "连接成功，Reranker 服务正常（已重排 1 个文本）")
@@ -2750,7 +2746,7 @@ async def test_embedding(param: TestEmbeddingParam):
         url = normalize_service_url(param.url, "/v1/embeddings")
         emb = TEIEmbedding(url=url, client_param=ClientParam(timeout=15, use_http=True,
                                                              response_limit_size=10 * MB),
-                           token=param.token or CONFIG["token"], model_name=param.model_name)
+                           token=param.token or _get_global_token(), model_name=param.model_name)
         vec = emb.embed_query("ping")
         if vec:
             return _test_response(True, f"连接成功，Embedding 服务正常（向量维度 {len(vec)}）")
@@ -3760,7 +3756,7 @@ async def get_config():
 @app.post("/update_config")
 async def update_config(param: UpdateConfigParam):
     """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
+    valid_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
     if param.section not in valid_sections:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
@@ -3817,7 +3813,7 @@ async def import_config(param: ImportConfigParam):
     兼容旧版仅包含运行时服务配置的 ragsdk_config.json；新版额外支持
     splitters/chunk_config 与 prompts/prompt_config。
     """
-    valid_runtime_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
+    valid_runtime_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
     imported = []
     warnings = []
     try:
