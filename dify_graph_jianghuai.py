@@ -43,7 +43,7 @@ from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file, MB
 from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
-    XlsxLoader, PdfLoader, AudioLoader
+    XlsLoader, XlsxLoader, PdfLoader, AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
 from mx_rag.graphrag.config_manager import ConfigManager, normalize_service_url, \
@@ -308,6 +308,7 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
     loader_mng.register_loader(loader_class=MarkdownLoader, file_types=[".md"])
     loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
+    loader_mng.register_loader(loader_class=XlsLoader, file_types=[".xls"])
     loader_mng.register_loader(loader_class=XlsxLoader, file_types=[".xlsx"])
     loader_mng.register_loader(loader_class=CsvLoader, file_types=[".csv"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
@@ -337,10 +338,10 @@ def get_loader_mng():
                                                     "chunk_overlap": md_cfg.get("chunk_overlap", 50),
                                                   }
                                  )
-    # CSV XLSX 切分器
+    # CSV XLS XLSX 切分器
     csv_cfg = chunk_config.get("CSV", {})
     loader_mng.register_splitter(splitter_class=MarkdownTableSplitter,
-                                 file_types=[".csv", ".xlsx"],
+                                 file_types=[".csv", ".xls", ".xlsx"],
                                  splitter_params={
                                                     "chunk_size": csv_cfg.get("chunk_size", 500),
                                                     "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
@@ -594,8 +595,8 @@ def _get_multimodal_config():
 def _check_multimodal_needed(file_path):
     """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片、音频及视频格式）。
 
-    注意：.xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
-    改由 get_loader_mng 的 XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
+    注意：.xls / .xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
+    改由 get_loader_mng 的 XlsLoader/XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
     数据行切分（每片为合法子表格），再走后续入库流程。
 
     音频文件不受 multimodal.enabled 总开关约束：是否解析由音频解析配置
@@ -1402,7 +1403,7 @@ class UploadError(Exception):
 
 # 上传文件白名单与大小限制
 _UPLOAD_ALLOWED_EXTENSIONS = {
-    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".csv",
+    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xls", ".xlsx", ".csv",
     ".jpg", ".jpeg", ".png",
     ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     ".aac", ".acc", ".mp3", ".wav",

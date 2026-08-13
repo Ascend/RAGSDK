@@ -22,6 +22,7 @@ See the Mulan PSL v2 for more details.
 
 __all__ = [
     "AudioLoader",
+    "XlsLoader",
     "XlsxLoader",
     "CsvLoader",
     "DocxLoader",
@@ -42,4 +43,5 @@ from mx_rag.document.loader.excel_loader import ExcelLoader
 from mx_rag.document.loader.ppt_loader import PowerPointLoader
 from mx_rag.document.loader.image_loader import ImageLoader
 from mx_rag.document.loader.base_loader import BaseLoader
+from mx_rag.document.loader.xls_loader import XlsLoader
 from mx_rag.document.loader.xlsx_loader import XlsxLoader

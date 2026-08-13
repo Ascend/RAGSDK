@@ -1779,7 +1779,7 @@ with st.sidebar:
         cc = st.session_state.get("chunk_config", {})
         # 分组归属提示：各文件类型的切分参数实际由对应分组控制（修改前先确认所选分组）
         st.caption("文件类型分组：通用文档（txt / PDF / PPTX / DOCX / 音频转写稿）、"
-                   "Markdown（直接上传的 md）、CSV（csv/xlsx，表格按行聚合切分）")
+                   "Markdown（直接上传的 md）、CSV（csv/xls/xlsx，表格按行聚合切分）")
         file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
         group = cc.get(file_type, {})
         # key 带分组后缀：切换分组时输入框跟随显示该组配置（Streamlit widget state
@@ -2065,7 +2065,7 @@ tab_upload, tab_query, tab_files, tab_manage = tab1, tab2, tab3, tab4
 
 # 支持的文件扩展名（含压缩包）
 SUPPORTED_EXTS = {
-    "txt", "md", "docx", "pdf", "pptx", "xlsx", "csv",
+    "txt", "md", "docx", "pdf", "pptx", "xls", "xlsx", "csv",
     "jpg", "jpeg", "png",
     "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm",
     "aac", "acc", "mp3", "wav",
@@ -2736,7 +2736,7 @@ with tab_upload:
         st.markdown("##### 数据导入")
         st.caption(
             "支持 PDF, DOCX, TXT, PNG, MP4, MP3 等格式，系统将自动切片并建立实体关联图谱。"
-            "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
+            "支持类型：txt / md / docx / pdf / pptx / xls / xlsx / jpg / jpeg / png / "
             "mp4 / avi / mov / mkv / flv / wmv / webm / aac / acc / mp3 / wav / "
             "zip / tar / gz / tgz；"
             "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。音频经 ASR 转写后按文档流程切分入库。"
@@ -3555,8 +3555,8 @@ with tab_manage:
             merged_del_target = st.text_input(
                 "目标 file_id / 文件名",
                 key="merged_del_target",
-                placeholder="例如：/home/data/files/xxx.xlsx 或 xxx.xlsx",
-                help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xlsx / xxx.csv / xxx.pdf）",
+                placeholder="例如：/home/data/files/xxx.xls 或 xxx.xls",
+                help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xls / xxx.xlsx / xxx.csv / xxx.pdf）",
             )
             merged_del_confirm = st.checkbox(
                 "我已知晓风险，确认从该合并图谱中摘除该子图谱（不会删除原文件）",
