@@ -1870,7 +1870,7 @@ with st.sidebar:
     col_g1, col_g2 = st.columns(2)
     with col_g1:
         if st.button("导出配置", use_container_width=True):
-            resp = request("POST", "/get_config", timeout=10)
+            resp = request("POST", "/export_config", timeout=10)
             if resp and resp.status_code < 300:
                 cfg_json = resp.json()
                 st.download_button("下载配置JSON", data=json.dumps(cfg_json, ensure_ascii=False, indent=2),
@@ -1889,9 +1889,34 @@ with st.sidebar:
             st.session_state["global_reset_msg"] = "已全部恢复默认"
             st.rerun()
 
+    config_file = st.file_uploader("导入配置JSON", type=["json"], key="import_config_file")
+    if config_file is not None and st.button("导入配置", use_container_width=True):
+        try:
+            import_payload = json.loads(config_file.getvalue().decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            st.error(f"配置文件解析失败: {e}")
+        else:
+            resp = request("POST", "/import_config", json={"config": import_payload}, timeout=30)
+            if resp and resp.status_code < 300:
+                result = resp.json()
+                for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs",
+                          "audio_config", "qllm_config", "chunk_config", "prompts_config",
+                          "_init_config", "_init_chunk_config", "_init_prompts_config"]:
+                    st.session_state.pop(k, None)
+                if result.get("warnings"):
+                    st.warning("; ".join(result["warnings"]))
+                st.session_state["global_import_msg"] = (
+                    "配置导入成功: " + ", ".join(result.get("imported", []))
+                )
+                st.rerun()
+            elif resp:
+                st.error(f"导入失败: {resp.text[:300]}")
+
     # 全局操作结果反馈（经 session_state 传递，st.rerun() 后仍可见）
     if "global_reset_msg" in st.session_state:
         st.success(st.session_state.pop("global_reset_msg"))
+    if "global_import_msg" in st.session_state:
+        st.success(st.session_state.pop("global_import_msg"))
 
     st.caption("修改配置后需点击各面板的「保存配置」方可生效。")
 

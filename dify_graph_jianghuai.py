@@ -3746,6 +3746,10 @@ class UpdateConfigParam(BaseModel):
     data: Any
 
 
+class ImportConfigParam(BaseModel):
+    config: Dict[str, Any]
+
+
 @app.post("/get_config")
 async def get_config():
     """获取当前运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。"""
@@ -3793,6 +3797,56 @@ async def reset_config(section: Optional[str] = None):
         updated = _config_manager.reset_runtime_config(section)
         _pipeline_cache.clear()
         return JSONResponse(content={"message": "ok", "reset": section or "all"})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/export_config")
+async def export_config():
+    """导出完整配置：运行时服务配置 + 文档切分配置 + 自定义 Prompt。"""
+    cfg = _config_manager.load_runtime_config()
+    cfg["splitters"] = _config_manager.load_chunk_config()
+    cfg["prompts"] = _config_manager.load_prompts()
+    return JSONResponse(content=cfg)
+
+
+@app.post("/import_config")
+async def import_config(param: ImportConfigParam):
+    """导入完整配置文件。
+
+    兼容旧版仅包含运行时服务配置的 ragsdk_config.json；新版额外支持
+    splitters/chunk_config 与 prompts/prompt_config。
+    """
+    valid_runtime_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
+    imported = []
+    warnings = []
+    try:
+        cfg = param.config
+        for section in valid_runtime_sections:
+            if section in cfg:
+                _config_manager.save_runtime_config(section, cfg[section])
+                imported.append(section)
+
+        chunk_cfg = cfg.get("splitters", cfg.get("chunk_config"))
+        if chunk_cfg is not None:
+            _config_manager.save_chunk_config(chunk_cfg)
+            imported.append("splitters")
+
+        prompts_cfg = cfg.get("prompts", cfg.get("prompt_config"))
+        if prompts_cfg is not None:
+            _, prompt_warnings = _config_manager.save_prompts(prompts_cfg)
+            warnings.extend(prompt_warnings)
+            imported.append("prompts")
+
+        if not imported:
+            return JSONResponse(
+                status_code=HTTPStatus.BAD_REQUEST,
+                content={"error": "未识别到可导入的配置项"},
+            )
+
+        _pipeline_cache.clear()
+        logger.info(f"[配置变更] import_config imported={imported}")
+        return JSONResponse(content={"message": "ok", "imported": imported, "warnings": warnings})
     except ValueError as e:
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
 
