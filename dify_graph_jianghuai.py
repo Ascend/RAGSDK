@@ -2886,9 +2886,9 @@ def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
 
-    top_k = int(arg.retrieval_setting.get("top_k", 3))
+    top_k = int(arg.retrieval_setting.get("top_k", 5))
     score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 5)
+    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
 
     pipeline = get_pipeline(arg.knowledge_name)
 
@@ -2910,7 +2910,7 @@ async def retrieve(arg: RetrievalParam):
         if score >= score_threshold:
             final_contexts.append((raw_text_nodes[idx], score))
 
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
     final_contexts = _fallback_contexts(final_contexts, raw_text_nodes, scores, "graph_query")
     logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
@@ -2929,7 +2929,7 @@ async def retrieve(arg: RetrievalParam):
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
 
-    top_k = int(arg.retrieval_setting.get("top_k", 3))
+    top_k = int(arg.retrieval_setting.get("top_k", 5))
 
     try:
         score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
@@ -2946,7 +2946,7 @@ async def retrieve(arg: RetrievalParam):
     for idx, score in enumerate(scores):
         if score >= score_threshold:
             final_contexts.append((chunks[idx], score))
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
     final_contexts = _fallback_contexts(final_contexts, chunks, scores, "normal_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
@@ -2967,7 +2967,7 @@ async def retrieve(arg: RetrievalParam):
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
 
-    top_k = int(arg.retrieval_setting.get("top_k", 3))
+    top_k = int(arg.retrieval_setting.get("top_k", 5))
 
     try:
         score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
@@ -2980,12 +2980,13 @@ async def retrieve(arg: RetrievalParam):
     # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
     entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
+    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
 
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
                                                  retrieval_top_k=top_k,
                                                  reranker_top_k=top_k,
-                                                 subgraph_depth=2,
+                                                 subgraph_depth=subgraph_depth,
                                                  use_text=False,
                                                  entity_extract_prompt=entity_extract_prompt)
 
@@ -3001,7 +3002,7 @@ async def retrieve(arg: RetrievalParam):
         if score >= score_threshold:
             final_contexts.append((chunks[idx], score))
 
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
     final_contexts = _fallback_contexts(final_contexts, chunks, scores, "fusion_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
