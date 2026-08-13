@@ -248,7 +248,7 @@ class LLMRelationExtractor:
     def _build_prompt(prompt_template: str, text: str) -> str:
         """Build extraction prompt, supporting both new {text} templates and legacy prefix templates."""
         if "{text}" in prompt_template:
-            return prompt_template.format(text=text)
+            return prompt_template.replace("{text}", text)
         return f"{prompt_template}{text}"
 
     @validate_params(
