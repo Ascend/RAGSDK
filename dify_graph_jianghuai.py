@@ -1905,6 +1905,70 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         return result
 
 
+# 嵌入模型输入长度兜底上限（字符数）：
+# 当前嵌入模型 bge-large-zh-v1.5 最大上下文 512 tokens，中文最坏约 1 token/字符，
+# 取 450 字符留有裕量。正常切分片段（chunk_size + 标题，一般 <450 字符）不受影响。
+# 超长片段（用户配置 chunk_size 较大 / 历史数据 / 超大表格代码块残留）先按行分片
+# 信息零丢失地适配嵌入模型上限，避免嵌入请求被服务端 400 拒绝导致整个文件入库失败
+# （tei get response failed）。
+_EMBED_MAX_TEXT_CHARS = 450
+
+
+def _split_long_text(text: str, max_chars: int) -> List[str]:
+    """按行边界把超长文本切成 ≤max_chars 的片段（行保持完整）；单行超长时按字符硬切。
+
+    与 splitter 的按行切分保持一致：表格行/代码行不拆散，仅文本超长时按行分组，
+    拼接各段可还原原文本（信息零丢失）。
+    """
+    parts = []
+    buf = []
+    buf_len = 0
+    for line in text.split("\n"):
+        line_len = len(line) + 1  # +1 计入行间换行符
+        if len(line) > max_chars:
+            # 单行超长（无行边界可用）：先清空缓冲，再按字符硬切（唯一的信息丢失点）
+            if buf:
+                parts.append("\n".join(buf))
+                buf = []
+                buf_len = 0
+            for i in range(0, len(line), max_chars):
+                parts.append(line[i:i + max_chars])
+            continue
+        if buf and buf_len + line_len > max_chars:
+            parts.append("\n".join(buf))
+            buf = []
+            buf_len = 0
+        buf.append(line)
+        buf_len += line_len
+    if buf:
+        parts.append("\n".join(buf))
+    return parts
+
+
+def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
+    """嵌入前处理超长文本：按行分片（信息零丢失），极端单行才截断。
+
+    返回 (new_texts, new_meta)，两者长度一致（meta_data 随分片同步扩展，
+    并加 part_index 标记分片序号便于追溯）。不修改入参。
+    """
+    new_texts = []
+    new_meta = []
+    for t, m in zip(texts, meta_data):
+        if len(t) <= _EMBED_MAX_TEXT_CHARS:
+            new_texts.append(t)
+            new_meta.append(m)
+            continue
+        parts = _split_long_text(t, _EMBED_MAX_TEXT_CHARS)
+        logger.warning(f"[嵌入长度保护] 文本长度 {len(t)} 超过上限 {_EMBED_MAX_TEXT_CHARS}，"
+                       f"已按行分片为 {len(parts)} 段（信息零丢失，避免嵌入模型 400 拒绝）")
+        for idx, part in enumerate(parts):
+            new_texts.append(part)
+            nm = dict(m)
+            nm["part_index"] = idx
+            new_meta.append(nm)
+    return new_texts, new_meta
+
+
 async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
     """入库阶段：存储向量 + 构建知识图谱。
 
@@ -1930,6 +1994,9 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
+            # 嵌入长度兜底：超长片段按行分片（信息零丢失），meta_data 同步扩展；
+            # 正常片段不受影响，避免嵌入请求 400 整体失败
+            texts, meta_data = _guard_embed_texts(texts, meta_data)
             # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
             # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
             # 高维模型单批响应 ≈ 批数×维度×20.6B：32 批在 8192 维时约 5.2MB 仍安全，

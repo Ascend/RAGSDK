@@ -1054,6 +1054,68 @@ API_BASE_DEFAULT = "http://localhost:8039"
 UPLOAD_TIMEOUT = 3600
 QUERY_TIMEOUT = 300
 
+# —— 上传/入库长请求的 VPN 保活与自动重试 ——
+# 上传 POST 包含完整解析流程（MinerU/VLM 可达数分钟），期间 VPN 隧道无流量，
+# SSL VPN 网关（如 123.60.114.225:30010）空闲超时会断开整个会话（xshell 同时掉线）。
+# 等待期间每 KEEPALIVE_INTERVAL 秒发送一次轻量请求保持隧道活跃；
+# 连接类失败（隧道瞬时断开）时按 POST_RETRY_INTERVALS 自动重试。
+KEEPALIVE_INTERVAL = 20
+POST_RETRY_INTERVALS = (5, 15)
+
+
+def _send_keepalive() -> None:
+    """长任务等待期间发送轻量请求，保持 VPN/后端会话活跃（失败静默，不影响主流程）。"""
+    try:
+        resp = get_session().post(f"{api_base()}/get_config", timeout=15)
+        if resp is not None:
+            resp.close()  # 立即释放连接，避免连接池占用
+    except Exception:
+        pass
+
+
+def _post_with_retry(url: str, *, files=None, params=None, json=None,
+                     timeout=UPLOAD_TIMEOUT) -> tuple:
+    """带自动重试的 POST：网络/VPN 瞬时中断（ConnectionError/Timeout）时自动重试。
+
+    后端对同名同大小文件有磁盘复用（reuse_disk），重试不会重复写盘、仅重新解析，
+    因此连接中断后重试是幂等安全的。返回 (resp_or_None, error_or_None)。
+    """
+    last_error = None
+    attempts = 1 + len(POST_RETRY_INTERVALS)
+    for attempt in range(attempts):
+        try:
+            resp = requests.post(url, files=files, params=params, json=json, timeout=timeout)
+            return resp, None
+        except requests.exceptions.ConnectionError as e:
+            last_error = f"connection_error:{e}"
+        except requests.exceptions.Timeout as e:
+            last_error = f"timeout:{e}"
+        except Exception as e:
+            return None, str(e)
+        if attempt < attempts - 1:
+            time.sleep(POST_RETRY_INTERVALS[min(attempt, len(POST_RETRY_INTERVALS) - 1)])
+    return None, last_error
+
+
+def _wait_thread_with_keepalive(t: threading.Thread, progress_bar, status_container,
+                                progress_stages) -> None:
+    """等待后台线程结束：驱动进度动画，期间周期性发送保活请求防 VPN 空闲掉线。"""
+    keepalive_next = time.time() + KEEPALIVE_INTERVAL
+    stage_idx = 0
+    while t.is_alive():
+        try:
+            val, msg = progress_stages[stage_idx % len(progress_stages)]
+            progress_bar.progress(val, text=msg)
+            status_container.update(label=msg)
+        except Exception:
+            pass  # 页面连接波动时忽略进度更新异常（不影响后端处理）
+        now = time.time()
+        if now >= keepalive_next:
+            keepalive_next = now + KEEPALIVE_INTERVAL
+            _send_keepalive()
+        t.join(timeout=3.0)
+        stage_idx += 1
+
 
 @st.cache_resource
 def get_session() -> requests.Session:
@@ -2159,17 +2221,10 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
     upload_result = {"resp": None, "error": None}
 
     def _do_upload_post():
-        try:
-            upload_result["resp"] = requests.post(
-                upload_url, files=files_payload, params=params,
-                timeout=UPLOAD_TIMEOUT,
-            )
-        except requests.exceptions.ConnectionError as e:
-            upload_result["error"] = f"connection_error:{e}"
-        except requests.exceptions.Timeout as e:
-            upload_result["error"] = f"timeout:{e}"
-        except Exception as e:
-            upload_result["error"] = str(e)
+        # 连接类失败自动重试（VPN/网络瞬时中断），避免一次掉线导致整批上传失败
+        upload_result["resp"], upload_result["error"] = _post_with_retry(
+            upload_url, files=files_payload, params=params, timeout=UPLOAD_TIMEOUT,
+        )
 
     t = threading.Thread(target=_do_upload_post, daemon=True)
     t.start()
@@ -2180,19 +2235,13 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
         (0.6, "正在抽取实体关系并构建知识图谱..."),
         (0.8, "即将完成，请稍候..."),
     ]
-    stage_idx = 0
-    while t.is_alive():
-        try:
-            val, msg = progress_stages[stage_idx % len(progress_stages)]
-            progress_bar.progress(val, text=msg)
-            status_container.update(label=msg)
-        except Exception:
-            pass  # 页面连接波动时忽略进度更新异常（不影响后端处理）
-        t.join(timeout=3.0)
-        stage_idx += 1
+    # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
+    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
 
     if upload_result["error"]:
-        st.error(f"上传失败：{upload_result['error']}")
+        st.error(f"上传失败：{upload_result['error']}\n\n"
+                 "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
+                 "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
         status_container.update(label="上传入库失败", state="error")
         return
@@ -2286,40 +2335,29 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
     upload_result = {"resp": None, "error": None}
 
     def _do_upload_post():
-        try:
-            upload_result["resp"] = requests.post(
-                upload_url, files=files_payload, params=params,
-                timeout=UPLOAD_TIMEOUT,
-            )
-        except requests.exceptions.ConnectionError as e:
-            upload_result["error"] = f"connection_error:{e}"
-        except requests.exceptions.Timeout as e:
-            upload_result["error"] = f"timeout:{e}"
-        except Exception as e:
-            upload_result["error"] = str(e)
+        # 连接类失败自动重试（VPN/网络瞬时中断），避免一次掉线导致整批上传失败
+        upload_result["resp"], upload_result["error"] = _post_with_retry(
+            upload_url, files=files_payload, params=params, timeout=UPLOAD_TIMEOUT,
+        )
 
     # 启动上传线程
     t = threading.Thread(target=_do_upload_post, daemon=True)
     t.start()
 
-    # 主线程：循环动画显示进度
+    # 主线程：循环动画显示进度，期间每 20s 发送保活请求防止 VPN 空闲掉线
     progress_stages = [
         (0.18, "正在上传文件到服务器..."),
         (0.30, "服务器已接收，正在多模态解析（MinerU/VLM）..."),
         (0.42, "正在切分文档（表格按数据行切分）..."),
         (0.48, "即将完成，请稍候..."),
     ]
-    stage_idx = 0
-    while t.is_alive():
-        val, msg = progress_stages[stage_idx % len(progress_stages)]
-        progress_bar.progress(val, text=msg)
-        status_container.update(label=msg)
-        t.join(timeout=3.0)  # 等待 3 秒或线程结束
-        stage_idx += 1
+    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
 
     # 线程结束，获取结果
     if upload_result["error"]:
-        st.error(f"上传失败：{upload_result['error']}")
+        st.error(f"上传失败：{upload_result['error']}\n\n"
+                 "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
+                 "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
         status_container.update(label="上传解析失败", state="error")
         return None, None, upload_result["error"]
@@ -2435,18 +2473,12 @@ def _do_confirm_single(task_id: str, fname: str):
     result = {"resp": None, "error": None}
 
     def _do_post():
-        try:
-            result["resp"] = requests.post(
-                f"{api_base()}/confirm_ingest",
-                json={"task_id": task_id, "file_names": [fname]},
-                timeout=UPLOAD_TIMEOUT,
-            )
-        except requests.exceptions.ConnectionError as e:
-            result["error"] = f"connection_error:{e}"
-        except requests.exceptions.Timeout as e:
-            result["error"] = f"timeout:{e}"
-        except Exception as e:
-            result["error"] = str(e)
+        # 连接类失败自动重试（VPN/网络瞬时中断）
+        result["resp"], result["error"] = _post_with_retry(
+            f"{api_base()}/confirm_ingest",
+            json={"task_id": task_id, "file_names": [fname]},
+            timeout=UPLOAD_TIMEOUT,
+        )
 
     t = threading.Thread(target=_do_post, daemon=True)
     t.start()
@@ -2456,19 +2488,12 @@ def _do_confirm_single(task_id: str, fname: str):
         (0.5, f"正在构建「{fname}」子知识图谱..."),
         (0.75, "正在合并图谱与构建向量索引..."),
     ]
-    stage_idx = 0
-    while t.is_alive():
-        try:
-            val, msg = progress_stages[stage_idx % len(progress_stages)]
-            progress_bar.progress(val, text=msg)
-            status_container.update(label=msg)
-        except Exception:
-            pass  # 页面连接波动时忽略进度更新异常（不影响后端处理）
-        t.join(timeout=3.0)
-        stage_idx += 1
+    # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
+    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
 
     if result["error"]:
-        st.error(f"「{fname}」入库失败：{result['error']}")
+        st.error(f"「{fname}」入库失败：{result['error']}\n\n"
+                 "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
         progress_bar.empty()
         status_container.update(label="入库失败", state="error")
         return
@@ -2551,17 +2576,11 @@ def _do_confirm_ingest(task_id: str):
     result = {"resp": None, "error": None}
 
     def _do_post():
-        try:
-            result["resp"] = requests.post(
-                f"{api_base()}/confirm_ingest", json={"task_id": task_id},
-                timeout=UPLOAD_TIMEOUT,
-            )
-        except requests.exceptions.ConnectionError as e:
-            result["error"] = f"connection_error:{e}"
-        except requests.exceptions.Timeout as e:
-            result["error"] = f"timeout:{e}"
-        except Exception as e:
-            result["error"] = str(e)
+        # 连接类失败自动重试（VPN/网络瞬时中断）
+        result["resp"], result["error"] = _post_with_retry(
+            f"{api_base()}/confirm_ingest", json={"task_id": task_id},
+            timeout=UPLOAD_TIMEOUT,
+        )
 
     t = threading.Thread(target=_do_post, daemon=True)
     t.start()
@@ -2572,16 +2591,8 @@ def _do_confirm_ingest(task_id: str):
         (0.6, "正在合并图谱与构建向量索引..."),
         (0.8, "即将完成，请稍候..."),
     ]
-    stage_idx = 0
-    while t.is_alive():
-        try:
-            val, msg = progress_stages[stage_idx % len(progress_stages)]
-            progress_bar.progress(val, text=msg)
-            status_container.update(label=msg)
-        except Exception:
-            pass  # 页面连接波动时忽略进度更新异常（不影响后端处理）
-        t.join(timeout=3.0)
-        stage_idx += 1
+    # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
+    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
 
     try:
         progress_bar.progress(0.95, text="服务器处理完成，正在汇总结果...")
@@ -2590,7 +2601,8 @@ def _do_confirm_ingest(task_id: str):
         pass
 
     if result["error"]:
-        st.error(f"入库失败：{result['error']}")
+        st.error(f"入库失败：{result['error']}\n\n"
+                 "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
         progress_bar.empty()
         status_container.update(label="入库失败", state="error")
         return
@@ -3283,16 +3295,39 @@ with tab_manage:
                         st.error(f"目标知识库创建失败：{err}")
                         st.stop()
 
-                with st.spinner("正在合并子图谱并构建向量索引，可能需要较长时间..."):
-                    resp = request("POST", "/merge_subgraphs", json={
-                        "source_knowledge_name": source_kb,
-                        "file_names": selected_sgs,
-                        "target_knowledge_name": target_kb,
-                        "alignment_strategy": strategy_val,
-                        "merged_graph_name": merge_name.strip() or "merged_graph",
-                    }, timeout=UPLOAD_TIMEOUT)
+                merge_result = {"resp": None, "error": None}
 
-                if resp is None:
+                def _do_merge_post():
+                    # 连接类失败自动重试（VPN/网络瞬时中断）
+                    merge_result["resp"], merge_result["error"] = _post_with_retry(
+                        f"{api_base()}/merge_subgraphs", json={
+                            "source_knowledge_name": source_kb,
+                            "file_names": selected_sgs,
+                            "target_knowledge_name": target_kb,
+                            "alignment_strategy": strategy_val,
+                            "merged_graph_name": merge_name.strip() or "merged_graph",
+                        }, timeout=UPLOAD_TIMEOUT,
+                    )
+
+                t_merge = threading.Thread(target=_do_merge_post, daemon=True)
+                t_merge.start()
+                _merge_bar = st.progress(0.1, text="正在合并子图谱并构建向量索引...")
+                _merge_status = st.status("合并任务进行中...", expanded=False)
+                _merge_stages = [
+                    (0.3, "正在对齐实体与关系..."),
+                    (0.6, "正在合并子图谱..."),
+                    (0.85, "正在构建向量索引..."),
+                ]
+                # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
+                _wait_thread_with_keepalive(t_merge, _merge_bar, _merge_status, _merge_stages)
+                _merge_bar.empty()
+                _merge_status.update(label="合并任务结束", state="complete")
+                resp = merge_result.get("resp")
+                if merge_result["error"]:
+                    st.error(f"合并失败：{merge_result['error']}\n\n"
+                             "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
+                    resp = None
+                elif resp is None:
                     pass
                 elif resp.status_code < 300:
                     try:

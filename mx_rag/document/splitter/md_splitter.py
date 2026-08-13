@@ -458,12 +458,24 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
             segment_len = len(segment_text)
 
             if is_protected:
-                if current_parts and current_length + segment_len > self._chunk_size:
-                    result.append("\n\n".join(current_parts))
-                    current_parts = []
-                    current_length = 0
-                current_parts.append(segment_text)
-                current_length += segment_len
+                if segment_len <= self._chunk_size:
+                    # 正常大小的表格/代码块：整块保留（避免拆散行/语句）
+                    if current_parts and current_length + segment_len > self._chunk_size:
+                        result.append("\n\n".join(current_parts))
+                        current_parts = []
+                        current_length = 0
+                    current_parts.append(segment_text)
+                    current_length += segment_len
+                else:
+                    # 超大表格/代码块：整块保留会导致单个 chunk 远超 chunk_size，
+                    # 超出嵌入模型最大上下文（如 bge 系列 512 tokens）时嵌入请求直接 400，
+                    # 入库整体失败。此处按行切分（表格行/代码行保持完整），
+                    # 使 chunk_size 对受保护块同样生效。
+                    if current_parts:
+                        result.append("\n\n".join(current_parts))
+                        current_parts = []
+                        current_length = 0
+                    result.extend(self._split_oversized_protected(segment_text))
             else:
                 if segment_len <= self._chunk_size:
                     if current_parts and current_length + segment_len > self._chunk_size:
@@ -484,6 +496,32 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
             result.append("\n\n".join(current_parts))
 
         return result
+
+    def _split_oversized_protected(self, block_text: str) -> List[str]:
+        """超大受保护块（表格/代码）按行切分：保持行完整，不拆散表格行或代码行。
+
+        与 RecursiveCharacterTextSplitter 不同，这里只在行边界切分，
+        保证表格的每一行 / 代码的每一行都完整落在同一个 chunk 内。
+        """
+        lines = block_text.split("\n")
+        chunks = []
+        current_lines = []
+        current_length = 0
+
+        for line in lines:
+            # +1 计入行间换行符
+            line_length = len(line) + 1
+            if current_lines and current_length + line_length > self._chunk_size:
+                chunks.append("\n".join(current_lines))
+                current_lines = []
+                current_length = 0
+            current_lines.append(line)
+            current_length += line_length
+
+        if current_lines:
+            chunks.append("\n".join(current_lines))
+
+        return chunks
 
     def _merge_content_with_headers(self, header_chunks, sub_chunk_start, sub_chunk_end) -> str:
         """Merge content chunks with headers up from sub_chunk_start to sub_chunk_end."""
