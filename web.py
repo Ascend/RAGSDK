@@ -1370,10 +1370,11 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         _cur = st.session_state.get(model_key, model_value)
         if not _cur and cached_models:
             _cur = cached_models[0]
-        # 模型名称不预填默认值：由用户手动输入，或点击「拉取模型」自动填充。
-        # 不传 value= —— session_state 已有值（用户输入过/拉取过）时 Streamlit 自动保留，
-        # 刷新（同会话 rerun）后自动填入；新会话初始为空。
+        # 首次实例化时用后端配置的模型名初始化；后续 rerun 不再传 value，
+        # 由 Streamlit 保留用户当前输入，避免覆盖未保存编辑。
         _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
+        if model_key not in st.session_state:
+            _model_kwargs["value"] = _cur
         model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
 
     return url_text, model_text
