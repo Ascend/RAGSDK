@@ -5,6 +5,7 @@ import re
 import time
 import threading
 import hashlib
+import uuid
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -1153,6 +1154,100 @@ def _wait_thread_with_keepalive(t: threading.Thread, progress_bar, status_contai
             _send_keepalive()
         t.join(timeout=3.0)
         stage_idx += 1
+
+
+def _new_progress_id(prefix: str) -> str:
+    """生成前后端轮询进度使用的任务 ID。"""
+    return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def _get_task_progress(progress_id: str) -> Optional[dict]:
+    """查询后端长任务进度；404/异常时返回 None，避免影响原长请求。"""
+    try:
+        resp = get_session().get(f"{api_base()}/task_progress/{progress_id}", timeout=5)
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
+        if resp.status_code < 300:
+            return resp.json()
+    except Exception:
+        return None
+    return None
+
+
+def _delete_task_progress(progress_id: str) -> None:
+    """任务结束后清理后端进度缓存（失败静默）。"""
+    try:
+        get_session().delete(f"{api_base()}/task_progress/{progress_id}", timeout=5)
+    except Exception:
+        pass
+
+
+def _format_progress_text(progress: dict, fallback: str) -> str:
+    """格式化进度条文本。"""
+    stage = progress.get("stage") or "处理中"
+    current_file = progress.get("current_file") or ""
+    completed = int(progress.get("completed_files", 0) or 0)
+    total = int(progress.get("total_files", 0) or 0)
+    failed = int(progress.get("failed_files", 0) or 0)
+    count_text = f"{completed}/{total}" if total else f"{completed}"
+    file_text = f"：{current_file}" if current_file else ""
+    failed_text = f"，失败 {failed}" if failed else ""
+    return f"{stage}{file_text}（{count_text}{failed_text}）" if stage else fallback
+
+
+def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_bar,
+                               status_container, fallback_stages) -> None:
+    """等待后台线程结束，并轮询后端真实进度更新前端状态栏。"""
+    keepalive_next = time.time() + KEEPALIVE_INTERVAL
+    stage_idx = 0
+    last_message = ""
+    last_detail_count = 0
+    while t.is_alive():
+        progress = _get_task_progress(progress_id)
+        if progress:
+            percent = min(max(float(progress.get("percent", 0.02) or 0.02), 0.0), 1.0)
+            text = _format_progress_text(progress, "任务进行中...")
+            progress_bar.progress(percent, text=text)
+            try:
+                status_container.update(label=text)
+                message = progress.get("message") or text
+                if message and message != last_message:
+                    status_container.write(message)
+                    last_message = message
+                details = progress.get("details") or []
+                for detail in details[last_detail_count:last_detail_count + 5]:
+                    marker = "完成" if detail.get("success") else "失败"
+                    status_container.write(
+                        f"{marker}：{detail.get('file', '')} - {detail.get('message', '')}"
+                    )
+                last_detail_count = len(details)
+            except Exception:
+                pass
+        else:
+            val, msg = fallback_stages[stage_idx % len(fallback_stages)]
+            progress_bar.progress(val, text=msg)
+            try:
+                status_container.update(label=msg)
+            except Exception:
+                pass
+            stage_idx += 1
+
+        now = time.time()
+        if now >= keepalive_next:
+            keepalive_next = now + KEEPALIVE_INTERVAL
+            _send_keepalive()
+        t.join(timeout=1.0)
+
+    progress = _get_task_progress(progress_id)
+    if progress:
+        text = _format_progress_text(progress, progress.get("message", "任务结束"))
+        progress_bar.progress(min(float(progress.get("percent", 1.0) or 1.0), 1.0), text=text)
+        try:
+            status = progress.get("status")
+            state = "complete" if status == "complete" else "error" if status == "error" else "running"
+            status_container.update(label=progress.get("message") or text, state=state)
+        except Exception:
+            pass
 
 
 @st.cache_resource
@@ -2361,6 +2456,8 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
     params = {"knowledge_name": knowledge_name, "ingest_mode": "auto"}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
+    progress_id = _new_progress_id("upload_auto")
+    params["progress_id"] = progress_id
 
     upload_url = f"{api_base()}/upload_file"
     upload_result = {"resp": None, "error": None}
@@ -2381,13 +2478,14 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
         (0.8, "即将完成，请稍候..."),
     ]
     # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     if upload_result["error"]:
         st.error(f"上传失败：{upload_result['error']}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
                  "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传入库失败", state="error")
         return
     resp = upload_result.get("resp")
@@ -2427,6 +2525,7 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
         pass
     time.sleep(0.3)
     progress_bar.empty()
+    _delete_task_progress(progress_id)
 
     # 清理两阶段状态 + 失效缓存，使侧边栏文档数与「子图谱浏览」下拉框立即更新
     st.session_state.pop("_pending_task_id", None)
@@ -2463,17 +2562,13 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
     status_container = st.status("上传解析任务进行中...", expanded=True)
     time.sleep(0.2)  # 让初始状态渲染
 
-    status_container.write(
-        f"[DEBUG] _do_upload_parse 开始: 文件数={total}, "
-        f"force_reprocess_set={force_reprocess_set}"
-    )
-
     # 构造多文件 payload，一次 POST 上传（后端仅解析切分，不入库）
     files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
     params = {"knowledge_name": knowledge_name, "ingest_mode": "manual"}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
-    status_container.write(f"[DEBUG] POST /upload_file params={params}")
+    progress_id = _new_progress_id("upload_parse")
+    params["progress_id"] = progress_id
 
     # POST 是阻塞调用（包含上传+解析+切分全过程），用线程执行，主线程动画显示进度
     upload_url = f"{api_base()}/upload_file"
@@ -2496,7 +2591,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
         (0.42, "正在切分文档（表格按数据行切分）..."),
         (0.48, "即将完成，请稍候..."),
     ]
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     # 线程结束，获取结果
     if upload_result["error"]:
@@ -2504,6 +2599,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
                  "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
                  "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
         return None, None, upload_result["error"]
     resp = upload_result.get("resp")
@@ -2517,6 +2613,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
             except (ValueError, AttributeError):
                 err_msg = resp.text
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
         return None, None, f"上传解析失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
 
@@ -2524,6 +2621,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
         data = resp.json()
     except ValueError:
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
         return None, None, f"响应解析失败：{resp.text[:200]}"
 
@@ -2534,6 +2632,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
     status_container.update(label=f"解析完成：{len(files_info)} 个文件待确认", state="complete")
     time.sleep(0.3)
     progress_bar.empty()
+    _delete_task_progress(progress_id)
     return task_id, files_info, None
 
 
@@ -2616,12 +2715,14 @@ def _do_confirm_single(task_id: str, fname: str):
     time.sleep(0.2)
 
     result = {"resp": None, "error": None}
+    progress_id = _new_progress_id("confirm_single")
 
     def _do_post():
         # 连接类失败自动重试（VPN/网络瞬时中断）
         result["resp"], result["error"] = _post_with_retry(
             f"{api_base()}/confirm_ingest",
             json={"task_id": task_id, "file_names": [fname]},
+            params={"progress_id": progress_id},
             timeout=UPLOAD_TIMEOUT,
         )
 
@@ -2634,12 +2735,13 @@ def _do_confirm_single(task_id: str, fname: str):
         (0.75, "正在合并图谱与构建向量索引..."),
     ]
     # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     if result["error"]:
         st.error(f"「{fname}」入库失败：{result['error']}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="入库失败", state="error")
         return
     resp = result.get("resp")
@@ -2678,6 +2780,7 @@ def _do_confirm_single(task_id: str, fname: str):
         status_container.update(label=f"「{fname}」入库任务结束", state="complete")
         time.sleep(0.3)
         progress_bar.empty()
+        _delete_task_progress(progress_id)
     except Exception:
         pass
 
@@ -2719,11 +2822,13 @@ def _do_confirm_ingest(task_id: str):
     time.sleep(0.2)
 
     result = {"resp": None, "error": None}
+    progress_id = _new_progress_id("confirm_all")
 
     def _do_post():
         # 连接类失败自动重试（VPN/网络瞬时中断）
         result["resp"], result["error"] = _post_with_retry(
             f"{api_base()}/confirm_ingest", json={"task_id": task_id},
+            params={"progress_id": progress_id},
             timeout=UPLOAD_TIMEOUT,
         )
 
@@ -2737,7 +2842,7 @@ def _do_confirm_ingest(task_id: str):
         (0.8, "即将完成，请稍候..."),
     ]
     # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     try:
         progress_bar.progress(0.95, text="服务器处理完成，正在汇总结果...")
@@ -2749,6 +2854,7 @@ def _do_confirm_ingest(task_id: str):
         st.error(f"入库失败：{result['error']}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="入库失败", state="error")
         return
     resp = result.get("resp")
@@ -2786,6 +2892,7 @@ def _do_confirm_ingest(task_id: str):
         status_container.update(label="入库任务结束", state="complete")
         time.sleep(0.3)
         progress_bar.empty()
+        _delete_task_progress(progress_id)
     except Exception:
         pass
 
@@ -2908,30 +3015,22 @@ with tab_upload:
                         "knowledge_name": kn,
                         "files": [{"filename": f.name, "size": f.size} for f in supported_files],
                     }
-                    st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
-                               f"目标后端={api_base()}, 文件数={len(supported_files)}")
                     with st.spinner("正在检查文件重复性..."):
                         check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
 
                     dup_files = []
                     all_check_results = []
                     if check_resp is None:
-                        st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
-                                 "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
+                        st.error("文件重复性检查失败，请检查后端是否启动、接口路径是否正确或网络是否可达。")
                     elif check_resp.status_code >= 300:
-                        st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
-                                 f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
+                        st.error(f"文件重复性检查失败 (HTTP {check_resp.status_code})：{check_resp.text[:500]}")
                     else:
                         try:
                             check_data = check_resp.json()
                             all_check_results = check_data.get("files", [])
                             dup_files = [item for item in all_check_results if item.get("is_duplicate")]
-                            st.caption(f"[DEBUG] /check_files_exist 成功: "
-                                       f"总文件数={len(all_check_results)}, "
-                                       f"重复文件数={len(dup_files)}")
                         except (ValueError, AttributeError) as e:
-                            st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
-                                     f"原始内容={check_resp.text[:500]}")
+                            st.error(f"文件重复性检查响应解析失败：{e}，响应内容={check_resp.text[:500]}")
 
                     # 缓存校验结果（避免 rerun 时重复请求）
                     st.session_state["_dup_check_fingerprint"] = file_fingerprint

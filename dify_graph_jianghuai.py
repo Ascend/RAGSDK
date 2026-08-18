@@ -6,6 +6,7 @@ import shutil
 import asyncio
 import zipfile
 import tarfile
+import threading
 from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -118,6 +119,28 @@ def _log_config_if_changed(tag: str, cfg_dict: Any) -> None:
     if _last_logged_config.get(tag) != cfg_dict:
         _last_logged_config[tag] = cfg_dict
         logger.info(f"[{tag}] {json.dumps(cfg_dict, ensure_ascii=False)}")
+
+
+@app.get("/task_progress/{progress_id}")
+async def get_task_progress(progress_id: str):
+    """查询长任务进度。"""
+    _cleanup_stale_task_progress()
+    with _TASK_PROGRESS_LOCK:
+        rec = deepcopy(_TASK_PROGRESS.get(progress_id))
+    if not rec:
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"progress not found: {progress_id}"},
+        )
+    return JSONResponse(content=rec)
+
+
+@app.delete("/task_progress/{progress_id}")
+async def delete_task_progress(progress_id: str):
+    """清理长任务进度。"""
+    with _TASK_PROGRESS_LOCK:
+        _TASK_PROGRESS.pop(progress_id, None)
+    return JSONResponse(content={"message": "ok"})
 
 
 # 获取向量模型对象
@@ -951,6 +974,110 @@ _ingest_lock = asyncio.Lock()
 _PENDING_INGEST: Dict[str, dict] = {}
 _PENDING_INGEST_TTL_SECONDS = 3600
 
+# ==================== 长任务进度暂存区 ====================
+# 前端上传/入库请求仍保持阻塞返回；progress_id 用于另一路轮询真实阶段与当前文件。
+_TASK_PROGRESS: Dict[str, dict] = {}
+_TASK_PROGRESS_TTL_SECONDS = 3600
+_TASK_PROGRESS_LOCK = threading.RLock()
+
+
+def _cleanup_stale_task_progress() -> None:
+    """清理超过 TTL 的任务进度（防止异常断开后长期占用内存）。"""
+    now = time.time()
+    with _TASK_PROGRESS_LOCK:
+        stale = [pid for pid, rec in _TASK_PROGRESS.items()
+                 if now - rec.get("updated_at", rec.get("created_at", 0)) > _TASK_PROGRESS_TTL_SECONDS]
+        for pid in stale:
+            _TASK_PROGRESS.pop(pid, None)
+            logger.info(f"[_TASK_PROGRESS] cleaned stale task progress: {pid}")
+
+
+def _progress_init(progress_id: Optional[str], *, total_files: int, message: str) -> None:
+    """初始化长任务进度；progress_id 为空时保持旧行为。"""
+    if not progress_id:
+        return
+    _cleanup_stale_task_progress()
+    now = time.time()
+    with _TASK_PROGRESS_LOCK:
+        _TASK_PROGRESS[progress_id] = {
+            "progress_id": progress_id,
+            "status": "running",
+            "stage": "准备",
+            "current_file": "",
+            "total_files": max(int(total_files or 0), 0),
+            "completed_files": 0,
+            "failed_files": 0,
+            "percent": 0.02,
+            "message": message,
+            "details": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+
+
+def _progress_update(progress_id: Optional[str], **updates) -> None:
+    """更新长任务进度；不存在时静默忽略，保证不影响主流程。"""
+    if not progress_id:
+        return
+    with _TASK_PROGRESS_LOCK:
+        rec = _TASK_PROGRESS.get(progress_id)
+        if not rec:
+            return
+        rec.update(updates)
+        rec["updated_at"] = time.time()
+
+
+def _progress_step(progress_id: Optional[str], *, stage: str, current_file: str,
+                   message: Optional[str] = None, percent: Optional[float] = None) -> None:
+    """记录当前正在处理的文件与阶段。"""
+    updates = {
+        "status": "running",
+        "stage": stage,
+        "current_file": current_file or "",
+        "message": message or f"{stage}: {current_file}",
+    }
+    if percent is not None:
+        updates["percent"] = min(max(float(percent), 0.0), 0.99)
+    _progress_update(progress_id, **updates)
+
+
+def _progress_file_done(progress_id: Optional[str], *, filename: str, success: bool,
+                        message: str) -> None:
+    """记录单文件处理结束并推进文件级进度。"""
+    if not progress_id:
+        return
+    with _TASK_PROGRESS_LOCK:
+        rec = _TASK_PROGRESS.get(progress_id)
+        if not rec:
+            return
+        rec["completed_files"] = int(rec.get("completed_files", 0)) + 1
+        if not success:
+            rec["failed_files"] = int(rec.get("failed_files", 0)) + 1
+        total = max(int(rec.get("total_files", 0)), 1)
+        rec["percent"] = min(0.98, max(float(rec.get("percent", 0.0)), rec["completed_files"] / total))
+        rec["message"] = message
+        rec["details"] = (rec.get("details") or []) + [{
+            "file": filename,
+            "success": success,
+            "message": message,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }]
+        rec["updated_at"] = time.time()
+
+
+def _progress_finish(progress_id: Optional[str], *, success: bool, message: str) -> None:
+    """标记长任务结束。"""
+    if not progress_id:
+        return
+    _progress_update(
+        progress_id,
+        status="complete" if success else "error",
+        stage="完成" if success else "失败",
+        current_file="",
+        percent=1.0,
+        message=message,
+    )
+
 
 def _cleanup_stale_pending_ingest() -> None:
     """清理超过 TTL 的陈旧暂存（防止长期未确认导致内存泄漏）。"""
@@ -1705,7 +1832,8 @@ def _plan_archive_parse(extracted_files: List[str]) -> tuple:
     return parse_plans, skipped_files
 
 
-async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto") -> tuple:
+async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto",
+                           progress_id: Optional[str] = None) -> tuple:
     """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。
 
     Args:
@@ -1752,6 +1880,12 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
 
         # 解析规划：内容去重（跨嵌套层）+ 目标文件名预分配（防并行重名竞态）
         parse_plans, skipped_files = _plan_archive_parse(extracted_files)
+        if progress_id and parse_plans:
+            with _TASK_PROGRESS_LOCK:
+                rec = _TASK_PROGRESS.get(progress_id)
+                if rec:
+                    rec["total_files"] = int(rec.get("total_files", 0)) + max(len(parse_plans) - 1, 0)
+                    rec["updated_at"] = time.time()
 
         # 对每个规划文件执行解析（并行解析阶段 + 串行入库阶段）
         parse_tasks = []
@@ -1760,6 +1894,12 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
             # 预分配唯一，拷贝不再做检查-改名，天然无竞态
             async def _parse_one(fp=fpath, fn=dest_fn):
                 async with _parse_semaphore:
+                    _progress_step(
+                        progress_id,
+                        stage="解析切分",
+                        current_file=fn,
+                        message=f"正在解析压缩包内文件：{fn}",
+                    )
                     # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
                     dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
                     upload_dir_abs = os.path.abspath(upload_file_dir)
@@ -1771,7 +1911,17 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                     if os.path.abspath(fp) != os.path.abspath(dest_path):
                         shutil.copy2(fp, dest_path)
                     file_size = os.path.getsize(dest_path)
-                    return await _parse_file_from_disk(dest_path, file_size, knowledge_name, fn)
+                    parse_result = await _parse_file_from_disk(
+                        dest_path, file_size, knowledge_name, fn, progress_id=progress_id
+                    )
+                    if ingest_mode == "manual":
+                        _progress_file_done(
+                            progress_id,
+                            filename=fn,
+                            success=parse_result.get("error_info") is None,
+                            message=parse_result.get("error_info") or f"解析完成：{fn}",
+                        )
+                    return parse_result
 
             parse_tasks.append(_parse_one())
 
@@ -1796,7 +1946,7 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                                            "info": "解析完成，待确认入库", "error_info": None})
                     sub_succeeded += 1
             else:
-                ir = await _ingest_file(pr, knowledge_name)
+                ir = await _ingest_file(pr, knowledge_name, progress_id=progress_id)
                 ingest_results.append(ir)
                 if ir.get("info") and not ir.get("error_info"):
                     sub_succeeded += 1
@@ -1827,7 +1977,8 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
 
 async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
                                  original_name: str = None,
-                                 force_reprocess: bool = False) -> dict:
+                                 force_reprocess: bool = False,
+                                 progress_id: Optional[str] = None) -> dict:
     """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
 
     纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
@@ -1843,6 +1994,12 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
     filename = original_name or os.path.basename(file_path)
     result = {"filename": filename, "error_info": None, "skipped": False}
     try:
+        _progress_step(
+            progress_id,
+            stage="多模态预处理",
+            current_file=filename,
+            message=f"正在预处理文件：{filename}",
+        )
         # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
         original_path = file_path
         file_path, docs = await _process_multimodal_upload(file_path, file_size)
@@ -1857,12 +2014,24 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
         #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
         if docs is None:
+            _progress_step(
+                progress_id,
+                stage="解析切分",
+                current_file=filename,
+                message=f"正在加载并切分文档：{filename}",
+            )
             docs = await asyncio.to_thread(_load_and_split_documents, file_obj, converted_md)
 
         # 5. 验证埋点
         _log_split_chunks(docs)
 
         # 6. 准备文本与元数据
+        _progress_step(
+            progress_id,
+            stage="准备入库数据",
+            current_file=filename,
+            message=f"正在整理文本片段：{filename}",
+        )
         texts, meta_data = _prepare_texts_and_metadata(docs)
         if not texts:
             result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
@@ -1966,7 +2135,8 @@ def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
     return new_texts, new_meta
 
 
-async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
+async def _ingest_file(parse_result: dict, knowledge_name: str,
+                       progress_id: Optional[str] = None) -> dict:
     """入库阶段：存储向量 + 构建知识图谱。
 
     存在共享资源竞争（pipeline.docs/self.graph），用 _ingest_lock 保护串行执行。
@@ -1976,12 +2146,30 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
     filename = parse_result["filename"]
     # 跳过入库的情况（文件已存在）
     if parse_result.get("skipped"):
+        _progress_file_done(
+            progress_id,
+            filename=filename,
+            success=True,
+            message=parse_result.get("info") or f"文件已跳过：{filename}",
+        )
         return {"file": filename, "info": parse_result.get("info"), "error_info": None}
 
     if parse_result.get("error_info"):
+        _progress_file_done(
+            progress_id,
+            filename=filename,
+            success=False,
+            message=parse_result["error_info"],
+        )
         return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
 
     async with _ingest_lock:
+        _progress_step(
+            progress_id,
+            stage="抽取实体关系",
+            current_file=filename,
+            message=f"正在抽取实体关系：{filename}",
+        )
         file_obj = parse_result["file_obj"]
         texts = parse_result["texts"]
         meta_data = parse_result["meta_data"]
@@ -2004,6 +2192,12 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             # add_file 保持单次调用（embed 函数内部自行分批），避免重复 add_doc_info
             # 触发 document_table UNIQUE constraint failed。
             embed_fn = lambda texts, bs=8: emb.embed_documents(texts, batch_size=bs)
+            _progress_step(
+                progress_id,
+                stage="构建向量索引",
+                current_file=filename,
+                message=f"正在写入向量索引：{filename}",
+            )
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
             pipeline = get_pipeline(knowledge_name)
             pipeline.docs = docs
@@ -2034,14 +2228,32 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
                 }
                 logger.info("[PROMPT 生效] 未配置自定义抽取 Prompt，使用默认模板")
 
+            _progress_step(
+                progress_id,
+                stage="构建知识图谱",
+                current_file=filename,
+                message=f"正在构建知识图谱：{filename}",
+            )
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
 
         try:
             await asyncio.to_thread(_do_ingest)
             logger.info(f"ingest file {filename} to knowledge successfully")
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=True,
+                message=f"入库完成：{filename}",
+            )
             return {"file": filename, "info": f"upload file:{filename} successfully", "error_info": None}
         except Exception as e:
             logger.exception(f"ingest stage failed for {filename}: {e}")
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=f"入库失败: {e}",
+            )
             return {"file": filename, "info": None, "error_info": f"入库失败: {e}"}
 
 
@@ -2331,7 +2543,8 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
 async def upload_file(files: List[UploadFile]= File(...),
                       knowledge_name: str = "test",
                       force_reprocess: Optional[str] = None,
-                      ingest_mode: str = "auto"):
+                      ingest_mode: str = "auto",
+                      progress_id: Optional[str] = None):
     """批量上传文件解析并入库构建图谱。
 
     采用分阶段并行策略提升解析效率：
@@ -2360,6 +2573,11 @@ async def upload_file(files: List[UploadFile]= File(...),
             status_code=HTTPStatus.BAD_REQUEST,
             content={"error_info": "No files provided"},
         )
+    _progress_init(
+        progress_id,
+        total_files=len(files),
+        message=f"准备处理 {len(files)} 个文件",
+    )
 
     # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
     force_reprocess_set = set()
@@ -2399,6 +2617,12 @@ async def upload_file(files: List[UploadFile]= File(...),
         try:
             file_ext = _validate_upload_extension(file.filename)
             filename = file.filename
+            _progress_step(
+                progress_id,
+                stage="保存文件",
+                current_file=filename,
+                message=f"正在保存文件：{filename}",
+            )
 
             # ===== 磁盘复用判断：避免重复文件重复写盘 =====
             disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
@@ -2434,14 +2658,36 @@ async def upload_file(files: List[UploadFile]= File(...),
                 logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
                             f"force_reprocess={force}, "
                             f"in_force_set={os.path.basename(filename) in force_reprocess_set}")
-                return await _parse_file_from_disk(
+                parse_result = await _parse_file_from_disk(
                     file_path, file_size, knowledge_name, filename,
-                    force_reprocess=force,
+                    force_reprocess=force, progress_id=progress_id,
                 )
+                if ingest_mode == "manual":
+                    _progress_file_done(
+                        progress_id,
+                        filename=filename,
+                        success=parse_result.get("error_info") is None,
+                        message=parse_result.get("error_info") or f"解析完成：{filename}",
+                    )
+                return parse_result
         except UploadError as e:
+            if ingest_mode == "manual":
+                _progress_file_done(
+                    progress_id,
+                    filename=file.filename,
+                    success=False,
+                    message=f"解析失败: {e.error_info}",
+                )
             return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
             logger.exception(f"parse stage failed for {file.filename}: {e}")
+            if ingest_mode == "manual":
+                _progress_file_done(
+                    progress_id,
+                    filename=file.filename,
+                    success=False,
+                    message=f"解析失败: {e}",
+                )
             return {"filename": file.filename, "error_info": f"解析失败: {e}"}
 
     # 普通文件并行解析
@@ -2455,7 +2701,13 @@ async def upload_file(files: List[UploadFile]= File(...),
     archive_pending_results = []
     for file in archive_files:
         logger.info(f"extracting archive: {file.filename}")
-        sub_results, sub_pending = await _extract_archive(file, knowledge_name, ingest_mode)
+        _progress_step(
+            progress_id,
+            stage="解压压缩包",
+            current_file=file.filename,
+            message=f"正在解压压缩包：{file.filename}",
+        )
+        sub_results, sub_pending = await _extract_archive(file, knowledge_name, ingest_mode, progress_id)
         archive_results.extend(sub_results)
         archive_pending_results.extend(sub_pending)
 
@@ -2493,6 +2745,11 @@ async def upload_file(files: List[UploadFile]= File(...),
         success_count = sum(1 for f in files_info if not f.get("error_info"))
         logger.info(f"manual upload parsed: {success_count}/{len(files_info)} file(s) ready, "
                     f"task_id={task_id}")
+        _progress_finish(
+            progress_id,
+            success=success_count == len(files_info),
+            message=f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
+        )
         return JSONResponse(content={
             "task_id": task_id,
             "info": f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
@@ -2502,7 +2759,7 @@ async def upload_file(files: List[UploadFile]= File(...),
     # ===== 阶段2：串行入库（_ingest_lock 保护） =====
     logger.info(f"sequential ingesting {len(normal_parse_results)} parsed file(s)...")
     for parse_result in normal_parse_results:
-        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        ingest_result = await _ingest_file(parse_result, knowledge_name, progress_id=progress_id)
         results.append(ingest_result)
 
     # 压缩包结果（已在 _extract_archive 内完成入库）
@@ -2510,6 +2767,11 @@ async def upload_file(files: List[UploadFile]= File(...),
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"batch upload finished: {success_count}/{total} succeeded")
+    _progress_finish(
+        progress_id,
+        success=success_count == len(results),
+        message=f"批量入库完成：{success_count}/{len(results)} 个文件成功",
+    )
     return JSONResponse(content={
         "info": f"batch upload finished: {success_count}/{total} succeeded",
         "details": results,
@@ -2524,7 +2786,7 @@ class ConfirmIngestParam(BaseModel):
 
 
 @app.post("/confirm_ingest")
-async def confirm_ingest(param: ConfirmIngestParam):
+async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] = None):
     """确认入库：对 /upload_file?ingest_mode=manual 暂存的解析结果执行抽取+入库。
 
     file_names 可选：传了只入库指定的文件（逐文件确认场景），未入库的剩余文件
@@ -2553,11 +2815,16 @@ async def confirm_ingest(param: ConfirmIngestParam):
         selected = all_results
         remaining = []
 
+    _progress_init(
+        progress_id,
+        total_files=len(selected),
+        message=f"准备入库 {len(selected)} 个文件",
+    )
     logger.info(f"[/confirm_ingest] task={task_id}, knowledge={knowledge_name}, "
                 f"files={len(selected)}")
     results = []
     for parse_result in selected:
-        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        ingest_result = await _ingest_file(parse_result, knowledge_name, progress_id=progress_id)
         results.append(ingest_result)
 
     # 更新暂存：剩余文件保留（逐文件确认场景），全部处理完则删除任务
@@ -2569,6 +2836,11 @@ async def confirm_ingest(param: ConfirmIngestParam):
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"confirm ingest finished: {success_count}/{len(results)} succeeded (task={task_id})")
+    _progress_finish(
+        progress_id,
+        success=success_count == len(results),
+        message=f"入库完成：{success_count}/{len(results)} 个文件成功",
+    )
     return JSONResponse(content={
         "info": f"batch ingest finished: {success_count}/{len(results)} succeeded",
         "details": results,
