@@ -1281,7 +1281,7 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     return None
 
 
-def _do_test_connection(endpoint: str, payload: dict) -> None:
+def _do_test_connection(endpoint: str, payload: dict, render: bool = True):
     """「测试后端连接」按钮统一处理：调用后端测试接口并展示结果。
 
     传当前输入框值（未保存也可测试）；后端统一返回 {"success": bool, "message": str}。
@@ -1289,17 +1289,90 @@ def _do_test_connection(endpoint: str, payload: dict) -> None:
     with st.spinner("正在测试连接..."):
         resp = request("POST", endpoint, json=payload, timeout=30)
     if resp is None:
-        st.error("无法连接到后端服务，请检查后端地址")
+        result = {"success": False, "message": "无法连接到后端服务，请检查后端地址"}
     else:
         try:
             data = resp.json()
         except ValueError:
-            st.error(f"响应解析失败: {resp.text[:200]}")
+            result = {"success": False, "message": f"响应解析失败: {resp.text[:200]}"}
         else:
-            if data.get("success"):
-                st.success(data.get("message", "连接成功"))
+            result = {
+                "success": bool(data.get("success")),
+                "message": data.get("message", "连接成功" if data.get("success") else "连接失败"),
+            }
+    if render:
+        if result["success"]:
+            st.success(result["message"])
+        else:
+            st.error(result["message"])
+    return result
+
+
+def _render_url_instances(label: str,
+                          urls_key: str,
+                          state_prefix: str,
+                          default_urls: list,
+                          default_path: str,
+                          test_endpoint: str,
+                          test_payload_builder,
+                          cfg_ver: int) -> list:
+    """统一渲染服务多实例 URL 列表，返回当前输入的 URL 列表。"""
+    if urls_key not in st.session_state:
+        st.session_state[urls_key] = [
+            s for s in default_urls
+            if isinstance(s, str) and s.strip()
+        ] or [""]
+
+    updated_urls = []
+    for i, server_url in enumerate(st.session_state[urls_key]):
+        c_url, c_test, c_del = st.columns([7, 1.1, 1.1])
+        with c_url:
+            url_i = st.text_input(
+                f"{label} 服务URL #{i + 1}",
+                value=server_url,
+                key=f"{state_prefix}_url_{cfg_ver}_{i}",
+            )
+        with c_test:
+            st.write("")
+            if st.button("测试", key=f"test_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
+                if not url_i.strip():
+                    st.session_state[f"{state_prefix}_test_result_{i}"] = {
+                        "success": False,
+                        "message": "请先填写服务URL",
+                    }
+                else:
+                    result = _do_test_connection(
+                        test_endpoint,
+                        test_payload_builder(url_i.strip()),
+                        render=False,
+                    )
+                    st.session_state[f"{state_prefix}_test_result_{i}"] = result
+        with c_del:
+            st.write("")
+            if len(st.session_state[urls_key]) > 1:
+                if st.button("删除", key=f"del_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
+                    st.session_state[urls_key].pop(i)
+                    st.session_state.pop(f"{state_prefix}_test_result_{i}", None)
+                    st.rerun()
+
+        result = st.session_state.get(f"{state_prefix}_test_result_{i}")
+        if result:
+            message = result.get("message", "")
+            if result.get("success"):
+                st.success(message)
             else:
-                st.error(data.get("message", "连接失败"))
+                st.error(message)
+        updated_urls.append(url_i)
+
+    if st.button(f"+ 添加 {label} 实例", key=f"add_{state_prefix}_{cfg_ver}", use_container_width=True):
+        st.session_state[urls_key].append("")
+        st.rerun()
+
+    return [
+        _normalize_service_url(url.strip(), default_path)
+        for url in updated_urls
+        if url.strip()
+    ]
 
 
 def _load_knowledge_list():
@@ -1721,52 +1794,136 @@ with st.sidebar:
             st.session_state["emb_config"] = cfg.get("embedding", {})
             st.session_state["rerank_config"] = cfg.get("reranker", {})
 
+            def _init_service_instances(service_cfg: dict) -> list:
+                instances = service_cfg.get("instances") or []
+                if instances:
+                    return [
+                        {
+                            "url": item.get("url", ""),
+                            "model_name": item.get("model_name", ""),
+                            "token": item.get("token", ""),
+                        }
+                        for item in instances
+                        if isinstance(item, dict)
+                    ] or [{"url": "http://", "model_name": "", "token": ""}]
+                urls = service_cfg.get("urls") or [service_cfg.get("url", "")]
+                return [
+                    {
+                        "url": url,
+                        "model_name": service_cfg.get("model_name", ""),
+                        "token": service_cfg.get("token", ""),
+                    }
+                    for url in urls
+                    if isinstance(url, str) and url.strip()
+                ] or [{"url": "http://", "model_name": "", "token": ""}]
+
+            st.session_state["rerank_instances"] = _init_service_instances(st.session_state["rerank_config"])
+            st.session_state["emb_instances"] = _init_service_instances(st.session_state["emb_config"])
+
         st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
-        rr_url, rr_model = _model_autoload_field(
-            "服务URL", "模型名称",
-            st.session_state.get("rerank_config", {}).get("url", ""),
-            st.session_state.get("rerank_config", {}).get("model_name", ""),
-            key_prefix=f"rr_{_cfg_ver}",
-        )
-        rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                 value=st.session_state.get("rerank_config", {}).get("token", ""), key=f"rr_token_{_cfg_ver}")
-        if st.button("测试后端连接", key="test_rr", use_container_width=True):
-            if not rr_url.strip() or not rr_model.strip():
-                st.error("请先填写服务URL与模型名称")
-            else:
-                _do_test_connection("/test_reranker", {
-                    "url": rr_url.strip(), "model_name": rr_model.strip(), "token": rr_token.strip(),
+        updated_rerank_instances = []
+        for i, item in enumerate(st.session_state.get("rerank_instances", [])):
+            with st.container(border=True):
+                st.caption(f"Reranker 实例 #{i + 1}")
+                rr_url, rr_model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    item.get("url", ""), item.get("model_name", ""),
+                    key_prefix=f"rr_{_cfg_ver}_{i}",
+                )
+                rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                         value=item.get("token", ""), key=f"rr_token_{_cfg_ver}_{i}")
+                if st.button("测试后端连接", key=f"test_rr_{_cfg_ver}_{i}", use_container_width=True):
+                    if not rr_url.strip() or not rr_model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_reranker", {
+                            "url": rr_url.strip(),
+                            "model_name": rr_model.strip(),
+                            "token": rr_token.strip(),
+                        })
+                if len(st.session_state["rerank_instances"]) > 1:
+                    if st.button("删除此实例", key=f"del_rr_{_cfg_ver}_{i}", use_container_width=True):
+                        st.session_state["rerank_instances"].pop(i)
+                        st.rerun()
+                updated_rerank_instances.append({
+                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
+                    "model_name": rr_model,
+                    "token": rr_token,
                 })
 
+        if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
+            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.rerun()
+
         st.caption("Embedding（服务URL 可只填 ip:port，其余自动拼接）")
-        emb_url, emb_model = _model_autoload_field(
-            "服务URL", "模型名称",
-            st.session_state.get("emb_config", {}).get("url", ""),
-            st.session_state.get("emb_config", {}).get("model_name", ""),
-            key_prefix=f"emb_{_cfg_ver}",
-        )
-        emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                  value=st.session_state.get("emb_config", {}).get("token", ""), key=f"emb_token_{_cfg_ver}")
-        if st.button("测试后端连接", key="test_emb", use_container_width=True):
-            if not emb_url.strip() or not emb_model.strip():
-                st.error("请先填写服务URL与模型名称")
-            else:
-                _do_test_connection("/test_embedding", {
-                    "url": emb_url.strip(), "model_name": emb_model.strip(), "token": emb_token.strip(),
+        updated_emb_instances = []
+        for i, item in enumerate(st.session_state.get("emb_instances", [])):
+            with st.container(border=True):
+                st.caption(f"Embedding 实例 #{i + 1}")
+                emb_url, emb_model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    item.get("url", ""), item.get("model_name", ""),
+                    key_prefix=f"emb_{_cfg_ver}_{i}",
+                )
+                emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                          value=item.get("token", ""), key=f"emb_token_{_cfg_ver}_{i}")
+                if st.button("测试后端连接", key=f"test_emb_{_cfg_ver}_{i}", use_container_width=True):
+                    if not emb_url.strip() or not emb_model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_embedding", {
+                            "url": emb_url.strip(),
+                            "model_name": emb_model.strip(),
+                            "token": emb_token.strip(),
+                        })
+                if len(st.session_state["emb_instances"]) > 1:
+                    if st.button("删除此实例", key=f"del_emb_{_cfg_ver}_{i}", use_container_width=True):
+                        st.session_state["emb_instances"].pop(i)
+                        st.rerun()
+                updated_emb_instances.append({
+                    "url": _normalize_service_url(emb_url, "/v1/embeddings"),
+                    "model_name": emb_model,
+                    "token": emb_token,
                 })
+
+        if st.button("+ 添加 Embedding 实例", key=f"add_emb_instance_{_cfg_ver}", use_container_width=True):
+            st.session_state["emb_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.rerun()
 
         col_s2, col_r2 = st.columns(2)
         with col_s2:
             if st.button("保存配置", key="save_emb", use_container_width=True):
+                normalized_rerank_urls = [item["url"] for item in updated_rerank_instances if item["url"].strip()]
+                normalized_emb_urls = [item["url"] for item in updated_emb_instances if item["url"].strip()]
                 resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {
-                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
-                    "model_name": rr_model, "token": rr_token}}, timeout=30)
+                    "url": normalized_rerank_urls[0] if normalized_rerank_urls else "",
+                    "urls": normalized_rerank_urls,
+                    "model_name": updated_rerank_instances[0]["model_name"] if updated_rerank_instances else "",
+                    "token": updated_rerank_instances[0]["token"] if updated_rerank_instances else "",
+                    "instances": updated_rerank_instances}}, timeout=30)
                 resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {
-                    "url": _normalize_service_url(emb_url, "/v1/embeddings"),
-                    "model_name": emb_model, "token": emb_token}}, timeout=30)
+                    "url": normalized_emb_urls[0] if normalized_emb_urls else "",
+                    "urls": normalized_emb_urls,
+                    "model_name": updated_emb_instances[0]["model_name"] if updated_emb_instances else "",
+                    "token": updated_emb_instances[0]["token"] if updated_emb_instances else "",
+                    "instances": updated_emb_instances}}, timeout=30)
                 if resp1 and resp2 and resp1.status_code < 300 and resp2.status_code < 300:
-                    st.session_state["rerank_config"] = {"url": rr_url, "model_name": rr_model, "token": rr_token}
-                    st.session_state["emb_config"] = {"url": emb_url, "model_name": emb_model, "token": emb_token}
+                    st.session_state["rerank_config"] = {
+                        "url": normalized_rerank_urls[0] if normalized_rerank_urls else "",
+                        "urls": normalized_rerank_urls,
+                        "model_name": updated_rerank_instances[0]["model_name"] if updated_rerank_instances else "",
+                        "token": updated_rerank_instances[0]["token"] if updated_rerank_instances else "",
+                        "instances": updated_rerank_instances,
+                    }
+                    st.session_state["emb_config"] = {
+                        "url": normalized_emb_urls[0] if normalized_emb_urls else "",
+                        "urls": normalized_emb_urls,
+                        "model_name": updated_emb_instances[0]["model_name"] if updated_emb_instances else "",
+                        "token": updated_emb_instances[0]["token"] if updated_emb_instances else "",
+                        "instances": updated_emb_instances,
+                    }
+                    st.session_state["rerank_instances"] = updated_rerank_instances
+                    st.session_state["emb_instances"] = updated_emb_instances
                     st.success("已保存")
                 else:
                     st.error("保存失败")
@@ -1776,6 +1933,8 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "embedding"}, timeout=30)
                 st.session_state.pop("emb_config", None)
                 st.session_state.pop("rerank_config", None)
+                st.session_state.pop("emb_instances", None)
+                st.session_state.pop("rerank_instances", None)
                 st.session_state.pop("_init_config", None)
                 st.rerun()
 
@@ -1786,16 +1945,27 @@ with st.sidebar:
             st.session_state["mm_config"] = cfg.get("multimodal", {})
             st.session_state["video_configs"] = cfg.get("video", [])
             st.session_state["audio_config"] = cfg.get("audio", {})
+            mm_init = st.session_state["mm_config"]
+            parser_servers_init = mm_init.get("parser_servers") or [mm_init.get("parser_server", "")]
+            st.session_state["mm_parser_servers"] = [
+                s for s in parser_servers_init
+                if isinstance(s, str) and s.strip()
+            ] or [""]
 
         mm = st.session_state.get("mm_config", {})
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
-        parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key=f"parser_url_{_cfg_ver}")
+        normalized_parser_servers = _render_url_instances(
+            label="MinerU",
+            urls_key="mm_parser_servers",
+            state_prefix="mineru",
+            default_urls=mm.get("parser_servers") or [mm.get("parser_server", "")],
+            default_path="",
+            test_endpoint="/test_mineru",
+            test_payload_builder=lambda url: {"service_url": url},
+            cfg_ver=_cfg_ver,
+        )
+        parser_url = normalized_parser_servers[0] if normalized_parser_servers else ""
         output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key=f"output_dir_{_cfg_ver}")
-        if st.button("测试后端连接", key="test_mineru", use_container_width=True):
-            if not parser_url.strip():
-                st.error("请先填写服务URL")
-            else:
-                _do_test_connection("/test_mineru", {"service_url": parser_url.strip()})
         st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
 
         st.caption("VLM 推理")
@@ -1827,7 +1997,8 @@ with st.sidebar:
         with col_s3:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
-                    "parser_server": _normalize_service_url(parser_url, ""),
+                    "parser_server": parser_url,
+                    "parser_servers": normalized_parser_servers,
                     "output_folder": output_dir,
                     "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else (mm.get("vlm_servers") or []),
                     "vlm_model_name": vlm_model,
@@ -1837,6 +2008,7 @@ with st.sidebar:
                 resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
                 if resp and resp.status_code < 300:
                     st.session_state["mm_config"] = data
+                    st.session_state["mm_parser_servers"] = normalized_parser_servers or [""]
                     st.success("已保存")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1844,6 +2016,7 @@ with st.sidebar:
             if st.button("恢复默认", key="reset_mm", use_container_width=True):
                 request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
                 st.session_state.pop("mm_config", None)
+                st.session_state.pop("mm_parser_servers", None)
                 st.session_state.pop("_init_config", None)
                 st.rerun()
 

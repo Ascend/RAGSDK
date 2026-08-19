@@ -35,6 +35,7 @@ class MultimodalConfig:
     parser_server: str
     vlm_servers: List[List[str]]
     vlm_model_name: str
+    parser_servers: Optional[List[str]] = None
     vlm_model_path: Optional[str] = None
     vlm_headers: Dict[str, str] = field(default_factory=lambda: {"Content-Type": "application/json"})
     # 第三方 API 鉴权 token；留空时 VLM 请求不携带 Authorization 头（兼容无鉴权内部服务）
@@ -58,8 +59,17 @@ class MultimodalConfig:
             self.output_folder = os.path.join(os.path.dirname(__file__), "multimodal_output")
             os.makedirs(self.output_folder, 0o750, exist_ok=True)
         SecDirCheck(self.output_folder, MAX_FILE_SIZE_10M, max_file_num=MAX_OUTPUT_FILE_NUM).check()
+        if self.parser_servers is None:
+            self.parser_servers = [self.parser_server] if self.parser_server else []
+        self.parser_servers = [
+            server.strip()
+            for server in self.parser_servers
+            if isinstance(server, str) and server.strip()
+        ]
+        if not self.parser_servers:
+            raise ValueError("parser_server or parser_servers must be configured")
         if not self.parser_server:
-            raise ValueError("parser_server must be a non-empty str")
+            self.parser_server = self.parser_servers[0]
         if not self.vlm_servers and not self.vlm_model_path:
             raise ValueError(
                 "either vlm_servers (service mode) or vlm_model_path (local mode) must be configured"
@@ -74,4 +84,3 @@ class MultimodalConfig:
             raise ValueError("batch_size must be >= 1")
         if self.num_workers_per_server < 1:
             raise ValueError("num_workers_per_server must be >= 1")
-        

@@ -18,14 +18,15 @@ See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
 
-import math
-import multiprocessing
 import os
+import queue
+import threading
 import tempfile
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import List, Tuple
+from typing import Dict, Iterator, List, Tuple
 
 import requests
 from loguru import logger
@@ -40,21 +41,28 @@ class DocumentParser:
         self._batch_size = config.batch_size
         self._K = config.num_workers_per_server
         self.parser_server = config.parser_server
+        self.parser_servers = config.parser_servers or [config.parser_server]
         self._output_folder = config.output_folder
         os.makedirs(self._output_folder, exist_ok=True)
-        logger.info("DocumentParser SERVERS: {}", str(self.parser_server))
+        logger.info("DocumentParser SERVERS: {}", str(self.parser_servers))
 
     def parse(self, file_list: List[str]) -> Tuple[List[str], List[str]]:
-        valid_files = self._validate_files(file_list)
-        if not valid_files:
-            logger.warning("No valid files to parse")
+        results = list(self.parse_stream(file_list))
+        if not results:
             return [], []
-        logger.info("Parsing {} files with Mineru", len(valid_files))
-        self._batch_infer(valid_files)
+        md_files = [result["md_file"] for result in results if result.get("md_file")]
         md_files = self._collect_markdown_files()
         image_files = self._collect_image_files()
         logger.info("Parsed {} markdown files, {} image files", len(md_files), len(image_files))
         return md_files, image_files
+
+    def parse_stream(self, file_list: List[str]) -> Iterator[Dict[str, str]]:
+        valid_files = self._validate_files(file_list)
+        if not valid_files:
+            logger.warning("No valid files to parse")
+            return
+        logger.info("Parsing {} files with Mineru", len(valid_files))
+        yield from self._batch_infer_stream(valid_files)
 
     def _validate_files(self, file_list: List[str]) -> List[str]:
         valid = []
@@ -76,129 +84,182 @@ class DocumentParser:
             images.extend([str(p) for p in output_path.rglob(ext)])
         return images
 
-    def _progress_update(self, queue, total_tasks: int):
-        with tqdm(total=total_tasks, desc="Mineru parsing tasks") as pbar:
-            completed = 0
-            while completed < total_tasks:
-                while not queue.empty():
-                    completed += queue.get()
-                    pbar.update(1)
-
-    def _partition_data(self, inputs: List[str]) -> List[List[str]]:
-        L = len(inputs)
-        if self._K == 0:
-            return []
-        server_load = math.ceil(L / self._K)
-        partitioned_data = []
-        start = 0
-        while start < L:
-            partitioned_data.append(inputs[start:start + server_load])
-            start += server_load
-        while len(partitioned_data) < self._K:
-            partitioned_data.append([])
-        return partitioned_data
-
-    def _server_inference(self, server: str, partition: List[str], progress_queue):
+    def _parse_one_file(self, server: str, input_file: str) -> Dict[str, str]:
         base_url = server.rstrip("/")
-        for input_file in partition:
-            task_id = None
-            try:
-                # Step 1: submit parse task via POST /tasks
-                with open(input_file, "rb") as f:
-                    files = {"files": (os.path.basename(input_file), f)}
-                    data = {
-                        "backend": "vlm-engine",
-                        "return_md": "true",
-                        "return_images": "true",
-                        "response_format_zip": "true",
-                    }
-                    resp = requests.post(
-                        f"{base_url}/tasks",
-                        files=files,
-                        data=data,
-                        timeout=self._config.timeout,
-                        # todo 暂时
-                        verify=False
-                    )
-                    resp.raise_for_status()
-                    submit_result = resp.json()
-                    task_id = submit_result.get("task_id")
-                    if not task_id:
-                        logger.error("No task_id returned for {}", input_file)
-                        progress_queue.put(1)
-                        continue
-                logger.debug("Task {} submitted for {}", task_id, input_file)
-
-                # Step 2: poll GET /tasks/{task_id} until completed or failed
-                last_status = None
-                while True:
-                    resp = requests.get(
-                        f"{base_url}/tasks/{task_id}",
-                        timeout=self._config.timeout,
-                    )
-                    resp.raise_for_status()
-                    task_status = resp.json()
-                    current_status = task_status.get("status")
-                    if current_status != last_status:
-                        logger.debug("Task {} status: {}", task_id, current_status)
-                        last_status = current_status
-                    if current_status == "completed":
-                        break
-                    elif current_status == "failed":
-                        logger.error(
-                            "Task {} failed for {}: {}",
-                            task_id,
-                            input_file,
-                            task_status.get("error", "unknown error"),
-                        )
-                        progress_queue.put(1)
-                        break
-                    time.sleep(2)
-                else:
-                    progress_queue.put(1)
-                    continue
-
-                # Step 3: download result ZIP from GET /tasks/{task_id}/result
-                resp = requests.get(
-                    f"{base_url}/tasks/{task_id}/result",
+        result = {
+            "input_file": input_file,
+            "server": server,
+            "task_id": "",
+            "md_file": "",
+            "output_dir": "",
+            "error": "",
+        }
+        task_id = None
+        start_time = time.time()
+        try:
+            # Step 1: submit parse task via POST /tasks
+            with open(input_file, "rb") as f:
+                files = {"files": (os.path.basename(input_file), f)}
+                data = {
+                    "backend": "vlm-engine",
+                    "return_md": "true",
+                    "return_images": "true",
+                    "response_format_zip": "true",
+                }
+                resp = requests.post(
+                    f"{base_url}/tasks",
+                    files=files,
+                    data=data,
                     timeout=self._config.timeout,
                     # todo 暂时
                     verify=False
                 )
                 resp.raise_for_status()
+                submit_result = resp.json()
+                task_id = submit_result.get("task_id")
+                result["task_id"] = task_id or ""
+                if not task_id:
+                    logger.error("No task_id returned for {}", input_file)
+                    result["error"] = "No task_id returned"
+                    return result
+            logger.debug("Task {} submitted for {} on {}", task_id, input_file, server)
 
-                # Step 4: extract ZIP to output folder
-                with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-                    tmp.write(resp.content)
-                    tmp_path = tmp.name
-                try:
-                    with zipfile.ZipFile(tmp_path, "r") as zf:
-                        zf.extractall(self._output_folder)
-                finally:
-                    os.unlink(tmp_path)
-                logger.info("Task {} completed, result extracted for {}", task_id, input_file)
+            # Step 2: poll GET /tasks/{task_id} until completed or failed
+            last_status = None
+            while True:
+                resp = requests.get(
+                    f"{base_url}/tasks/{task_id}",
+                    timeout=self._config.timeout,
+                )
+                resp.raise_for_status()
+                task_status = resp.json()
+                current_status = task_status.get("status")
+                if current_status != last_status:
+                    logger.debug("Task {} status: {}", task_id, current_status)
+                    last_status = current_status
+                if current_status == "completed":
+                    break
+                elif current_status == "failed":
+                    error = task_status.get("error", "unknown error")
+                    logger.error("Task {} failed for {}: {}", task_id, input_file, error)
+                    result["error"] = str(error)
+                    return result
+                time.sleep(2)
 
-            except requests.RequestException as e:
-                logger.error("HTTP error for {} (task_id={}): {}", input_file, task_id, e)
-            except Exception as e:
-                logger.error("Unexpected error for {} (task_id={}): {}", input_file, task_id, e)
+            # Step 3: download result ZIP from GET /tasks/{task_id}/result
+            resp = requests.get(
+                f"{base_url}/tasks/{task_id}/result",
+                timeout=self._config.timeout,
+                # todo 暂时
+                verify=False
+            )
+            resp.raise_for_status()
 
-            progress_queue.put(1)
+            # Step 4: extract ZIP to output folder
+            with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+                tmp.write(resp.content)
+                tmp_path = tmp.name
+            try:
+                with zipfile.ZipFile(tmp_path, "r") as zf:
+                    zip_names = zf.namelist()
+                    task_output = Path(self._output_folder) / f"task_{task_id}"
+                    task_output.mkdir(parents=True, exist_ok=True)
+                    zf.extractall(task_output)
+                    result["output_dir"] = str(task_output)
+            finally:
+                os.unlink(tmp_path)
+
+            md_files = [
+                str(task_output / name)
+                for name in zip_names
+                if name.lower().endswith(".md")
+            ]
+            expected_md_name = Path(input_file).stem + ".md"
+            matched = [p for p in md_files if Path(p).name == expected_md_name]
+            if matched:
+                result["md_file"] = matched[0]
+            elif md_files:
+                result["md_file"] = md_files[0]
+                logger.warning(
+                    "Task {} completed but no md matched {}, using {}",
+                    task_id,
+                    expected_md_name,
+                    result["md_file"],
+                )
+            else:
+                result["error"] = "No markdown file in MinerU result"
+            logger.info(
+                "Task {} completed on {}, elapsed={:.2f}s, result extracted for {}",
+                task_id,
+                server,
+                time.time() - start_time,
+                input_file,
+            )
+            return result
+
+        except requests.RequestException as e:
+            logger.error(
+                "HTTP error for {} on {} (task_id={}, elapsed={:.2f}s): {}",
+                input_file,
+                server,
+                task_id,
+                time.time() - start_time,
+                e,
+            )
+            result["error"] = str(e)
+            return result
+        except Exception as e:
+            logger.error(
+                "Unexpected error for {} on {} (task_id={}, elapsed={:.2f}s): {}",
+                input_file,
+                server,
+                task_id,
+                time.time() - start_time,
+                e,
+            )
+            result["error"] = str(e)
+            return result
+
+    def _server_inference(self, server: str, work_queue, progress_bar, progress_lock, result_queue):
+        while True:
+            try:
+                input_file = work_queue.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                result_queue.put(self._parse_one_file(server, input_file))
+            finally:
+                with progress_lock:
+                    progress_bar.update(1)
+                work_queue.task_done()
 
     def _batch_infer(self, inputs: List[str]):
-        partitioned_data = self._partition_data(inputs)
-        progress_queue = multiprocessing.Manager().Queue()
-        progress = multiprocessing.Process(target=self._progress_update, args=(progress_queue, len(inputs)))
-        progress.start()
-        with multiprocessing.Pool(processes=self._K) as pool:
-            for i in range(self._K):
-                pool.apply_async(
-                    self._server_inference,
-                    args=(self.parser_server, partitioned_data[i], progress_queue),
-                )
-            pool.close()
-            pool.join()
-        progress.join()
+        for _ in self._batch_infer_stream(inputs):
+            pass
+
+    def _batch_infer_stream(self, inputs: List[str]) -> Iterator[Dict[str, str]]:
+        work_queue = queue.Queue()
+        result_queue = queue.Queue()
+        for input_file in inputs:
+            work_queue.put(input_file)
+
+        workers = max(1, len(self.parser_servers) * self._K)
+        progress_lock = threading.Lock()
+        with tqdm(total=len(inputs), desc="Mineru parsing tasks") as pbar:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = []
+                for server in self.parser_servers:
+                    for _ in range(self._K):
+                        futures.append(
+                            executor.submit(self._server_inference, server, work_queue, pbar, progress_lock, result_queue)
+                        )
+                completed = 0
+                while completed < len(inputs):
+                    result = result_queue.get()
+                    completed += 1
+                    yield result
+                for future in futures:
+                    future.result()
 
     @staticmethod
     def _batch_generator(lst, batch_size: int):

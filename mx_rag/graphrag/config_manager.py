@@ -68,24 +68,37 @@ DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
 
 # —— Reranker 默认配置 ——
 # token 留空时后端使用 app.token
-DEFAULT_RERANKER_CONFIG: Dict[str, str] = {
+DEFAULT_RERANKER_CONFIG: Dict[str, Any] = {
     "url": "http://192.168.9.146:9124/v1/rerank",
+    "urls": ["http://192.168.9.146:9124/v1/rerank"],
     "model_name": "bge-reranker-large",
     "token": "",
+    "instances": [{
+        "url": "http://192.168.9.146:9124/v1/rerank",
+        "model_name": "bge-reranker-large",
+        "token": "",
+    }],
 }
 
 # —— Embedding 默认配置 ——
 # token 留空时后端使用 app.token
-DEFAULT_EMBEDDING_CONFIG: Dict[str, str] = {
+DEFAULT_EMBEDDING_CONFIG: Dict[str, Any] = {
     "url": "http://192.168.9.146:9123/v1/embeddings",
+    "urls": ["http://192.168.9.146:9123/v1/embeddings"],
     "model_name": "bge-large-zh-v1.5",
     "token": "",
+    "instances": [{
+        "url": "http://192.168.9.146:9123/v1/embeddings",
+        "model_name": "bge-large-zh-v1.5",
+        "token": "",
+    }],
 }
 
 # —— 多模态解析默认配置 ——
 DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "parser_server": "http://192.168.9.146:8382",
+    "parser_servers": ["http://192.168.9.146:8382"],
     # vlm_servers: List[List[str]] — 外层=推理轮次，内层=该轮负载均衡地址
     "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],
     "vlm_model_name": "qwen2.5-vl-7b-instruct",
@@ -248,9 +261,9 @@ _NORMALIZE_RULES: Dict[str, Dict[str, str]] = {
     "llm": {"base_url": "/v1/chat/completions"},
     "query_llm": {"service_url": "/v1/chat/completions"},
     "audio": {"service_url": "/v1/chat/completions"},
-    "reranker": {"url": "/v1/rerank"},
-    "embedding": {"url": "/v1/embeddings"},
-    "multimodal": {"parser_server": "", "vlm_servers": "/v1/chat/completions"},
+    "reranker": {"url": "/v1/rerank", "urls": "/v1/rerank", "instances": "/v1/rerank"},
+    "embedding": {"url": "/v1/embeddings", "urls": "/v1/embeddings", "instances": "/v1/embeddings"},
+    "multimodal": {"parser_server": "", "parser_servers": "", "vlm_servers": "/v1/chat/completions"},
     "video": {"service_url": ""},
 }
 
@@ -307,6 +320,17 @@ def _normalize_section_urls(section: str, data: Any) -> Any:
                     [normalize_service_url(addr, default_path) for addr in round_servers]
                     for round_servers in data[field]
                 ]
+            elif field in ("parser_servers", "urls"):
+                if isinstance(data[field], list):
+                    data[field] = [
+                        normalize_service_url(addr, default_path)
+                        for addr in data[field]
+                    ]
+            elif field == "instances":
+                if isinstance(data[field], list):
+                    for item in data[field]:
+                        if isinstance(item, dict) and "url" in item:
+                            item["url"] = normalize_service_url(item["url"], default_path)
             else:
                 data[field] = normalize_service_url(data[field], default_path)
     return data
@@ -386,6 +410,44 @@ class ConfigManager:
                 logger.info(f"Loaded runtime config from {self._config_file}")
             except (json.JSONDecodeError, Exception) as e:
                 logger.warning(f"Failed to load runtime config, using defaults: {e}")
+
+        mm = config.get("multimodal", {})
+        if isinstance(mm, dict):
+            parser_servers = mm.get("parser_servers")
+            if not parser_servers:
+                parser_server = mm.get("parser_server")
+                mm["parser_servers"] = [parser_server] if parser_server else []
+            elif not mm.get("parser_server"):
+                mm["parser_server"] = parser_servers[0]
+        for section in ("embedding", "reranker"):
+            service_cfg = config.get(section, {})
+            if isinstance(service_cfg, dict):
+                instances = service_cfg.get("instances")
+                if not instances:
+                    urls = service_cfg.get("urls") or ([service_cfg.get("url")] if service_cfg.get("url") else [])
+                    service_cfg["instances"] = [
+                        {
+                            "url": url,
+                            "model_name": service_cfg.get("model_name", ""),
+                            "token": service_cfg.get("token", ""),
+                        }
+                        for url in urls
+                        if url
+                    ]
+                urls = service_cfg.get("urls")
+                if not urls:
+                    service_cfg["urls"] = [
+                        item.get("url")
+                        for item in service_cfg.get("instances", [])
+                        if isinstance(item, dict) and item.get("url")
+                    ]
+                elif not service_cfg.get("url"):
+                    service_cfg["url"] = urls[0]
+                if service_cfg.get("instances"):
+                    first = service_cfg["instances"][0]
+                    service_cfg["url"] = service_cfg.get("url") or first.get("url", "")
+                    service_cfg["model_name"] = service_cfg.get("model_name") or first.get("model_name", "")
+                    service_cfg["token"] = service_cfg.get("token", first.get("token", ""))
 
         self._runtime_cache = config
         return deepcopy(config)
@@ -503,6 +565,28 @@ class ConfigManager:
                 validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
                 if validator and not validator(cfg.get(field, "")):
                     raise ValueError(f"reranker.{field} 值不合法: {cfg.get(field)}")
+            instances = cfg.get("instances") or []
+            if instances:
+                if not isinstance(instances, list):
+                    raise ValueError("reranker.instances 必须为列表")
+                for idx, item in enumerate(instances):
+                    if not isinstance(item, dict):
+                        raise ValueError(f"reranker.instances[{idx}] 必须为字典")
+                    if not _VALIDATORS["base_url"](item.get("url", "")):
+                        raise ValueError(f"reranker.instances[{idx}].url 格式不合法: {item.get('url')}")
+                    if not _VALIDATORS["model_name"](item.get("model_name", "")):
+                        raise ValueError(f"reranker.instances[{idx}].model_name 值不合法: {item.get('model_name')}")
+                    if "token" in item and not _VALIDATORS["token"](item.get("token", "")):
+                        raise ValueError(f"reranker.instances[{idx}].token 值不合法（长度≤128）")
+            urls = cfg.get("urls") or []
+            if urls:
+                if not isinstance(urls, list):
+                    raise ValueError("reranker.urls 必须为列表")
+                for addr_idx, addr in enumerate(urls):
+                    if not _VALIDATORS["base_url"](addr):
+                        raise ValueError(f"reranker.urls[{addr_idx}] 格式不合法: {addr}")
+                if not cfg.get("url"):
+                    cfg["url"] = urls[0]
 
         elif section == "embedding":
             cfg = config.get("embedding", {})
@@ -510,9 +594,40 @@ class ConfigManager:
                 validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
                 if validator and not validator(cfg.get(field, "")):
                     raise ValueError(f"embedding.{field} 值不合法: {cfg.get(field)}")
+            instances = cfg.get("instances") or []
+            if instances:
+                if not isinstance(instances, list):
+                    raise ValueError("embedding.instances 必须为列表")
+                for idx, item in enumerate(instances):
+                    if not isinstance(item, dict):
+                        raise ValueError(f"embedding.instances[{idx}] 必须为字典")
+                    if not _VALIDATORS["base_url"](item.get("url", "")):
+                        raise ValueError(f"embedding.instances[{idx}].url 格式不合法: {item.get('url')}")
+                    if not _VALIDATORS["model_name"](item.get("model_name", "")):
+                        raise ValueError(f"embedding.instances[{idx}].model_name 值不合法: {item.get('model_name')}")
+                    if "token" in item and not _VALIDATORS["token"](item.get("token", "")):
+                        raise ValueError(f"embedding.instances[{idx}].token 值不合法（长度≤128）")
+            urls = cfg.get("urls") or []
+            if urls:
+                if not isinstance(urls, list):
+                    raise ValueError("embedding.urls 必须为列表")
+                for addr_idx, addr in enumerate(urls):
+                    if not _VALIDATORS["base_url"](addr):
+                        raise ValueError(f"embedding.urls[{addr_idx}] 格式不合法: {addr}")
+                if not cfg.get("url"):
+                    cfg["url"] = urls[0]
 
         elif section == "multimodal":
             mm = config.get("multimodal", {})
+            parser_servers = mm.get("parser_servers") or []
+            if parser_servers:
+                if not isinstance(parser_servers, list):
+                    raise ValueError("multimodal.parser_servers 必须为列表")
+                for addr_idx, addr in enumerate(parser_servers):
+                    if not _VALIDATORS["base_url"](addr):
+                        raise ValueError(f"multimodal.parser_servers[{addr_idx}] 格式不合法: {addr}")
+                if not mm.get("parser_server"):
+                    mm["parser_server"] = parser_servers[0]
             if not _VALIDATORS["base_url"](mm.get("parser_server", "")):
                 raise ValueError(f"multimodal.parser_server 格式不合法: {mm.get('parser_server')}")
             # 校验 VLM servers
@@ -741,11 +856,11 @@ class ConfigManager:
         """获取应用基础配置。"""
         return self.load_runtime_config()["app"]
 
-    def get_reranker_config(self) -> Dict[str, str]:
+    def get_reranker_config(self) -> Dict[str, Any]:
         """获取 Reranker 配置。"""
         return self.load_runtime_config()["reranker"]
 
-    def get_embedding_config(self) -> Dict[str, str]:
+    def get_embedding_config(self) -> Dict[str, Any]:
         """获取 Embedding 配置。"""
         return self.load_runtime_config()["embedding"]
 

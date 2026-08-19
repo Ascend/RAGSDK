@@ -7,6 +7,8 @@ import asyncio
 import zipfile
 import tarfile
 import threading
+import queue
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -33,6 +35,7 @@ from sqlalchemy import URL, create_engine
 from mx_rag.embedding.service import TEIEmbedding
 from langchain_community.document_loaders import TextLoader
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
 from mx_rag.reranker.service import TEIReranker
@@ -143,22 +146,207 @@ async def delete_task_progress(progress_id: str):
     return JSONResponse(content={"message": "ok"})
 
 
+class MultiTEIEmbedding(Embeddings):
+    """多个 TEI embedding 服务的轻量负载均衡包装，保持 Embeddings 常用接口。"""
+
+    def __init__(self, instances: List[Dict[str, str]], default_token: str):
+        self.instances = [
+            {
+                "url": item["url"].rstrip("/"),
+                "model_name": item.get("model_name", ""),
+                "token": item.get("token") or default_token,
+            }
+            for item in instances
+            if item.get("url")
+        ]
+        self._clients = [
+            TEIEmbedding(
+                url=item["url"],
+                client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
+                token=item["token"],
+                model_name=item["model_name"],
+            )
+            for item in self.instances
+        ]
+        self._rr_index = 0
+        self._rr_lock = threading.Lock()
+
+    def _next_client(self):
+        with self._rr_lock:
+            client = self._clients[self._rr_index % len(self._clients)]
+            self._rr_index += 1
+            return client
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._next_client().embed_query(text)
+
+    def embed_documents(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
+        if not texts:
+            return []
+        batches = [
+            (start, texts[start:start + batch_size])
+            for start in range(0, len(texts), batch_size)
+        ]
+        result = [None] * len(texts)
+        task_queue = queue.Queue()
+        for batch_info in batches:
+            task_queue.put(batch_info)
+
+        def _run_client(client_idx: int):
+            client = self._clients[client_idx]
+            while True:
+                try:
+                    start, batch = task_queue.get_nowait()
+                except queue.Empty:
+                    return
+                logger.info(
+                    "Embedding batch submitted: server={}, model={}, start={}, size={}",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                )
+                batch_start = time.time()
+                vectors = client.embed_documents(batch, batch_size=batch_size)
+                if len(vectors) != len(batch):
+                    raise ValueError(
+                        f"embedding server {self.instances[client_idx]['url']} returned {len(vectors)} "
+                        f"vectors for {len(batch)} texts"
+                    )
+                result[start:start + len(batch)] = vectors
+                logger.info(
+                    "Embedding batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                    time.time() - batch_start,
+                )
+                task_queue.task_done()
+
+        workers = min(len(self._clients), len(batches))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(_run_client, idx) for idx in range(workers)]
+            for future in futures:
+                future.result()
+        return result
+
+
+class MultiTEIReranker:
+    """多个 TEI reranker 服务的轻量负载均衡包装，失败时沿用空分数降级语义。"""
+
+    def __init__(self, instances: List[Dict[str, str]], default_token: str):
+        self.instances = [
+            {
+                "url": item["url"].rstrip("/"),
+                "model_name": item.get("model_name", ""),
+                "token": item.get("token") or default_token,
+            }
+            for item in instances
+            if item.get("url")
+        ]
+        self._clients = [
+            TEIReranker(
+                url=item["url"],
+                client_param=ClientParam(timeout=10, retries=0, use_http=True),
+                token=item["token"],
+                model_name=item["model_name"],
+            )
+            for item in self.instances
+        ]
+        self._rr_index = 0
+        self._rr_lock = threading.Lock()
+
+    def _next_client(self):
+        with self._rr_lock:
+            client = self._clients[self._rr_index % len(self._clients)]
+            self._rr_index += 1
+            return client
+
+    def rerank(self, query: str, texts: List[str], batch_size: int = 32):
+        if not texts:
+            return []
+        batches = [
+            (start, texts[start:start + batch_size])
+            for start in range(0, len(texts), batch_size)
+        ]
+        result = [0.0] * len(texts)
+        task_queue = queue.Queue()
+        for batch_info in batches:
+            task_queue.put(batch_info)
+
+        def _run_client(client_idx: int):
+            client = self._clients[client_idx]
+            while True:
+                try:
+                    start, batch = task_queue.get_nowait()
+                except queue.Empty:
+                    return
+                logger.info(
+                    "Reranker batch submitted: server={}, model={}, start={}, size={}",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                )
+                batch_start = time.time()
+                scores = client.rerank(query, batch, batch_size=batch_size)
+                if len(scores) != len(batch):
+                    raise ValueError(
+                        f"reranker server {self.instances[client_idx]['url']} returned {len(scores)} "
+                        f"scores for {len(batch)} texts"
+                    )
+                result[start:start + len(batch)] = [float(score) for score in scores]
+                logger.info(
+                    "Reranker batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                    time.time() - batch_start,
+                )
+                task_queue.task_done()
+
+        workers = min(len(self._clients), len(batches))
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(_run_client, idx) for idx in range(workers)]
+                for future in futures:
+                    future.result()
+        except Exception as e:
+            logger.error(f"multi reranker failed, fallback to empty scores: {e}")
+            return []
+        return result
+
+
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
     emb_cfg = _config_manager.get_embedding_config()
+    instances = emb_cfg.get("instances") or [{
+        "url": url,
+        "model_name": emb_cfg.get("model_name", ""),
+        "token": emb_cfg.get("token", ""),
+    } for url in (emb_cfg.get("urls") or [emb_cfg["url"]])]
     _log_config_if_changed("Embedding 配置生效",
-                           {"url": emb_cfg["url"], "model_name": emb_cfg["model_name"]})
+                           {"instances": [
+                               {"url": item.get("url"), "model_name": item.get("model_name")}
+                               for item in instances
+                           ]})
     # response_limit_size 放大到上限 10MB：TEIEmbedding.embed_documents 默认 32 文本/批，
     # 高维 embedding 模型（如 Qwen3-VL-Embedding-2B，2048+ 维）单批响应 JSON 可达 1MB+，
     # 超过 ClientParam 默认 1MB 会触发 RequestUtils.post "content length exceed limit"，
     # 导致入库 embedding 失败（tei get response failed）。
     # 实测 32×2048 维 ≈ 1.3MB、32×8192 维 ≈ 5.2MB，10MB 上限可覆盖主流模型；
     # 检索场景 embed_query 单文本不受影响。
-    return TEIEmbedding(url=emb_cfg["url"],
+    default_token = emb_cfg.get("token") or _get_global_token()
+    if len(instances) > 1:
+        return MultiTEIEmbedding(instances=instances, default_token=default_token)
+    instance = instances[0]
+    return TEIEmbedding(url=instance["url"],
                         client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                        token=emb_cfg.get("token") or _get_global_token(),
-                        model_name=emb_cfg["model_name"])
+                        token=instance.get("token") or default_token,
+                        model_name=instance.get("model_name") or emb_cfg["model_name"])
 
 # 获取向量模型对象
 def get_embedding_dim():
@@ -170,11 +358,23 @@ def get_embedding_dim():
 def get_reranker():
     # 初始化embedding客户端对象
     rerank_cfg = _config_manager.get_reranker_config()
+    instances = rerank_cfg.get("instances") or [{
+        "url": url,
+        "model_name": rerank_cfg.get("model_name", ""),
+        "token": rerank_cfg.get("token", ""),
+    } for url in (rerank_cfg.get("urls") or [rerank_cfg["url"]])]
     _log_config_if_changed("Reranker 配置生效",
-                           {"url": rerank_cfg["url"], "model_name": rerank_cfg["model_name"]})
-    return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
-                        token=rerank_cfg.get("token") or _get_global_token(),
-                        model_name=rerank_cfg["model_name"])
+                           {"instances": [
+                               {"url": item.get("url"), "model_name": item.get("model_name")}
+                               for item in instances
+                           ]})
+    default_token = rerank_cfg.get("token") or _get_global_token()
+    if len(instances) > 1:
+        return MultiTEIReranker(instances=instances, default_token=default_token)
+    instance = instances[0]
+    return TEIReranker(url=instance["url"], client_param=ClientParam(timeout=10, retries=0, use_http=True),
+                        token=instance.get("token") or default_token,
+                        model_name=instance.get("model_name") or rerank_cfg["model_name"])
 
 def get_llms():
     """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
@@ -567,10 +767,12 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 def _get_multimodal_config():
     """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
     mm_cfg = _config_manager.get_multimodal_config()
+    parser_servers = mm_cfg.get("parser_servers") or [mm_cfg.get("parser_server")]
     # 打印实际生效的多模态解析配置（变化时打印一次），便于测试时确认「多模态解析」面板已生效
     _log_config_if_changed("多模态解析配置生效", {
         "enabled": mm_cfg.get("enabled"),
         "parser_server": mm_cfg.get("parser_server"),
+        "parser_servers": parser_servers,
         "output_folder": mm_cfg.get("output_folder"),
         "image_parser": mm_cfg.get("image_parser"),
         "vlm_servers": mm_cfg.get("vlm_servers"),
@@ -589,6 +791,7 @@ def _get_multimodal_config():
         os.makedirs(output_folder, exist_ok=True)
     return MultimodalConfig(
         parser_server=mm_cfg["parser_server"],
+        parser_servers=parser_servers,
         vlm_servers=mm_cfg["vlm_servers"],
         vlm_model_name=mm_cfg["vlm_model_name"],
         vlm_token=mm_cfg.get("vlm_token", ""),
@@ -651,6 +854,9 @@ AUDIO_EXTENSIONS = {".aac", ".acc", ".mp3", ".wav"}
 # 图片还可能在解析失败时降级为 ImageLoader（按原文件名入库），因此图片查重需双候选。
 MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".jpg", ".jpeg", ".png",
                         ".aac", ".acc", ".mp3", ".wav"}
+
+# 可合并进入一次 MinerU batch 的文档类型。图片、音频、视频和表格仍走原链路。
+MINERU_BATCH_EXTENSIONS = {".pdf", ".pptx", ".docx"}
 
 
 def _is_audio_file(file_path):
@@ -1978,7 +2184,8 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
 async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
                                  original_name: str = None,
                                  force_reprocess: bool = False,
-                                 progress_id: Optional[str] = None) -> dict:
+                                 progress_id: Optional[str] = None,
+                                 preprocessed_md: str = None) -> dict:
     """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
 
     纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
@@ -2002,7 +2209,12 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         )
         # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
         original_path = file_path
-        file_path, docs = await _process_multimodal_upload(file_path, file_size)
+        if preprocessed_md:
+            logger.info(f"[_parse_file_from_disk] use preprocessed markdown: "
+                        f"original={file_path}, md={preprocessed_md}")
+            file_path, docs = preprocessed_md, None
+        else:
+            file_path, docs = await _process_multimodal_upload(file_path, file_size)
         file_obj = Path(file_path)
         # 判断是否为多模态转换生成的 md（pdf/pptx/docx/图片/音频 → {stem}.md）：
         # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
@@ -2185,13 +2397,21 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
+            embedding_seconds = 0.0
             # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
             # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
             # 高维模型单批响应 ≈ 批数×维度×20.6B：32 批在 8192 维时约 5.2MB 仍安全，
             # 但 16K 维起会超 10MB；8 文本/批可容纳至 ~6.3 万维，覆盖未来高维模型。
             # add_file 保持单次调用（embed 函数内部自行分批），避免重复 add_doc_info
             # 触发 document_table UNIQUE constraint failed。
-            embed_fn = lambda texts, bs=8: emb.embed_documents(texts, batch_size=bs)
+            def embed_fn(texts, bs=8):
+                nonlocal embedding_seconds
+                start = time.time()
+                try:
+                    return emb.embed_documents(texts, batch_size=bs)
+                finally:
+                    embedding_seconds += time.time() - start
+
             _progress_step(
                 progress_id,
                 stage="构建向量索引",
@@ -2235,9 +2455,10 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 message=f"正在构建知识图谱：{filename}",
             )
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
+            return {"embedding_seconds": embedding_seconds}
 
         try:
-            await asyncio.to_thread(_do_ingest)
+            metrics = await asyncio.to_thread(_do_ingest)
             logger.info(f"ingest file {filename} to knowledge successfully")
             _progress_file_done(
                 progress_id,
@@ -2245,7 +2466,12 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 success=True,
                 message=f"入库完成：{filename}",
             )
-            return {"file": filename, "info": f"upload file:{filename} successfully", "error_info": None}
+            return {
+                "file": filename,
+                "info": f"upload file:{filename} successfully",
+                "error_info": None,
+                "metrics": metrics or {},
+            }
         except Exception as e:
             logger.exception(f"ingest stage failed for {filename}: {e}")
             _progress_file_done(
@@ -2436,6 +2662,174 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
     return file_path, None
 
 
+def _is_mineru_batch_candidate(file_path: str) -> bool:
+    """判断文件是否适合合并进入 MinerU batch。"""
+    return (
+        _check_multimodal_needed(file_path)
+        and Path(file_path).suffix.lower() in MINERU_BATCH_EXTENSIONS
+    )
+
+
+def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: str) -> str:
+    """对单个 MinerU task 输出目录执行图片 caption 合并，返回可用于切分的 md。"""
+    if not task_output or not os.path.isdir(task_output):
+        return source_md
+
+    from mx_rag.graphrag.multimodal.captioner import ImageCaptioner
+    from mx_rag.graphrag.multimodal.verifier import CaptionVerifier
+
+    images = []
+    for ext in ["*.jpg", "*.jpeg", "*.png", "*.PNG"]:
+        images.extend([str(item) for item in Path(task_output).rglob(ext)])
+    if not images:
+        return source_md
+
+    logger.info(f"pipeline captioning {len(images)} image(s) for MinerU output: {task_output}")
+    captioner = ImageCaptioner(config)
+    vlm_result_dir = os.path.join(task_output, "vlm_result")
+    captioner.set_vlm_result_dir(vlm_result_dir)
+    try:
+        captions = asyncio.run(captioner.caption(images))
+        if config.emb_model_path or config.emb_server_url:
+            captions = CaptionVerifier(config).verify(captions)
+        _merge_caption_for_task_output(task_output, captions, config.merge_type)
+        if source_md and os.path.exists(source_md):
+            logger.info(f"pipeline caption merge completed: {source_md}")
+            return source_md
+    except Exception as e:
+        logger.error(f"pipeline caption merge failed for {task_output}, using raw md: {e}")
+    return source_md
+
+
+def _merge_caption_for_task_output(path: str, captions: List[dict], merge_type: str = "replace"):
+    """复用原 MultimodalPrepare 的图片替换规则，但只作用于单个 task 目录。"""
+    md_files = list(Path(path).rglob("*.md"))
+    for md_path in md_files:
+        try:
+            with open(md_path, "r", encoding="utf-8") as r_file:
+                content = r_file.read()
+        except Exception as e:
+            logger.warning(f"Failed to read markdown file {md_path}: {e}")
+            continue
+        if merge_type == "replace":
+            for c in captions:
+                image_path = Path(c["id"])
+                if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
+                    ori_text = "images/" + image_path.parts[-1]
+                    content = content.replace(ori_text, c["text"])
+        elif merge_type == "append":
+            for c in captions:
+                image_path = Path(c["id"])
+                if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
+                    content += "\n# " + c["text"].replace("\n\n", "\n") + "\n\n"
+        try:
+            with open(md_path, "w", encoding="utf-8") as w_file:
+                w_file.write(content)
+        except Exception as e:
+            logger.error(f"Failed to write merged markdown file {md_path}: {e}")
+
+
+async def _process_mineru_batch_to_markdown(candidates: List[dict]) -> Dict[str, str]:
+    """批量调用 MinerU，并返回 {原文件路径: 生成的 markdown 路径}。"""
+    result = {}
+    async for item in _process_mineru_batch_to_markdown_stream(candidates):
+        if item.get("md_path"):
+            result[item["file_path"]] = item["md_path"]
+    return result
+
+
+async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
+    """批量调用 MinerU，单文件完成后立即产出 markdown 路径。"""
+    if not candidates:
+        return
+
+    import uuid as _uuid
+
+    multimodal_config = _get_multimodal_config()
+    batch_output = os.path.join(
+        multimodal_config.output_folder, f"batch_parse_{_uuid.uuid4().hex[:8]}"
+    )
+    os.makedirs(batch_output, exist_ok=True)
+    file_paths = [item["file_path"] for item in candidates]
+    logger.info(f"batch MinerU parsing {len(file_paths)} file(s), output={batch_output}")
+
+    candidates_by_path = {item["file_path"]: item for item in candidates}
+    loop = asyncio.get_running_loop()
+    result_queue = asyncio.Queue()
+
+    def _producer():
+        file_config = deepcopy(multimodal_config)
+        file_config.output_folder = batch_output
+        try:
+            from mx_rag.graphrag.multimodal.parser import DocumentParser
+
+            parser = DocumentParser(file_config)
+            for parse_result in parser.parse_stream(file_paths):
+                source_path = parse_result.get("input_file", "")
+                candidate = candidates_by_path.get(source_path)
+                if not candidate:
+                    logger.warning(f"batch MinerU result has unknown input: {parse_result}")
+                    continue
+
+                item = {
+                    "candidate": candidate,
+                    "file_path": source_path,
+                    "md_path": "",
+                    "server": parse_result.get("server", ""),
+                    "error": parse_result.get("error", ""),
+                }
+                source_md = parse_result.get("md_file")
+                if source_md:
+                    merged_md = _caption_and_merge_mineru_task_output(
+                        file_config,
+                        parse_result.get("output_dir", ""),
+                        source_md,
+                    )
+                    target_md = os.path.splitext(source_path)[0] + ".md"
+                    try:
+                        shutil.copy2(merged_md, target_md)
+                        item["md_path"] = target_md
+                        logger.info(
+                            f"batch MinerU markdown copied: original={source_path}, "
+                            f"md={target_md}, server={item['server']}"
+                        )
+                    except Exception as e:
+                        item["error"] = f"copy markdown failed: {e}"
+                        logger.error(f"copy batch MinerU markdown failed for {source_path}: {e}")
+                else:
+                    logger.warning(
+                        f"batch MinerU produced no markdown for "
+                        f"{candidate.get('filename')}: {item['error']}"
+                    )
+                loop.call_soon_threadsafe(result_queue.put_nowait, item)
+        except Exception as e:
+            logger.error(f"batch MinerU parsing failed, fallback to normal parsing: {e}")
+            for candidate in candidates:
+                loop.call_soon_threadsafe(result_queue.put_nowait, {
+                    "candidate": candidate,
+                    "file_path": candidate["file_path"],
+                    "md_path": "",
+                    "server": "",
+                    "error": str(e),
+                })
+        finally:
+            loop.call_soon_threadsafe(result_queue.put_nowait, None)
+
+    producer_task = asyncio.create_task(asyncio.to_thread(_producer))
+    produced = 0
+    matched = 0
+    while True:
+        item = await result_queue.get()
+        if item is None:
+            break
+        produced += 1
+        if item.get("md_path"):
+            matched += 1
+        yield item
+    await producer_task
+    logger.info(f"batch MinerU matched markdown: {matched}/{produced}")
+
+
 def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
     """根据文件类型加载并切分文档，返回 Document 列表。
 
@@ -2544,7 +2938,8 @@ async def upload_file(files: List[UploadFile]= File(...),
                       knowledge_name: str = "test",
                       force_reprocess: Optional[str] = None,
                       ingest_mode: str = "auto",
-                      progress_id: Optional[str] = None):
+                      progress_id: Optional[str] = None,
+                      strict_mineru: bool = False):
     """批量上传文件解析并入库构建图谱。
 
     采用分阶段并行策略提升解析效率：
@@ -2561,11 +2956,14 @@ async def upload_file(files: List[UploadFile]= File(...),
         ingest_mode: "auto"=解析后直接入库（原行为，保持兼容）；
             "manual"=两阶段上传：仅解析+切分，结果暂存并返回 task_id 与切分片段，
             由前端展示后调用 /confirm_ingest 确认入库或 /cancel_ingest 取消。
+        strict_mineru: True 时，适合 MinerU 批处理的文件如果 MinerU 失败则直接返回失败，
+            不再 fallback 到普通解析。主要用于性能压测，避免服务异常被误判为提速。
     """
     logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
                 f"knowledge_name={knowledge_name}, "
                 f"force_reprocess_raw={force_reprocess!r}, "
-                f"ingest_mode={ingest_mode}")
+                f"ingest_mode={ingest_mode}, "
+                f"strict_mineru={strict_mineru}")
     logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
 
     if not files:
@@ -2606,13 +3004,11 @@ async def upload_file(files: List[UploadFile]= File(...),
         else:
             normal_files.append(file)
 
-    # ===== 阶段1A：普通文件并行解析 =====
-    # 先保存到磁盘，再并行解析
-    async def _save_and_parse(file: UploadFile) -> dict:
-        """保存文件到磁盘 + 解析阶段（受 _parse_semaphore 限流）。
+    # ===== 阶段1A：普通文件并行保存 + MinerU 文档批量解析 =====
+    async def _save_upload_candidate(file: UploadFile) -> dict:
+        """保存文件到磁盘，返回后续解析需要的候选信息。
 
         磁盘复用：若 /home/data/files/{filename} 已存在且大小一致，跳过写盘直接复用。
-        force 透传：force_reprocess_set 中的文件跳过 check_document_exist。
         """
         try:
             file_ext = _validate_upload_extension(file.filename)
@@ -2652,24 +3048,12 @@ async def upload_file(files: List[UploadFile]= File(...),
                 finally:
                     file.file.close()
 
-            async with _parse_semaphore:
-                # force 透传：用户确认重新处理的文件跳过 check_document_exist
-                force = os.path.basename(filename) in force_reprocess_set
-                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
-                            f"force_reprocess={force}, "
-                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}")
-                parse_result = await _parse_file_from_disk(
-                    file_path, file_size, knowledge_name, filename,
-                    force_reprocess=force, progress_id=progress_id,
-                )
-                if ingest_mode == "manual":
-                    _progress_file_done(
-                        progress_id,
-                        filename=filename,
-                        success=parse_result.get("error_info") is None,
-                        message=parse_result.get("error_info") or f"解析完成：{filename}",
-                    )
-                return parse_result
+            return {
+                "filename": filename,
+                "file_path": file_path,
+                "file_size": file_size,
+                "error_info": None,
+            }
         except UploadError as e:
             if ingest_mode == "manual":
                 _progress_file_done(
@@ -2680,7 +3064,7 @@ async def upload_file(files: List[UploadFile]= File(...),
                 )
             return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
-            logger.exception(f"parse stage failed for {file.filename}: {e}")
+            logger.exception(f"save upload candidate failed for {file.filename}: {e}")
             if ingest_mode == "manual":
                 _progress_file_done(
                     progress_id,
@@ -2690,11 +3074,90 @@ async def upload_file(files: List[UploadFile]= File(...),
                 )
             return {"filename": file.filename, "error_info": f"解析失败: {e}"}
 
-    # 普通文件并行解析
+    async def _parse_saved_candidate(candidate: dict, preprocessed_md_map: Dict[str, str]) -> dict:
+        """解析已保存文件；MinerU batch 成功的文件直接使用预处理 md。"""
+        if candidate.get("error_info"):
+            candidate["_upload_index"] = candidate.get("index", 10 ** 9)
+            return candidate
+
+        filename = candidate["filename"]
+        file_path = candidate["file_path"]
+        file_size = candidate["file_size"]
+        try:
+            async with _parse_semaphore:
+                force = os.path.basename(filename) in force_reprocess_set
+                preprocessed_md = preprocessed_md_map.get(file_path)
+                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
+                            f"force_reprocess={force}, "
+                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}, "
+                            f"preprocessed_md={preprocessed_md}")
+                result = await _parse_file_from_disk(
+                    file_path, file_size, knowledge_name, filename,
+                    force_reprocess=force,
+                    progress_id=progress_id,
+                    preprocessed_md=preprocessed_md,
+                )
+                result["_upload_index"] = candidate.get("index", 10 ** 9)
+                return result
+        except UploadError as e:
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e.error_info}",
+            }
+        except Exception as e:
+            logger.exception(f"parse stage failed for {filename}: {e}")
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e}",
+            }
+
     normal_parse_results = []
     if normal_files:
-        logger.info(f"parallel parsing {len(normal_files)} normal file(s)...")
-        normal_parse_results = await asyncio.gather(*[_save_and_parse(f) for f in normal_files])
+        logger.info(f"parallel saving {len(normal_files)} normal file(s)...")
+        saved_candidates = await asyncio.gather(*[_save_upload_candidate(f) for f in normal_files])
+        for idx, item in enumerate(saved_candidates):
+            item["index"] = idx
+
+        mineru_candidates = [
+            item for item in saved_candidates
+            if not item.get("error_info") and _is_mineru_batch_candidate(item["file_path"])
+        ]
+        mineru_candidate_paths = {item["file_path"] for item in mineru_candidates}
+
+        parse_tasks = []
+        immediate_parse_results = []
+        for item in saved_candidates:
+            if item.get("error_info") or item["file_path"] not in mineru_candidate_paths:
+                parse_tasks.append(asyncio.create_task(_parse_saved_candidate(item, {})))
+
+        async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+            candidate = mineru_item["candidate"]
+            md_path = mineru_item.get("md_path")
+            preprocessed_md_map = {candidate["file_path"]: md_path} if md_path else {}
+            logger.info(
+                f"pipeline scheduling parse after MinerU: file={candidate['filename']}, "
+                f"md={md_path}, server={mineru_item.get('server')}, error={mineru_item.get('error')}"
+            )
+            if strict_mineru and not md_path:
+                error = mineru_item.get("error") or "MinerU produced no markdown"
+                logger.error(
+                    f"strict MinerU enabled, mark file failed instead of fallback: "
+                    f"file={candidate['filename']}, server={mineru_item.get('server')}, error={error}"
+                )
+                immediate_parse_results.append({
+                    "filename": candidate["filename"],
+                    "_upload_index": candidate.get("index", 10 ** 9),
+                    "error_info": f"MinerU解析失败: {error}",
+                })
+                continue
+            parse_tasks.append(asyncio.create_task(_parse_saved_candidate(candidate, preprocessed_md_map)))
+
+        normal_parse_results = list(immediate_parse_results)
+        if parse_tasks:
+            normal_parse_results.extend(await asyncio.gather(*parse_tasks))
+        normal_parse_results.sort(key=lambda item: item.get("_upload_index", 10 ** 9))
 
     # ===== 阶段1B：压缩包解压 + 包内文件并行解析 =====
     archive_results = []
@@ -2991,12 +3454,13 @@ async def test_reranker(param: TestRerankerParam):
         if not param.url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         url = normalize_service_url(param.url, "/v1/rerank")
-        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=15, use_http=True),
-                               token=param.token or _get_global_token(), model_name=param.model_name)
+        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=3, retries=0, use_http=True),
+                               token=param.token or _get_global_token(), model_name=param.model_name,
+                               allow_legacy_fallback=False)
         scores = reranker.rerank("ping", ["ping"], batch_size=1)
         if len(scores) > 0:
             return _test_response(True, "连接成功，Reranker 服务正常（已重排 1 个文本）")
-        return _test_response(False, "服务可达但返回为空，请检查模型名称、token 与接口路径")
+        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
     except Exception as e:
         logger.error(f"test reranker failed: {e}")
         return _test_response(False, f"连接失败: {str(e)[:200]}")
@@ -3022,7 +3486,7 @@ async def test_embedding(param: TestEmbeddingParam):
         vec = emb.embed_query("ping")
         if vec:
             return _test_response(True, f"连接成功，Embedding 服务正常（向量维度 {len(vec)}）")
-        return _test_response(False, "服务可达但返回为空，请检查模型名称、token 与接口路径")
+        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
     except Exception as e:
         logger.error(f"test embedding failed: {e}")
         return _test_response(False, f"连接失败: {str(e)[:200]}")
