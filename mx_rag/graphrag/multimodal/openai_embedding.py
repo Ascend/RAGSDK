@@ -70,7 +70,29 @@ class OpenAIEmbedding:
 
     # ── 构建消息 ──
     @staticmethod
-    def _build_image_messages(image_path: str) -> list[ChatCompletionMessageParam]:
+    def _resolve_image_url(image: str) -> str:
+        """将 image 统一转为 data:image/...;base64,... 格式的 URL。
+
+        支持三种输入：
+        - data:image/...;base64,...  → 直接返回
+        - 本地文件路径                → 调用 encode_image_to_base64 编码
+        - 纯 base64 字符串（无前缀）   → 自动补全 data:image/jpeg;base64, 前缀
+        """
+        if image.startswith("data:"):
+            return image
+        # 纯 base64 字符串：长度超阈值，或非真实文件路径且不以图片扩展名结尾
+        if len(image) > 4096 or (
+            not os.path.exists(image) and not any(
+                image.lower().endswith(f".{fmt}") for fmt in OpenAIEmbedding.SUPPORTED_IMAGE_FORMATS
+            )
+        ):
+            return f"data:image/jpeg;base64,{image}"
+        return OpenAIEmbedding.encode_image_to_base64(image)
+
+    @staticmethod
+    def _build_image_messages(image: str) -> list[ChatCompletionMessageParam]:
+        """image 可以是本地文件路径、data:image URI、或纯 base64 字符串。"""
+        image_url = OpenAIEmbedding._resolve_image_url(image)
         return [
             {
                 "role": "system",
@@ -79,7 +101,7 @@ class OpenAIEmbedding:
             {
                 "role": "user",
                 "content": [
-                    {"type": "image_url", "image_url": {"url": OpenAIEmbedding.encode_image_to_base64(image_path)}},
+                    {"type": "image_url", "image_url": {"url": image_url}},
                     {"type": "text", "text": ""},
                 ],
             },
@@ -140,9 +162,9 @@ class OpenAIEmbedding:
         return [r for r in results if r is not None]
 
     # ── 公开接口 ──
-    def run_image(self, image_paths: List[str]) -> list:
+    def run_image(self, images: List[str]) -> list:
         """每张图片独立构建 conversation，返回各图片的 embedding。"""
-        return self._embed_concurrent(image_paths, self._build_image_messages)
+        return self._embed_concurrent(images, self._build_image_messages)
 
     def run_text(self, texts: List[str]) -> list:
         """每段文本独立构建 conversation，返回各文本的 embedding。"""
