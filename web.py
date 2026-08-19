@@ -1,6 +1,7 @@
 import streamlit as st
 import requests
 import json
+import math
 import re
 import time
 import threading
@@ -2279,13 +2280,236 @@ _STRIP_PYVIS_RELATIVE_RE = re.compile(
     r"<script[^>]*\bsrc=[\"'](?:lib/|\.\./)[^\"']*[\"'][^>]*>\s*</script>"
 )
 
-# 节点数超过该阈值时切换静态布局（关闭 vis.js 物理引擎 + 隐藏边标签），
-# 大图（数千节点）从"物理引擎收敛数十秒"优化为"秒开"；小图保持力导向交互。
+# 节点数超过该阈值时使用预计算二维坐标，避免 vis.js 力导向收敛成团。
+_GRAPH_STATIC_THRESHOLD = 120
+# 节点数超过该阈值时进一步弱化边标签与细节，优先保证打开速度。
 _GRAPH_BIG_THRESHOLD = 400
 _GRAPH_RENDER_TIMEOUT = 60  # 图谱渲染超时（秒），超过后提示失败
+_GRAPH_LAYOUT_SEED = 42
+_GRAPH_LAYOUT_VERSION = 2
 
 
-def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool) -> tuple:
+def _normalize_node_type(node_type) -> str:
+    """兼容 str/list 等节点 type 表示，返回前端样式使用的主类型。"""
+    if isinstance(node_type, (list, tuple, set)):
+        values = [str(v) for v in node_type]
+        for preferred in ("raw_text", "event", "entity"):
+            if preferred in values:
+                return preferred
+        return values[0] if values else "entity"
+    node_type = str(node_type or "entity")
+    if "raw_text" in node_type:
+        return "raw_text"
+    if "event" in node_type:
+        return "event"
+    return node_type
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """将 #rrggbb 转为 rgba()，用于降低密集边的视觉权重。"""
+    color = str(hex_color).lstrip("#")
+    if len(color) != 6:
+        return hex_color
+    try:
+        r, g, b = int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
+    except ValueError:
+        return hex_color
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def _node_size(base_size: int, degree: int, node_type: str, static_layout: bool) -> int:
+    """按连接度轻微放大核心节点，raw_text 节点保持克制。"""
+    if node_type == "raw_text":
+        return max(8, base_size - (3 if static_layout else 1))
+    bonus = min(10, int(math.log1p(max(degree, 0)) * 3))
+    return base_size + bonus
+
+
+def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable") -> dict:
+    """清理图谱数据，并为中大图生成稳定二维布局。"""
+    import networkx as nx
+
+    ordered_nodes = []
+    seen = set()
+    for node in nodes:
+        name = str(node.get("name", "")).strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        clean_node = dict(node)
+        clean_node["name"] = name
+        clean_node["attributes"] = dict(node.get("attributes", {}) or {})
+        ordered_nodes.append(clean_node)
+
+    node_names = {node["name"] for node in ordered_nodes}
+    clean_links = []
+    for link in links:
+        source = str(link.get("source", "")).strip()
+        target = str(link.get("target", "")).strip()
+        if not source or not target or source not in node_names or target not in node_names:
+            continue
+        clean_link = dict(link)
+        clean_link["source"] = source
+        clean_link["target"] = target
+        clean_links.append(clean_link)
+
+    graph = nx.Graph()
+    graph.add_nodes_from(node_names)
+    graph.add_edges_from((link["source"], link["target"]) for link in clean_links)
+    degrees = dict(graph.degree())
+    static_layout = layout_mode == "stable" or (layout_mode == "auto" and len(ordered_nodes) > _GRAPH_STATIC_THRESHOLD)
+    positions = {}
+
+    if static_layout and ordered_nodes:
+        components = sorted(nx.connected_components(graph), key=len, reverse=True)
+        cols = max(1, math.ceil(math.sqrt(len(components))))
+        for idx, component in enumerate(components):
+            subgraph = graph.subgraph(component)
+            comp_size = len(component)
+            if comp_size == 1:
+                local_pos = {next(iter(component)): (0.0, 0.0)}
+            else:
+                radius = max(320, min(1300, 46 * math.sqrt(comp_size)))
+                local_pos = nx.spring_layout(
+                    subgraph,
+                    seed=_GRAPH_LAYOUT_SEED + idx,
+                    scale=radius,
+                    iterations=90 if comp_size <= 300 else 60,
+                    weight=None,
+                )
+
+            row, col = divmod(idx, cols)
+            offset_x = (col - (cols - 1) / 2) * 2800
+            offset_y = row * 1900
+            for name, (x, y) in local_pos.items():
+                positions[name] = {"x": float(x + offset_x), "y": float(y + offset_y)}
+
+    return {
+        "nodes": ordered_nodes,
+        "links": clean_links,
+        "degrees": degrees,
+        "positions": positions,
+        "static": static_layout,
+    }
+
+
+def _filter_graph_data(nodes: list, links: list, visible_types: set) -> tuple:
+    """按节点类型过滤图谱，移除端点不可见的边。"""
+    filtered_nodes = []
+    visible_names = set()
+    for node in nodes:
+        attrs = node.get("attributes", {})
+        node_type = _normalize_node_type(attrs.get("type", "entity"))
+        if node_type not in visible_types:
+            continue
+        name = str(node.get("name", "")).strip()
+        if not name:
+            continue
+        filtered_nodes.append(node)
+        visible_names.add(name)
+
+    filtered_links = [
+        link for link in links
+        if str(link.get("source", "")).strip() in visible_names
+        and str(link.get("target", "")).strip() in visible_names
+    ]
+    return filtered_nodes, filtered_links
+
+
+def _graph_type_options(nodes: list) -> list:
+    """返回当前图谱实际包含的节点类型，按业务优先级排序。"""
+    types = {
+        _normalize_node_type(node.get("attributes", {}).get("type", "entity"))
+        for node in nodes
+    }
+    preferred = ["entity", "event", "raw_text"]
+    ordered = [node_type for node_type in preferred if node_type in types]
+    ordered.extend(sorted(types - set(preferred)))
+    return ordered
+
+
+def _graph_type_label(node_type: str) -> str:
+    label_map = {"entity": "实体", "event": "事件", "raw_text": "文本块"}
+    return label_map.get(node_type, node_type)
+
+
+def _inject_graph_focus_script(html: str, focus_query: str) -> str:
+    """注入节点搜索聚焦脚本，命中后选中并居中第一个节点。"""
+    query = str(focus_query or "").strip()
+    if not query:
+        return html
+    script = f"""
+    <script type="text/javascript">
+    (function() {{
+        var query = {json.dumps(query, ensure_ascii=False)}.toLowerCase();
+        function focusMatchedNode() {{
+            if (!window.network || !window.nodes || !query) {{
+                return;
+            }}
+            var allNodes = window.nodes.get();
+            var matched = allNodes.filter(function(node) {{
+                var idText = String(node.id || "").toLowerCase();
+                var labelText = String(node.label || "").toLowerCase();
+                return idText.indexOf(query) !== -1 || labelText.indexOf(query) !== -1;
+            }});
+            if (!matched.length) {{
+                return;
+            }}
+            var selectedIds = matched.slice(0, 20).map(function(node) {{ return node.id; }});
+            window.network.selectNodes(selectedIds);
+            window.network.focus(matched[0].id, {{
+                scale: 1.55,
+                animation: {{ duration: 650, easingFunction: "easeInOutQuad" }}
+            }});
+        }}
+        if (document.readyState === "loading") {{
+            document.addEventListener("DOMContentLoaded", function() {{ setTimeout(focusMatchedNode, 250); }});
+        }} else {{
+            setTimeout(focusMatchedNode, 250);
+        }}
+    }})();
+    </script>
+    """
+    return html.replace("</body>", f"{script}</body>") if "</body>" in html else html + script
+
+
+def _inject_graph_canvas_css(html: str, graph_bg: str) -> str:
+    """压掉 pyvis iframe 默认白边，并让 iframe 背景与画布一致。"""
+    style = f"""
+    <style type="text/css">
+        html, body {{
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            overflow: hidden !important;
+            background: {graph_bg} !important;
+        }}
+        #mynetwork {{
+            margin: 0 !important;
+            padding: 0 !important;
+            border: 0 !important;
+            background: {graph_bg} !important;
+            box-sizing: border-box !important;
+        }}
+        #mynetwork canvas {{
+            display: block !important;
+            background: {graph_bg} !important;
+        }}
+    </style>
+    """
+    return html.replace("</head>", f"{style}</head>") if "</head>" in html else style + html
+
+
+def _is_focus_match(name: str, label: str, focus_query: str) -> bool:
+    query = str(focus_query or "").strip().lower()
+    if not query:
+        return False
+    return query in str(name).lower() or query in str(label).lower()
+
+
+def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool,
+                      focus_query: str = "", layout_mode: str = "stable") -> tuple:
     """生成 pyvis 图谱 HTML（纯计算，供后台线程调用）。
 
     Returns:
@@ -2298,52 +2522,130 @@ def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool) -> t
     graph_font = "#f1f5f9" if is_dark else "#0f172a"
     net = PyvisNetwork(height=height, width="100%", directed=True,
                        bgcolor=graph_bg, font_color=graph_font)
-    big = len(nodes) > _GRAPH_BIG_THRESHOLD
+    layout_data = _prepare_graph_layout(nodes, links, layout_mode)
+    render_nodes = layout_data["nodes"]
+    render_links = layout_data["links"]
+    degrees = layout_data["degrees"]
+    positions = layout_data["positions"]
+    static_layout = layout_data["static"]
+    big = len(render_nodes) > _GRAPH_BIG_THRESHOLD
+    hide_edge_labels = static_layout or big
+    focus_query = str(focus_query or "").strip()
+    matched_names = set()
     opts = {
-        "interaction": {"tooltipDelay": 200, "hover": True},
-        "layout": {"improvedLayout": big},
+        "interaction": {
+            "tooltipDelay": 180,
+            "hover": True,
+            "navigationButtons": True,
+            "keyboard": True,
+        },
+        "layout": {"improvedLayout": not static_layout},
+        "nodes": {"font": {"size": 13, "face": "arial", "strokeWidth": 2}},
+        "edges": {
+            "arrows": {"to": {"enabled": True, "scaleFactor": 0.45}},
+            "smooth": {"enabled": not static_layout, "type": "dynamic"},
+            "font": {"size": 0 if hide_edge_labels else 10, "align": "middle"},
+            "width": 0.7 if hide_edge_labels else 1.0,
+        },
     }
-    if big:
-        # 大图静态布局：关闭物理引擎秒开；隐藏边标签（hover tooltip 仍显示关系）
+    if static_layout:
         opts["physics"] = {"enabled": False}
-        opts["edges"] = {"smooth": {"enabled": True}, "font": {"size": 0}}
+    else:
+        opts["physics"] = {
+            "enabled": True,
+            "solver": "forceAtlas2Based",
+            "forceAtlas2Based": {
+                "gravitationalConstant": -95,
+                "centralGravity": 0.006,
+                "springLength": 190,
+                "springConstant": 0.035,
+                "damping": 0.42,
+                "avoidOverlap": 0.75,
+            },
+            "stabilization": {"enabled": True, "iterations": 220, "fit": True},
+        }
     net.set_options(json.dumps(opts))
 
-    for node in nodes:
+    for node in render_nodes:
         attrs = node.get("attributes", {})
-        node_type = attrs.get("type", "entity")
+        node_type = _normalize_node_type(attrs.get("type", "entity"))
         style = _get_node_style(node_type)
         full_name = node["name"]
 
         # raw_text 节点特殊处理：label 显示"文本块"前缀
         if node_type == "raw_text":
-            label = "文本块: " + _truncate_label(full_name, 5)
+            label = "文本块: " + _truncate_label(full_name, 4 if static_layout else 5)
         else:
-            label = _truncate_label(full_name, 10)
+            label = _truncate_label(full_name, 8 if big else 10)
+
+        focus_match = _is_focus_match(full_name, label, focus_query)
+        if focus_match:
+            matched_names.add(full_name)
+        node_color = {
+            "border": style["border"],
+            "background": style["background"],
+            "highlight": {"background": style["background"], "border": style["border"]},
+        }
+        border_width = 1
+        font_color = graph_font
+        size = _node_size(style["size"], degrees.get(full_name, 0), node_type, static_layout)
+        if focus_query:
+            if focus_match:
+                node_color = {
+                    "border": "#fde047",
+                    "background": "#fbbf24",
+                    "highlight": {"background": "#fbbf24", "border": "#fde047"},
+                }
+                border_width = 6
+                font_color = "#111827"
+                size = max(size + 16, 32)
+            else:
+                node_color = {
+                    "border": _hex_to_rgba(style["border"], 0.65),
+                    "background": _hex_to_rgba(style["background"], 0.55),
+                    "highlight": {"background": style["background"], "border": style["border"]},
+                }
+                font_color = _hex_to_rgba(graph_font, 0.72)
+                size = max(8, int(size * 0.86))
 
         tooltip = _format_tooltip(full_name, attrs)
+        node_options = {}
+        if static_layout and full_name in positions:
+            node_options.update({
+                "x": positions[full_name]["x"],
+                "y": positions[full_name]["y"],
+                "physics": False,
+                "fixed": {"x": True, "y": True},
+            })
         net.add_node(
             full_name,
             label=label,
-            color={"border": style["border"],
-                   "background": style["background"],
-                   "highlight": {"background": style["background"],
-                                 "border": style["border"]}},
+            color=node_color,
             shape=style["shape"],
-            size=style["size"],
+            size=size,
             title=tooltip,
+            borderWidth=border_width,
+            font={"color": font_color, "size": 15 if focus_match else 13, "face": "arial", "strokeWidth": 2},
+            **node_options,
         )
 
-    for link in links:
+    for link in render_links:
         relation = link.get("relation", "")
         category = _classify_relation(relation)
         edge_color = GRAPH_THEME["edge_colors"][category]
-        label = _truncate_label(relation, 6)
+        label = "" if hide_edge_labels else _truncate_label(relation, 6)
         tooltip = f"关系: {relation}\n分类: {category}"
+        focus_edge = bool(focus_query and (link["source"] in matched_names or link["target"] in matched_names))
+        faded_edge = bool(focus_query and not focus_edge)
         net.add_edge(
             link["source"], link["target"],
             label=label,
-            color={"color": edge_color, "highlight": edge_color},
+            color={
+                "color": _hex_to_rgba(edge_color, 0.3 if faded_edge else 1.0 if focus_edge else 0.65 if hide_edge_labels else 0.9),
+                "highlight": edge_color,
+                "hover": edge_color,
+            },
+            width=3.0 if focus_edge else 0.55 if faded_edge else 1.2,
             title=tooltip,
         )
 
@@ -2351,6 +2653,8 @@ def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool) -> t
     # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
     # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
     html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
+    html = _inject_graph_canvas_css(html, graph_bg)
+    html = _inject_graph_focus_script(html, focus_query)
     # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
     iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
     return html, iframe_h
@@ -2369,7 +2673,7 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
       HTML，srcdoc 字符串一致 → 浏览器不重载 iframe（vis 物理引擎不重启），
       修复任何无关交互触发整页 rerun 导致图谱 iframe 反复重载的点击/切换卡顿
     - 异步渲染：HTML 生成放到后台线程，页面立即给出「正在渲染图谱中...」反馈，
-      完成后自动 rerun 显示；大图（>400 节点）自动切换静态布局（关闭物理引擎）秒开
+      完成后自动 rerun 显示；中大图自动切换稳定二维布局，避免力导向聚成团
     """
     try:
         from pyvis.network import Network as PyvisNetwork  # noqa: F401 提前校验依赖
@@ -2379,10 +2683,61 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
 
     # 画布配色随主题切换（与骨架主题色板一致）
     is_dark = st.session_state.get("theme_mode", "dark") == "dark"
+    control_key = hashlib.md5(str(key_suffix).encode("utf-8")).hexdigest()[:12]
+    type_options = _graph_type_options(nodes)
+    default_types = type_options
+
+    col_filter, col_layout, col_search = st.columns([2, 2, 3])
+    with col_filter:
+        selected_types = st.multiselect(
+            "节点类型",
+            options=type_options,
+            default=default_types,
+            format_func=_graph_type_label,
+            key=f"graph_types_{control_key}",
+        )
+    with col_layout:
+        layout_mode = st.selectbox(
+            "布局模式",
+            options=["stable", "dynamic"],
+            index=1,
+            format_func=lambda value: {
+                "stable": "稳定拓扑",
+                "dynamic": "动态力导向",
+            }[value],
+            key=f"graph_layout_{control_key}",
+        )
+    with col_search:
+        focus_query = st.text_input(
+            "节点搜索",
+            placeholder="输入实体名称后自动聚焦",
+            key=f"graph_search_{control_key}",
+        )
+
+    visible_types = set(selected_types)
+    if not visible_types:
+        st.info("请选择至少一种节点类型。")
+        return
+
+    visible_nodes, visible_links = _filter_graph_data(nodes, links, visible_types)
+    if not visible_nodes:
+        st.info("当前筛选条件下暂无可展示节点。")
+        return
+    if len(visible_nodes) != len(nodes) or len(visible_links) != len(links):
+        st.caption(f"当前显示: {len(visible_nodes)} / {len(nodes)} 节点，"
+                   f"{len(visible_links)} / {len(links)} 边")
 
     # —— 内容签名：节点/边数据、主题、画布高度任一变化才重新生成 HTML ——
     _sig = hashlib.md5(
-        json.dumps({"n": nodes, "l": links, "dark": is_dark, "h": height},
+        json.dumps({
+            "n": visible_nodes,
+            "l": visible_links,
+            "dark": is_dark,
+            "h": height,
+            "layout_v": _GRAPH_LAYOUT_VERSION,
+            "focus": focus_query.strip(),
+            "layout_mode": layout_mode,
+        },
                    ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
     _cache_key = f"_graph_html_{key_suffix}"
@@ -2401,7 +2756,9 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
 
             def _gen():
                 try:
-                    html, iframe_h = _build_graph_html(nodes, links, height, is_dark)
+                    html, iframe_h = _build_graph_html(
+                        visible_nodes, visible_links, height, is_dark, focus_query, layout_mode
+                    )
                     job["result"] = {"html": html, "iframe_h": iframe_h}
                 except Exception as e:
                     job["error"] = str(e)
@@ -2423,8 +2780,8 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
             return
         else:
             # 仍在渲染：给出反馈并稍后重试（st.rerun 中断脚本，下一帧再查）
-            big_hint = "（节点数较多，已切换静态布局，即将显示）" if len(nodes) > _GRAPH_BIG_THRESHOLD else ""
-            st.info(f"⏳ 正在渲染图谱中（{len(nodes)} 节点 / {len(links)} 边）{big_hint}，请稍候...")
+            big_hint = "（节点数较多，已切换稳定二维布局，即将显示）" if len(visible_nodes) > _GRAPH_STATIC_THRESHOLD else ""
+            st.info(f"⏳ 正在渲染图谱中（{len(visible_nodes)} 节点 / {len(visible_links)} 边）{big_hint}，请稍候...")
             time.sleep(1.0)
             st.rerun()
 
