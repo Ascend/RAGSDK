@@ -1090,7 +1090,11 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 """, height=1, width=1, tab_index=-1)
 
 
-API_BASE_DEFAULT = "http://localhost:8039"
+API_BASE_DEFAULT = "http://127.0.0.1:8039"
+LEGACY_API_BASE_DEFAULTS = {
+    "http://192.168.9.146:8039",
+    "https://192.168.9.146:8039",
+}
 UPLOAD_TIMEOUT = 3600
 QUERY_TIMEOUT = 300
 
@@ -1618,6 +1622,8 @@ with st.sidebar:
     </style>""", unsafe_allow_html=True)
 
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
+    if st.session_state.get("api_base", "").rstrip("/") in LEGACY_API_BASE_DEFAULTS:
+        st.session_state["api_base"] = API_BASE_DEFAULT
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
     )
