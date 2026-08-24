@@ -58,21 +58,21 @@ os.environ['knowledge_name'] ='test_md'
 CONFIG = {
     "token": "12345678",
     "llm": {
-        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
-        "model_name": "Llama3-8B-Chinese-Chat",
+        "base_url": "",
+        "model_name": "",
         "max_tokens": 2048,
         "temperature": 0.01,
         "top_p": 0.9,
         "timeout": 180
     },
-    "reranker": {"url": "http://192.168.9.146:9124/v1/rerank", "model_name": "bge-reranker-large"},
-    "embedding": {"url": "http://192.168.9.146:9123/v1/embeddings", "model_name": "bge-large-zh-v1.5"},
+    "reranker": {"url": "", "model_name": ""},
+    "embedding": {"url": "", "model_name": ""},
     "opengauss": {
-        "username": "gaussdb",
-        "password": "Huawei@123",
-        "host": "192.168.9.146",
-        "port": "8888",
-        "database": "postgres"
+        "username": "",
+        "password": "",
+        "host": "",
+        "port": "",
+        "database": ""
     },
     "milvus": {
         "url": "./data/milvus.db"
@@ -229,6 +229,8 @@ app.add_middleware(
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
+    if not CONFIG["embedding"].get("url") or not CONFIG["embedding"].get("model_name"):
+        raise ValueError("Embedding 服务未配置，请先填写 CONFIG['embedding']['url'] 和 model_name")
     return TEIEmbedding(url=CONFIG["embedding"]["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=CONFIG["embedding"]["model_name"])
 
@@ -241,10 +243,15 @@ def get_embedding_dim():
 # 获取排序模型对象
 def get_reranker():
     # 初始化embedding客户端对象
+    if not CONFIG["reranker"].get("url") or not CONFIG["reranker"].get("model_name"):
+        raise ValueError("Reranker 服务未配置，请先填写 CONFIG['reranker']['url'] 和 model_name")
     return TEIReranker(url=CONFIG["reranker"]["url"], client_param=ClientParam(use_http=True),
                         token=CONFIG["token"], model_name=CONFIG["reranker"]["model_name"])
 
 def get_opengauss_vector(collection_name):
+    required = ["username", "password", "host", "port", "database"]
+    if not all(CONFIG["opengauss"].get(field) for field in required):
+        raise ValueError("OpenGauss 配置不完整，请先填写 CONFIG['opengauss']")
     dim = get_embedding_dim()
     url = URL.create(
         "opengauss+psycopg2",
@@ -344,6 +351,8 @@ def get_loader_mng():
 # --------------------------- 全局单例 ---------------------------
 def init_global_pipeline():
     # LLM
+    if not CONFIG["llm"].get("base_url") or not CONFIG["llm"].get("model_name"):
+        raise ValueError("LLM 服务未配置，请先填写 CONFIG['llm']['base_url'] 和 model_name")
     llm = Text2TextLLM(
         base_url=CONFIG["llm"]["base_url"],
         model_name=CONFIG["llm"]["model_name"],

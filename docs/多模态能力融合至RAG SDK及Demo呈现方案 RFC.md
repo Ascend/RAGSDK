@@ -184,9 +184,9 @@ __all__ = [
 | ConfigManager 字段（`multimodal` section） | MultimodalConfig 字段 | 校验规则（ConfigManager 侧） | 默认值 |
 | --- | --- | --- | --- |
 | `enabled` | —（Demo 层读取） | 布尔 | `False` |
-| `parser_server` | `parser_server` | base_url 格式合法 | `http://192.168.9.146:8382` |
-| `vlm_servers` | `vlm_servers` | 至少 1 轮，每轮至少 1 地址，逐地址规范化（自动补 `/v1/chat/completions`） | `[["http://192.168.9.146:9999/v1/chat/completions"]]` |
-| `vlm_model_name` | `vlm_model_name` | 非空 | `qwen3-vl-8b` |
+| `parser_server` | `parser_server` | base_url 格式合法 | 空，需用户配置 |
+| `vlm_servers` | `vlm_servers` | 至少 1 轮，每轮至少 1 地址，逐地址规范化（自动补 `/v1/chat/completions`） | 空，需用户配置 |
+| `vlm_model_name` | `vlm_model_name` | 非空 | 空，需用户配置 |
 | `vlm_model_path` | `vlm_model_path` | 本地模式二选一（与 vlm_servers 二选一） | 空 |
 | `vlm_token` | `vlm_token` | 长度 ≤128，空串合法 | `""` |
 | `emb_model_path` / `emb_server_url` / `emb_model_name` | 同名 | 两者至多配置一个 | 空（不校验） |
@@ -410,7 +410,7 @@ sequenceDiagram
 | **多模态模块** | `mx_rag/graphrag/multimodal/`，提供文档解析、图片描述生成、描述质量校验、VLM 推理的 SDK 组件集合 |
 | **MultimodalPrepare** | 多模态抽取器，对外编排入口，`extract(file_list)` 串起解析→Caption→校验→合并全流程 |
 | **MultimodalConfig** | 多模态配置数据类，承载 MinerU/VLM/校验/输出目录等全部配置字段 |
-| **MinerU** | 文档解析引擎（服务化，默认 `http://192.168.9.146:8382`），PDF/Word/PPTX → Markdown + 图片 |
+| **MinerU** | 文档解析引擎（服务化，需用户配置服务地址），PDF/Word/PPTX → Markdown + 图片 |
 | **VLM** | 视觉语言模型（如 qwen3-vl-8b），图片语义描述生成；服务模式走 OpenAI 兼容 `/v1/chat/completions` |
 | **Caption** | 图片语义描述文本，由 VLM 生成、经校验过滤后合并进 Markdown |
 | **ASR** | 自动语音识别（Qwen3-ASR-1.7B 等），音频文件转写为文本 |

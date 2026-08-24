@@ -327,12 +327,18 @@ def get_embedding():
         "url": url,
         "model_name": emb_cfg.get("model_name", ""),
         "token": emb_cfg.get("token", ""),
-    } for url in (emb_cfg.get("urls") or [emb_cfg["url"]])]
+    } for url in (emb_cfg.get("urls") or ([emb_cfg.get("url")] if emb_cfg.get("url") else []))]
+    instances = [
+        item for item in instances
+        if item.get("url") and (item.get("model_name") or emb_cfg.get("model_name"))
+    ]
     _log_config_if_changed("Embedding 配置生效",
                            {"instances": [
                                {"url": item.get("url"), "model_name": item.get("model_name")}
                                for item in instances
                            ]})
+    if not instances:
+        raise ValueError("Embedding 服务未配置，请先在服务配置中填写 Embedding 服务URL和模型名称并保存")
     # response_limit_size 放大到上限 10MB：TEIEmbedding.embed_documents 默认 32 文本/批，
     # 高维 embedding 模型（如 Qwen3-VL-Embedding-2B，2048+ 维）单批响应 JSON 可达 1MB+，
     # 超过 ClientParam 默认 1MB 会触发 RequestUtils.post "content length exceed limit"，
@@ -362,13 +368,19 @@ def get_reranker():
         "url": url,
         "model_name": rerank_cfg.get("model_name", ""),
         "token": rerank_cfg.get("token", ""),
-    } for url in (rerank_cfg.get("urls") or [rerank_cfg["url"]])]
+    } for url in (rerank_cfg.get("urls") or ([rerank_cfg.get("url")] if rerank_cfg.get("url") else []))]
+    instances = [
+        item for item in instances
+        if item.get("url") and (item.get("model_name") or rerank_cfg.get("model_name"))
+    ]
     _log_config_if_changed("Reranker 配置生效",
                            {"instances": [
                                {"url": item.get("url"), "model_name": item.get("model_name")}
                                for item in instances
                            ]})
     default_token = rerank_cfg.get("token") or _get_global_token()
+    if not instances:
+        raise ValueError("Reranker 服务未配置，请先在服务配置中填写 Reranker 服务URL和模型名称并保存")
     if len(instances) > 1:
         return MultiTEIReranker(instances=instances, default_token=default_token)
     instance = instances[0]
@@ -379,13 +391,18 @@ def get_reranker():
 def get_llms():
     """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
     llms = []
-    llm_configs = _config_manager.get_llm_configs()
+    llm_configs = [
+        cfg for cfg in _config_manager.get_llm_configs()
+        if cfg.get("base_url") and cfg.get("model_name")
+    ]
     # 打印实际生效的 LLM 配置，便于测试时确认「LLM 模型配置」面板已生效
     _log_config_if_changed("LLM 配置生效", [
         {"base_url": c.get("base_url"), "model_name": c.get("model_name"),
          "max_tokens": c.get("max_tokens"), "temperature": c.get("temperature"),
          "top_p": c.get("top_p"), "timeout": c.get("timeout")} for c in llm_configs
     ])
+    if not llm_configs:
+        raise ValueError("LLM 服务未配置，请先在服务配置中填写 LLM 服务URL和模型名称并保存")
     for llm_config in llm_configs:
         llm = Text2TextLLM(
             base_url=llm_config["base_url"],
@@ -451,10 +468,14 @@ def _query_llm_answer(prompt: str, fallback_llm: Text2TextLLM, max_retries: int 
     return response
 
 def get_opengauss_vector(collection_name):
+    opengauss_cfg = _get_opengauss_config()
+    required = ["username", "password", "host", "port", "database"]
+    if not all(opengauss_cfg.get(field) for field in required):
+        raise ValueError("OpenGauss 配置不完整，请先配置 username/password/host/port/database")
     dim = get_embedding_dim()
     url = URL.create(
         "opengauss+psycopg2",
-        **_get_opengauss_config()
+        **opengauss_cfg
     )
     engine = create_engine(url)
     vector_store = OpenGaussDB.create(
@@ -767,7 +788,10 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 def _get_multimodal_config():
     """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
     mm_cfg = _config_manager.get_multimodal_config()
-    parser_servers = mm_cfg.get("parser_servers") or [mm_cfg.get("parser_server")]
+    parser_servers = [
+        server for server in (mm_cfg.get("parser_servers") or [mm_cfg.get("parser_server")])
+        if server
+    ]
     # 打印实际生效的多模态解析配置（变化时打印一次），便于测试时确认「多模态解析」面板已生效
     _log_config_if_changed("多模态解析配置生效", {
         "enabled": mm_cfg.get("enabled"),
@@ -789,8 +813,14 @@ def _get_multimodal_config():
     # 否则 SecDirCheck 会因目录不存在抛出 PathNotDirException
     if output_folder:
         os.makedirs(output_folder, exist_ok=True)
+    if not mm_cfg.get("enabled", False):
+        raise ValueError("多模态解析未启用，请先在服务配置中启用并保存多模态解析配置")
+    if not parser_servers:
+        raise ValueError("MinerU 解析服务未配置，请先填写 MinerU 服务URL并保存")
+    if not mm_cfg.get("vlm_servers") or not mm_cfg.get("vlm_model_name"):
+        raise ValueError("VLM 服务未配置，请先填写 VLM 服务URL和模型名称并保存")
     return MultimodalConfig(
-        parser_server=mm_cfg["parser_server"],
+        parser_server=mm_cfg.get("parser_server") or parser_servers[0],
         parser_servers=parser_servers,
         vlm_servers=mm_cfg["vlm_servers"],
         vlm_model_name=mm_cfg["vlm_model_name"],
@@ -3120,9 +3150,11 @@ async def upload_file(files: List[UploadFile]= File(...),
         for idx, item in enumerate(saved_candidates):
             item["index"] = idx
 
+        mm_cfg = _config_manager.get_multimodal_config()
+        mineru_enabled = bool(mm_cfg.get("enabled", False))
         mineru_candidates = [
             item for item in saved_candidates
-            if not item.get("error_info") and _is_mineru_batch_candidate(item["file_path"])
+            if mineru_enabled and not item.get("error_info") and _is_mineru_batch_candidate(item["file_path"])
         ]
         mineru_candidate_paths = {item["file_path"] for item in mineru_candidates}
 

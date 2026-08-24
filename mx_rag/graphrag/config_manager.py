@@ -32,11 +32,11 @@ from loguru import logger
 DEFAULT_APP_CONFIG: Dict[str, Any] = {
     "token": "12345678",
     "opengauss": {
-        "username": "gaussdb",
-        "password": "Huawei@123",
-        "host": "192.168.9.146",
-        "port": "8888",
-        "database": "postgres",
+        "username": "",
+        "password": "",
+        "host": "",
+        "port": "",
+        "database": "",
     },
     "milvus": {
         "url": "./data/milvus.db",
@@ -46,62 +46,36 @@ DEFAULT_APP_CONFIG: Dict[str, Any] = {
 # —— LLM 模型默认配置（List[Dict]，支持多实例） ——
 # token 留空时后端使用 app.token（与 query_llm 语义一致）
 DEFAULT_LLM_CONFIGS: List[Dict[str, Any]] = [
-    {
-        "base_url": "http://192.168.9.146:2025/v1/chat/completions",
-        "model_name": "Llama3-8B-Chinese-Chat",
-        "token": "",
-        "max_tokens": 8192,
-        "temperature": 0.01,
-        "top_p": 0.9,
-        "timeout": 180,
-    },
-    {
-        "base_url": "http://192.168.9.146:1025/v1/chat/completions",
-        "model_name": "Llama3-8B-Chinese-Chat",
-        "token": "",
-        "max_tokens": 8192,
-        "temperature": 0.01,
-        "top_p": 0.9,
-        "timeout": 180,
-    },
 ]
 
 # —— Reranker 默认配置 ——
 # token 留空时后端使用 app.token
 DEFAULT_RERANKER_CONFIG: Dict[str, Any] = {
-    "url": "http://192.168.9.146:9124/v1/rerank",
-    "urls": ["http://192.168.9.146:9124/v1/rerank"],
-    "model_name": "bge-reranker-large",
+    "url": "",
+    "urls": [],
+    "model_name": "",
     "token": "",
-    "instances": [{
-        "url": "http://192.168.9.146:9124/v1/rerank",
-        "model_name": "bge-reranker-large",
-        "token": "",
-    }],
+    "instances": [],
 }
 
 # —— Embedding 默认配置 ——
 # token 留空时后端使用 app.token
 DEFAULT_EMBEDDING_CONFIG: Dict[str, Any] = {
-    "url": "http://192.168.9.146:9123/v1/embeddings",
-    "urls": ["http://192.168.9.146:9123/v1/embeddings"],
-    "model_name": "bge-large-zh-v1.5",
+    "url": "",
+    "urls": [],
+    "model_name": "",
     "token": "",
-    "instances": [{
-        "url": "http://192.168.9.146:9123/v1/embeddings",
-        "model_name": "bge-large-zh-v1.5",
-        "token": "",
-    }],
+    "instances": [],
 }
 
 # —— 多模态解析默认配置 ——
 DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
-    "enabled": True,
-    "parser_server": "http://192.168.9.146:8382",
-    "parser_servers": ["http://192.168.9.146:8382"],
+    "enabled": False,
+    "parser_server": "",
+    "parser_servers": [],
     # vlm_servers: List[List[str]] — 外层=推理轮次，内层=该轮负载均衡地址
-    "vlm_servers": [["http://192.168.9.146:9999/v1/chat/completions"]],
-    "vlm_model_name": "qwen2.5-vl-7b-instruct",
+    "vlm_servers": [],
+    "vlm_model_name": "",
     "vlm_max_tokens": 8192,
     "vlm_temperature": 0.1,
     "vlm_timeout": 300,
@@ -115,20 +89,6 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
 # 同一共享存储，否则文件不会出现在视频服务侧，path_mapping 仅改写路径字符串无法搬运文件；
 # 若两端路径一致，local_prefix 与 remote_prefix 设为相同值即可。
 DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
-    {
-        "service_url": "http://192.168.9.146:8001",
-        "base_timeout": 300,
-        "per_mb_timeout": 0.5,
-        "max_timeout": 3600,
-        "max_retries": 2,
-        "retry_delay": 5.0,
-        "segment_interval": 60.0,
-        "sample_fps": 1.0,
-        "path_mapping": {
-            "local_prefix": "/home/data/files",
-            "remote_prefix": "/home/yym/VideoRAG/data",
-        },
-    },
 ]
 
 # —— 音频解析服务默认配置（ASR 语音转写，OpenAI 兼容接口） ——
@@ -138,9 +98,9 @@ DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
 # 请求校验「输入音频 tokens + max_tokens > 8192」会直接返回 400（vLLM BadRequestError）。
 # 单批默认 5×10s 音频输入约 700 tokens，转写输出取 1024 足够（超出会被截断）。
 DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
-    "enabled": True,
-    "service_url": "http://192.168.13.113:9090/v1/chat/completions",
-    "model_name": "Qwen3-ASR-1.7B",
+    "enabled": False,
+    "service_url": "",
+    "model_name": "",
     "token": "",  # 留空时后端使用 app.token
     # 单次请求转写的音频片段数（每个片段默认 10s）
     "batch_size": 5,
@@ -272,16 +232,16 @@ def normalize_service_url(raw: str, default_path: str = "") -> str:
     """将用户输入的 ip:port 形式补全为完整服务 URL。
 
     规则：
-      - 未带 http(s):// 前缀时自动补 http://（如 "192.168.9.146:2025"）
+      - 未带 http(s):// 前缀时自动补 http://（如 "10.0.0.10:2025"）
       - 去除尾部斜杠
       - 仅 host:port（无路径部分）时追加 default_path（如 /v1/chat/completions）；
         已含完整路径的输入原样保留（兼容存量完整 URL 配置）
 
     Examples:
-      normalize_service_url("192.168.9.146:2025", "/v1/chat/completions")
-        -> "http://192.168.9.146:2025/v1/chat/completions"
-      normalize_service_url("http://192.168.9.146:9124/v1/rerank") -> 原样
-      normalize_service_url("192.168.9.146:8382") -> "http://192.168.9.146:8382"
+      normalize_service_url("10.0.0.10:2025", "/v1/chat/completions")
+        -> "http://10.0.0.10:2025/v1/chat/completions"
+      normalize_service_url("http://10.0.0.10:9124/v1/rerank") -> 原样
+      normalize_service_url("10.0.0.10:8382") -> "http://10.0.0.10:8382"
     """
     url = (raw or "").strip()
     if not url:
@@ -535,9 +495,11 @@ class ConfigManager:
             opengauss = cfg.get("opengauss", {})
             if not isinstance(opengauss, dict):
                 raise ValueError("app.opengauss 必须为字典")
-            for field in ["username", "password", "host", "port", "database"]:
-                if not isinstance(opengauss.get(field), str) or not opengauss.get(field):
-                    raise ValueError(f"app.opengauss.{field} 值不合法: {opengauss.get(field)}")
+            opengauss_fields = ["username", "password", "host", "port", "database"]
+            if any(opengauss.get(field) for field in opengauss_fields):
+                for field in opengauss_fields:
+                    if not isinstance(opengauss.get(field), str) or not opengauss.get(field):
+                        raise ValueError(f"app.opengauss.{field} 值不合法: {opengauss.get(field)}")
             milvus = cfg.get("milvus", {})
             if not isinstance(milvus, dict) or not isinstance(milvus.get("url"), str) or not milvus.get("url"):
                 raise ValueError(f"app.milvus.url 值不合法: {milvus.get('url') if isinstance(milvus, dict) else milvus}")
@@ -619,6 +581,8 @@ class ConfigManager:
 
         elif section == "multimodal":
             mm = config.get("multimodal", {})
+            if not mm.get("enabled", False):
+                return
             parser_servers = mm.get("parser_servers") or []
             if parser_servers:
                 if not isinstance(parser_servers, list):
@@ -672,10 +636,13 @@ class ConfigManager:
             ac = config.get("audio", {})
             if not isinstance(ac, dict):
                 raise ValueError("audio 必须为字典")
-            for field in ["service_url", "model_name", "token"]:
-                validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
-                if validator and not validator(ac.get(field, "")):
-                    raise ValueError(f"audio.{field} 格式不合法: {ac.get(field)}")
+            if ac.get("enabled", False):
+                for field in ["service_url", "model_name"]:
+                    validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
+                    if validator and not validator(ac.get(field, "")):
+                        raise ValueError(f"audio.{field} 格式不合法: {ac.get(field)}")
+            if "token" in ac and not _VALIDATORS["token"](ac.get("token", "")):
+                raise ValueError(f"audio.token 格式不合法: {ac.get('token')}")
             for field in ["batch_size", "segment_duration", "overlap_duration", "max_tokens", "temperature", "timeout"]:
                 if field in ac:
                     v = _VALIDATORS.get(field)

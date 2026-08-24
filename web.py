@@ -1091,10 +1091,6 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 
 
 API_BASE_DEFAULT = "http://127.0.0.1:8039"
-LEGACY_API_BASE_DEFAULTS = {
-    "http://192.168.9.146:8039",
-    "https://192.168.9.146:8039",
-}
 UPLOAD_TIMEOUT = 3600
 QUERY_TIMEOUT = 300
 
@@ -1407,7 +1403,7 @@ def get_knowledge_name() -> str:
 def _normalize_service_url(raw: str, default_path: str = "") -> str:
     """将用户输入的 ip:port 形式补全为完整服务 URL（与后端 normalize_service_url 规则一致）。
 
-    - 未带 http(s):// 前缀时自动补 http://（如 "192.168.9.146:2025"）
+    - 未带 http(s):// 前缀时自动补 http://（如 "10.0.0.10:2025"）
     - 仅 host:port（无路径部分）时追加 default_path（如 /v1/chat/completions）；
       已含完整路径的输入原样保留（兼容存量完整 URL 配置）
     """
@@ -1622,8 +1618,6 @@ with st.sidebar:
     </style>""", unsafe_allow_html=True)
 
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
-    if st.session_state.get("api_base", "").rstrip("/") in LEGACY_API_BASE_DEFAULTS:
-        st.session_state["api_base"] = API_BASE_DEFAULT
     st.session_state["api_base"] = st.text_input(
         "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
     )
@@ -1660,14 +1654,14 @@ with st.sidebar:
             st.session_state["llm_configs"] = cfg.get("llm", [])
             if not st.session_state.get("llm_configs"):
                 st.session_state["llm_configs"] = [{
-                    "base_url": "http://192.168.9.146:2025/v1/chat/completions",
-                    "model_name": "Llama3-8B-Chinese-Chat",
+                    "base_url": "",
+                    "model_name": "",
                     "token": "",
                     "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
                 }]
 
         st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。"
-                   "服务URL 可只填 ip:port（如 192.168.9.146:2025），其余自动拼接。")
+                   "服务URL 可只填 ip:port，其余自动拼接。")
 
         updated_llm = []
         for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
@@ -1959,6 +1953,8 @@ with st.sidebar:
             ] or [""]
 
         mm = st.session_state.get("mm_config", {})
+        mm_enabled = st.checkbox("启用多模态解析", value=bool(mm.get("enabled", False)),
+                                 key=f"mm_enabled_{_cfg_ver}")
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
         normalized_parser_servers = _render_url_instances(
             label="MinerU",
@@ -2003,10 +1999,11 @@ with st.sidebar:
         with col_s3:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
+                    "enabled": mm_enabled,
                     "parser_server": parser_url,
                     "parser_servers": normalized_parser_servers,
                     "output_folder": output_dir,
-                    "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else (mm.get("vlm_servers") or []),
+                    "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else [],
                     "vlm_model_name": vlm_model,
                     "vlm_token": vlm_token,
                     "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
@@ -2033,7 +2030,7 @@ with st.sidebar:
         st.divider()
         st.caption("音频解析（ASR）— 负责 MP3/WAV/AAC 音频的语音转写，转写结果按文档流程切分入库")
         ac = st.session_state.get("audio_config", {})
-        audio_enabled = st.checkbox("启用音频解析", value=bool(ac.get("enabled", True)),
+        audio_enabled = st.checkbox("启用音频解析", value=bool(ac.get("enabled", False)),
                                     key=f"audio_enabled_{_cfg_ver}")
         audio_url, audio_model = _model_autoload_field(
             "音频解析 服务URL", "音频解析 模型名称",
