@@ -1447,26 +1447,17 @@ def _resolve_models_url(base_url: str) -> str:
 
 
 def _fetch_models(base_url: str, timeout: int = 8) -> Optional[list]:
-    """从 OpenAI 兼容服务拉取可用模型名称列表；失败返回 None。"""
-    models_url = _resolve_models_url(base_url)
-    if not models_url:
+    """通过后端代理拉取可用模型名称列表；失败返回 None。"""
+    if not (base_url or "").strip():
         return None
     try:
-        resp = get_session().get(models_url, timeout=timeout)
-        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
-            resp.encoding = "utf-8"
+        resp = request("POST", "/fetch_models", json={"service_url": base_url.strip()},
+                       timeout=max(timeout + 5, 15))
+        if resp is None:
+            return None
         if resp.status_code < 300:
             data = resp.json()
-            items = data.get("data", []) if isinstance(data, dict) else data
-            names = []
-            for it in items:
-                if isinstance(it, dict):
-                    n = it.get("id") or it.get("model") or it.get("name")
-                    if n:
-                        names.append(str(n))
-                elif isinstance(it, str):
-                    names.append(it)
-            return names
+            return data.get("models", []) if isinstance(data, dict) else []
         return None
     except Exception:
         return None
@@ -1604,6 +1595,12 @@ def _config_widget_version() -> str:
     return str(st.session_state.get("_config_widget_version", 0))
 
 
+def _invalidate_runtime_config_cache() -> None:
+    """保存/重置运行时配置后清理前端缓存，避免后续 rerun 继续使用旧配置。"""
+    st.session_state.pop("_init_config", None)
+    st.session_state["_config_widget_version"] = int(st.session_state.get("_config_widget_version", 0)) + 1
+
+
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
     # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
@@ -1718,6 +1715,7 @@ with st.sidebar:
                 resp = request("POST", "/update_config", json={"section": "llm", "data": updated_llm}, timeout=30)
                 if resp and resp.status_code < 300:
                     st.session_state["llm_configs"] = updated_llm
+                    _invalidate_runtime_config_cache()
                     st.success("LLM 配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1775,6 +1773,7 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     # 与当前配置合并：保留未在面板暴露的字段（max_tokens 等）
                     st.session_state["qllm_config"] = {**qc, **data}
+                    _invalidate_runtime_config_cache()
                     st.success("检索问答模型配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1924,6 +1923,7 @@ with st.sidebar:
                     }
                     st.session_state["rerank_instances"] = updated_rerank_instances
                     st.session_state["emb_instances"] = updated_emb_instances
+                    _invalidate_runtime_config_cache()
                     st.success("已保存")
                 else:
                     st.error("保存失败")
@@ -2009,6 +2009,7 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     st.session_state["mm_config"] = data
                     st.session_state["mm_parser_servers"] = normalized_parser_servers or [""]
+                    _invalidate_runtime_config_cache()
                     st.success("已保存")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -2077,6 +2078,7 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     # 与当前配置合并：保留未在面板暴露的字段（batch_size 等）
                     st.session_state["audio_config"] = {**ac, **data}
+                    _invalidate_runtime_config_cache()
                     st.success("音频解析配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")

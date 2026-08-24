@@ -3368,6 +3368,76 @@ class TestQueryLLMParam(BaseModel):
     token: Optional[str] = ""
 
 
+class FetchModelsParam(BaseModel):
+    """模型列表拉取参数。通过后端代理请求，确保与后端真实网络路径一致。"""
+    service_url: str
+    token: Optional[str] = ""
+
+
+def _resolve_models_url(service_url: str) -> str:
+    """从 OpenAI 兼容推理地址推导 /v1/models 地址。"""
+    url = normalize_service_url(service_url, "")
+    if not url:
+        return ""
+    url = url.rstrip("/")
+    if url.endswith("/v1/models"):
+        return url
+    for seg in ("/chat/completions", "/embeddings", "/rerank", "/completions"):
+        idx = url.find(seg)
+        if idx != -1 and url[:idx].endswith("/v1"):
+            return url[:idx] + "/models"
+    if url.endswith("/v1"):
+        return url + "/models"
+    if "/v1/" in url:
+        return url.split("/v1/", 1)[0] + "/v1/models"
+    return url + "/v1/models"
+
+
+@app.post("/fetch_models")
+async def fetch_models(param: FetchModelsParam):
+    """从后端侧拉取 OpenAI 兼容服务模型列表，避免前端机器网络不可达造成误判。"""
+    models_url = _resolve_models_url(param.service_url)
+    if not models_url:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
+                            content={"success": False, "message": "请先填写服务URL", "models": []})
+    headers = {}
+    if param.token:
+        headers["Authorization"] = f"Bearer {param.token}"
+    try:
+        logger.info(f"[fetch_models] request models_url={models_url}")
+        resp = await asyncio.to_thread(httpx.get, models_url, headers=headers, timeout=8)
+        if resp.status_code >= 300:
+            return JSONResponse(content={
+                "success": False,
+                "message": f"模型列表拉取失败（HTTP {resp.status_code}）：{resp.text[:200]}",
+                "models": [],
+                "models_url": models_url,
+            })
+        data = resp.json()
+        items = data.get("data", []) if isinstance(data, dict) else data
+        names = []
+        for item in items:
+            if isinstance(item, dict):
+                name = item.get("id") or item.get("model") or item.get("name")
+                if name:
+                    names.append(str(name))
+            elif isinstance(item, str):
+                names.append(item)
+        return JSONResponse(content={
+            "success": bool(names),
+            "message": f"拉取成功，共 {len(names)} 个模型" if names else "服务可达但未返回模型名称",
+            "models": names,
+            "models_url": models_url,
+        })
+    except httpx.TimeoutException:
+        return JSONResponse(content={"success": False, "message": f"连接超时：{models_url}",
+                                     "models": [], "models_url": models_url})
+    except Exception as e:
+        logger.error(f"fetch models failed: {e}")
+        return JSONResponse(content={"success": False, "message": f"模型列表拉取失败: {str(e)[:200]}",
+                                     "models": [], "models_url": models_url})
+
+
 @app.post("/test_query_llm")
 async def test_query_llm(param: TestQueryLLMParam):
     """测试检索问答模型服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求。
@@ -3383,8 +3453,10 @@ async def test_query_llm(param: TestQueryLLMParam):
                 "success": False,
                 "message": "请先填写服务URL与模型名称",
             })
+        service_url = normalize_service_url(param.service_url, "/v1/chat/completions")
+        logger.info(f"[test_query_llm] request service_url={service_url}, model={param.model_name}")
         llm = Text2TextLLM(
-            base_url=normalize_service_url(param.service_url, "/v1/chat/completions"),
+            base_url=service_url,
             model_name=param.model_name,
             token=param.token or _get_global_token(),
             client_param=ClientParam(timeout=15, use_http=True),
@@ -3424,6 +3496,7 @@ async def test_llm(param: TestLlmParam):
         if not param.base_url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         base_url = normalize_service_url(param.base_url, "/v1/chat/completions")
+        logger.info(f"[test_llm] request base_url={base_url}, model={param.model_name}")
         llm = Text2TextLLM(
             base_url=base_url,
             model_name=param.model_name,
@@ -3454,6 +3527,7 @@ async def test_reranker(param: TestRerankerParam):
         if not param.url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         url = normalize_service_url(param.url, "/v1/rerank")
+        logger.info(f"[test_reranker] request url={url}, model={param.model_name}")
         reranker = TEIReranker(url=url, client_param=ClientParam(timeout=3, retries=0, use_http=True),
                                token=param.token or _get_global_token(), model_name=param.model_name,
                                allow_legacy_fallback=False)
@@ -3480,6 +3554,7 @@ async def test_embedding(param: TestEmbeddingParam):
         if not param.url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         url = normalize_service_url(param.url, "/v1/embeddings")
+        logger.info(f"[test_embedding] request url={url}, model={param.model_name}")
         emb = TEIEmbedding(url=url, client_param=ClientParam(timeout=15, use_http=True,
                                                              response_limit_size=10 * MB),
                            token=param.token or _get_global_token(), model_name=param.model_name)
