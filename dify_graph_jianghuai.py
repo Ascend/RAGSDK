@@ -6,6 +6,9 @@ import shutil
 import asyncio
 import zipfile
 import tarfile
+import threading
+import queue
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -32,6 +35,7 @@ from sqlalchemy import URL, create_engine
 from mx_rag.embedding.service import TEIEmbedding
 from langchain_community.document_loaders import TextLoader
 from langchain_core.documents import Document
+from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
 from mx_rag.document import LoaderMng
 from mx_rag.reranker.service import TEIReranker
@@ -43,7 +47,7 @@ from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file, MB
 from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
-    XlsxLoader, PdfLoader, AudioLoader
+    XlsLoader, XlsxLoader, PdfLoader, AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
 from mx_rag.graphrag.config_manager import ConfigManager, normalize_service_url, \
@@ -77,29 +81,25 @@ logger.add(
 logger.success("start to run the server")
 
 # --------------------------- 配置 ---------------------------
-# 注意：LLM / Reranker / Embedding / Multimodal / Video / Audio / QueryLLM 等
-# 运行时服务配置统一由 ConfigManager 管理（mx_rag/graphrag/config_manager.py），
-# 默认值见其中 DEFAULT_* 常量，前端面板修改后持久化到 {work_dir}/runtime_config.json，
-# 热生效走 get_llms()/get_embedding() 等动态读取，不经过此处。
-# 本字典仅保留与配置管理器无关的静态常量。
-CONFIG = {
-    "token": "12345678",
-    "opengauss": {
-        "username": "gaussdb",
-        "password": "Huawei@123",
-        "host": "192.168.9.146",
-        "port": "8888",
-        "database": "postgres"
-    },
-    "milvus": {
-        "url": "./data/milvus.db"
-    },
-    "work_dir": "./data",
-}
-
-
 # --------------------------- 配置管理器（热更新支持） ---------------------------
-_config_manager = ConfigManager(work_dir=CONFIG["work_dir"])
+WORK_DIR = os.environ.get("RAGSDK_WORK_DIR", "./data")
+_config_manager = ConfigManager(work_dir=WORK_DIR)
+
+
+def _get_app_config() -> Dict[str, Any]:
+    return _config_manager.get_app_config()
+
+
+def _get_global_token() -> str:
+    return _get_app_config().get("token", "")
+
+
+def _get_opengauss_config() -> Dict[str, str]:
+    return _get_app_config().get("opengauss", {})
+
+
+def _get_milvus_url() -> str:
+    return _get_app_config().get("milvus", {}).get("url", "./data/milvus.db")
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -124,22 +124,235 @@ def _log_config_if_changed(tag: str, cfg_dict: Any) -> None:
         logger.info(f"[{tag}] {json.dumps(cfg_dict, ensure_ascii=False)}")
 
 
+@app.get("/task_progress/{progress_id}")
+async def get_task_progress(progress_id: str):
+    """查询长任务进度。"""
+    _cleanup_stale_task_progress()
+    with _TASK_PROGRESS_LOCK:
+        rec = deepcopy(_TASK_PROGRESS.get(progress_id))
+    if not rec:
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"progress not found: {progress_id}"},
+        )
+    return JSONResponse(content=rec)
+
+
+@app.delete("/task_progress/{progress_id}")
+async def delete_task_progress(progress_id: str):
+    """清理长任务进度。"""
+    with _TASK_PROGRESS_LOCK:
+        _TASK_PROGRESS.pop(progress_id, None)
+    return JSONResponse(content={"message": "ok"})
+
+
+class MultiTEIEmbedding(Embeddings):
+    """多个 TEI embedding 服务的轻量负载均衡包装，保持 Embeddings 常用接口。"""
+
+    def __init__(self, instances: List[Dict[str, str]], default_token: str):
+        self.instances = [
+            {
+                "url": item["url"].rstrip("/"),
+                "model_name": item.get("model_name", ""),
+                "token": item.get("token") or default_token,
+            }
+            for item in instances
+            if item.get("url")
+        ]
+        self._clients = [
+            TEIEmbedding(
+                url=item["url"],
+                client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
+                token=item["token"],
+                model_name=item["model_name"],
+            )
+            for item in self.instances
+        ]
+        self._rr_index = 0
+        self._rr_lock = threading.Lock()
+
+    def _next_client(self):
+        with self._rr_lock:
+            client = self._clients[self._rr_index % len(self._clients)]
+            self._rr_index += 1
+            return client
+
+    def embed_query(self, text: str) -> List[float]:
+        return self._next_client().embed_query(text)
+
+    def embed_documents(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
+        if not texts:
+            return []
+        batches = [
+            (start, texts[start:start + batch_size])
+            for start in range(0, len(texts), batch_size)
+        ]
+        result = [None] * len(texts)
+        task_queue = queue.Queue()
+        for batch_info in batches:
+            task_queue.put(batch_info)
+
+        def _run_client(client_idx: int):
+            client = self._clients[client_idx]
+            while True:
+                try:
+                    start, batch = task_queue.get_nowait()
+                except queue.Empty:
+                    return
+                logger.info(
+                    "Embedding batch submitted: server={}, model={}, start={}, size={}",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                )
+                batch_start = time.time()
+                vectors = client.embed_documents(batch, batch_size=batch_size)
+                if len(vectors) != len(batch):
+                    raise ValueError(
+                        f"embedding server {self.instances[client_idx]['url']} returned {len(vectors)} "
+                        f"vectors for {len(batch)} texts"
+                    )
+                result[start:start + len(batch)] = vectors
+                logger.info(
+                    "Embedding batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                    time.time() - batch_start,
+                )
+                task_queue.task_done()
+
+        workers = min(len(self._clients), len(batches))
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(_run_client, idx) for idx in range(workers)]
+            for future in futures:
+                future.result()
+        return result
+
+
+class MultiTEIReranker:
+    """多个 TEI reranker 服务的轻量负载均衡包装，失败时沿用空分数降级语义。"""
+
+    def __init__(self, instances: List[Dict[str, str]], default_token: str):
+        self.instances = [
+            {
+                "url": item["url"].rstrip("/"),
+                "model_name": item.get("model_name", ""),
+                "token": item.get("token") or default_token,
+            }
+            for item in instances
+            if item.get("url")
+        ]
+        self._clients = [
+            TEIReranker(
+                url=item["url"],
+                client_param=ClientParam(timeout=10, retries=0, use_http=True),
+                token=item["token"],
+                model_name=item["model_name"],
+            )
+            for item in self.instances
+        ]
+        self._rr_index = 0
+        self._rr_lock = threading.Lock()
+
+    def _next_client(self):
+        with self._rr_lock:
+            client = self._clients[self._rr_index % len(self._clients)]
+            self._rr_index += 1
+            return client
+
+    def rerank(self, query: str, texts: List[str], batch_size: int = 32):
+        if not texts:
+            return []
+        batches = [
+            (start, texts[start:start + batch_size])
+            for start in range(0, len(texts), batch_size)
+        ]
+        result = [0.0] * len(texts)
+        task_queue = queue.Queue()
+        for batch_info in batches:
+            task_queue.put(batch_info)
+
+        def _run_client(client_idx: int):
+            client = self._clients[client_idx]
+            while True:
+                try:
+                    start, batch = task_queue.get_nowait()
+                except queue.Empty:
+                    return
+                logger.info(
+                    "Reranker batch submitted: server={}, model={}, start={}, size={}",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                )
+                batch_start = time.time()
+                scores = client.rerank(query, batch, batch_size=batch_size)
+                if len(scores) != len(batch):
+                    raise ValueError(
+                        f"reranker server {self.instances[client_idx]['url']} returned {len(scores)} "
+                        f"scores for {len(batch)} texts"
+                    )
+                result[start:start + len(batch)] = [float(score) for score in scores]
+                logger.info(
+                    "Reranker batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
+                    self.instances[client_idx]["url"],
+                    self.instances[client_idx]["model_name"],
+                    start,
+                    len(batch),
+                    time.time() - batch_start,
+                )
+                task_queue.task_done()
+
+        workers = min(len(self._clients), len(batches))
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                futures = [executor.submit(_run_client, idx) for idx in range(workers)]
+                for future in futures:
+                    future.result()
+        except Exception as e:
+            logger.error(f"multi reranker failed, fallback to empty scores: {e}")
+            return []
+        return result
+
+
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
     emb_cfg = _config_manager.get_embedding_config()
+    instances = emb_cfg.get("instances") or [{
+        "url": url,
+        "model_name": emb_cfg.get("model_name", ""),
+        "token": emb_cfg.get("token", ""),
+    } for url in (emb_cfg.get("urls") or ([emb_cfg.get("url")] if emb_cfg.get("url") else []))]
+    instances = [
+        item for item in instances
+        if item.get("url") and (item.get("model_name") or emb_cfg.get("model_name"))
+    ]
     _log_config_if_changed("Embedding 配置生效",
-                           {"url": emb_cfg["url"], "model_name": emb_cfg["model_name"]})
+                           {"instances": [
+                               {"url": item.get("url"), "model_name": item.get("model_name")}
+                               for item in instances
+                           ]})
+    if not instances:
+        raise ValueError("Embedding 服务未配置，请先在服务配置中填写 Embedding 服务URL和模型名称并保存")
     # response_limit_size 放大到上限 10MB：TEIEmbedding.embed_documents 默认 32 文本/批，
     # 高维 embedding 模型（如 Qwen3-VL-Embedding-2B，2048+ 维）单批响应 JSON 可达 1MB+，
     # 超过 ClientParam 默认 1MB 会触发 RequestUtils.post "content length exceed limit"，
     # 导致入库 embedding 失败（tei get response failed）。
     # 实测 32×2048 维 ≈ 1.3MB、32×8192 维 ≈ 5.2MB，10MB 上限可覆盖主流模型；
     # 检索场景 embed_query 单文本不受影响。
-    return TEIEmbedding(url=emb_cfg["url"],
+    default_token = emb_cfg.get("token") or _get_global_token()
+    if len(instances) > 1:
+        return MultiTEIEmbedding(instances=instances, default_token=default_token)
+    instance = instances[0]
+    return TEIEmbedding(url=instance["url"],
                         client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                        token=emb_cfg.get("token") or CONFIG["token"],
-                        model_name=emb_cfg["model_name"])
+                        token=instance.get("token") or default_token,
+                        model_name=instance.get("model_name") or emb_cfg["model_name"])
 
 # 获取向量模型对象
 def get_embedding_dim():
@@ -151,22 +364,45 @@ def get_embedding_dim():
 def get_reranker():
     # 初始化embedding客户端对象
     rerank_cfg = _config_manager.get_reranker_config()
+    instances = rerank_cfg.get("instances") or [{
+        "url": url,
+        "model_name": rerank_cfg.get("model_name", ""),
+        "token": rerank_cfg.get("token", ""),
+    } for url in (rerank_cfg.get("urls") or ([rerank_cfg.get("url")] if rerank_cfg.get("url") else []))]
+    instances = [
+        item for item in instances
+        if item.get("url") and (item.get("model_name") or rerank_cfg.get("model_name"))
+    ]
     _log_config_if_changed("Reranker 配置生效",
-                           {"url": rerank_cfg["url"], "model_name": rerank_cfg["model_name"]})
-    return TEIReranker(url=rerank_cfg["url"], client_param=ClientParam(use_http=True),
-                        token=rerank_cfg.get("token") or CONFIG["token"],
-                        model_name=rerank_cfg["model_name"])
+                           {"instances": [
+                               {"url": item.get("url"), "model_name": item.get("model_name")}
+                               for item in instances
+                           ]})
+    default_token = rerank_cfg.get("token") or _get_global_token()
+    if not instances:
+        raise ValueError("Reranker 服务未配置，请先在服务配置中填写 Reranker 服务URL和模型名称并保存")
+    if len(instances) > 1:
+        return MultiTEIReranker(instances=instances, default_token=default_token)
+    instance = instances[0]
+    return TEIReranker(url=instance["url"], client_param=ClientParam(timeout=10, retries=0, use_http=True),
+                        token=instance.get("token") or default_token,
+                        model_name=instance.get("model_name") or rerank_cfg["model_name"])
 
 def get_llms():
     """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
     llms = []
-    llm_configs = _config_manager.get_llm_configs()
+    llm_configs = [
+        cfg for cfg in _config_manager.get_llm_configs()
+        if cfg.get("base_url") and cfg.get("model_name")
+    ]
     # 打印实际生效的 LLM 配置，便于测试时确认「LLM 模型配置」面板已生效
     _log_config_if_changed("LLM 配置生效", [
         {"base_url": c.get("base_url"), "model_name": c.get("model_name"),
          "max_tokens": c.get("max_tokens"), "temperature": c.get("temperature"),
          "top_p": c.get("top_p"), "timeout": c.get("timeout")} for c in llm_configs
     ])
+    if not llm_configs:
+        raise ValueError("LLM 服务未配置，请先在服务配置中填写 LLM 服务URL和模型名称并保存")
     for llm_config in llm_configs:
         llm = Text2TextLLM(
             base_url=llm_config["base_url"],
@@ -177,7 +413,7 @@ def get_llms():
                 top_p=llm_config["top_p"]
             ),
             client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
-            token=llm_config.get("token") or CONFIG["token"]
+            token=llm_config.get("token") or _get_global_token()
         )
         llms.append(llm)
     return llms
@@ -203,7 +439,7 @@ def _get_query_llm() -> Optional[Text2TextLLM]:
     return Text2TextLLM(
         base_url=service_url,
         model_name=model_name,
-        token=qcfg.get("token", "") or CONFIG["token"],
+        token=qcfg.get("token", "") or _get_global_token(),
         llm_config=LLMParameterConfig(
             max_tokens=int(qcfg.get("max_tokens", 8192)),
             temperature=float(qcfg.get("temperature", 0.01)),
@@ -232,10 +468,14 @@ def _query_llm_answer(prompt: str, fallback_llm: Text2TextLLM, max_retries: int 
     return response
 
 def get_opengauss_vector(collection_name):
+    opengauss_cfg = _get_opengauss_config()
+    required = ["username", "password", "host", "port", "database"]
+    if not all(opengauss_cfg.get(field) for field in required):
+        raise ValueError("OpenGauss 配置不完整，请先配置 username/password/host/port/database")
     dim = get_embedding_dim()
     url = URL.create(
         "opengauss+psycopg2",
-        **CONFIG["opengauss"]
+        **opengauss_cfg
     )
     engine = create_engine(url)
     vector_store = OpenGaussDB.create(
@@ -247,7 +487,7 @@ def get_opengauss_vector(collection_name):
 
 # 获取向量数据库对象
 def get_milvus_vector(collection_name):
-    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    milvus_client = MilvusClient(_get_milvus_url())
     dim = get_embedding_dim()
     vector_store = MilvusDB.create(
         client=milvus_client,
@@ -258,14 +498,14 @@ def get_milvus_vector(collection_name):
 
 
 def get_chunk_store(knowledge_name: str):
-    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    milvus_client = MilvusClient(_get_milvus_url())
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
 
 def get_chunk_vector_store(knowledge_name: str):
     return get_milvus_vector(f"{knowledge_name}_chunk_vector")
 
 def get_graph_triples_chunks_store(knowledge_name: str):
-    milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+    milvus_client = MilvusClient(_get_milvus_url())
     return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_triples_chunk")
 
 # 获取向量数据库对象
@@ -308,6 +548,7 @@ def get_loader_mng():
     loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
     loader_mng.register_loader(loader_class=MarkdownLoader, file_types=[".md"])
     loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
+    loader_mng.register_loader(loader_class=XlsLoader, file_types=[".xls"])
     loader_mng.register_loader(loader_class=XlsxLoader, file_types=[".xlsx"])
     loader_mng.register_loader(loader_class=CsvLoader, file_types=[".csv"])
     loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
@@ -337,10 +578,10 @@ def get_loader_mng():
                                                     "chunk_overlap": md_cfg.get("chunk_overlap", 50),
                                                   }
                                  )
-    # CSV XLSX 切分器
+    # CSV XLS XLSX 切分器
     csv_cfg = chunk_config.get("CSV", {})
     loader_mng.register_splitter(splitter_class=MarkdownTableSplitter,
-                                 file_types=[".csv", ".xlsx"],
+                                 file_types=[".csv", ".xls", ".xlsx"],
                                  splitter_params={
                                                     "chunk_size": csv_cfg.get("chunk_size", 500),
                                                     "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
@@ -353,7 +594,7 @@ def get_loader_mng():
 def get_knowledge_db(knowledge_name: str):
     chunk_store = get_chunk_store(knowledge_name)
     vector_store = get_chunk_vector_store(knowledge_name)
-    knowledge_store = KnowledgeStore(db_path=os.path.join(CONFIG['work_dir'],"knowledge_store_sql.db"))
+    knowledge_store = KnowledgeStore(db_path=os.path.join(WORK_DIR,"knowledge_store_sql.db"))
     knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
 
     # 初始化知识库管理
@@ -377,7 +618,7 @@ def get_knowledge_store() -> KnowledgeStore:
     """返回单例 KnowledgeStore（SQLite 元数据管理器），用于多知识库的创建/列表/删除。"""
     global _knowledge_store_cache
     if _knowledge_store_cache is None:
-        db_path = os.path.join(CONFIG["work_dir"], "knowledge_store_sql.db")
+        db_path = os.path.join(WORK_DIR, "knowledge_store_sql.db")
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
         _knowledge_store_cache = KnowledgeStore(db_path)
     return _knowledge_store_cache
@@ -393,13 +634,13 @@ def init_global_pipeline(knowledge_name: str):
     # 模型
     # rerank_model = get_reranker()
     embedding_model = get_embedding()
-    if not os.path.lexists(CONFIG["work_dir"]):
-        os.makedirs(CONFIG["work_dir"])
+    if not os.path.lexists(WORK_DIR):
+        os.makedirs(WORK_DIR)
     # Pipeline：使用知识库专属 graph_name，确保不同知识库的图谱文件相互隔离
     safe_kb = re.sub(r'\W', '_', knowledge_name)
     graph_name = f"dify_graph_{safe_kb}"
     pipeline = GraphRAGPipeline(
-        os.path.abspath(CONFIG["work_dir"]), llms, embedding_model, get_embedding_dim(),
+        os.path.abspath(WORK_DIR), llms, embedding_model, get_embedding_dim(),
         # rerank_model=rerank_model,
         graph_name=graph_name,
         node_vector_store=get_graph_node_vector_store(knowledge_name),
@@ -474,7 +715,7 @@ def _check_vector_dim_mismatch(knowledge_name: str) -> Optional[str]:
     """
     try:
         collection_name = f"{knowledge_name}_chunk_vector"
-        milvus_client = MilvusClient(CONFIG["milvus"]["url"])
+        milvus_client = MilvusClient(_get_milvus_url())
         if not milvus_client.has_collection(collection_name):
             return None  # 集合不存在（未入库），首次检索会按当前维度创建
         col_dim = _get_collection_dim(milvus_client, collection_name)
@@ -547,10 +788,15 @@ def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str)
 def _get_multimodal_config():
     """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
     mm_cfg = _config_manager.get_multimodal_config()
+    parser_servers = [
+        server for server in (mm_cfg.get("parser_servers") or [mm_cfg.get("parser_server")])
+        if server
+    ]
     # 打印实际生效的多模态解析配置（变化时打印一次），便于测试时确认「多模态解析」面板已生效
     _log_config_if_changed("多模态解析配置生效", {
         "enabled": mm_cfg.get("enabled"),
         "parser_server": mm_cfg.get("parser_server"),
+        "parser_servers": parser_servers,
         "output_folder": mm_cfg.get("output_folder"),
         "image_parser": mm_cfg.get("image_parser"),
         "vlm_servers": mm_cfg.get("vlm_servers"),
@@ -567,8 +813,15 @@ def _get_multimodal_config():
     # 否则 SecDirCheck 会因目录不存在抛出 PathNotDirException
     if output_folder:
         os.makedirs(output_folder, exist_ok=True)
+    if not mm_cfg.get("enabled", False):
+        raise ValueError("多模态解析未启用，请先在服务配置中启用并保存多模态解析配置")
+    if not parser_servers:
+        raise ValueError("MinerU 解析服务未配置，请先填写 MinerU 服务URL并保存")
+    if not mm_cfg.get("vlm_servers") or not mm_cfg.get("vlm_model_name"):
+        raise ValueError("VLM 服务未配置，请先填写 VLM 服务URL和模型名称并保存")
     return MultimodalConfig(
-        parser_server=mm_cfg["parser_server"],
+        parser_server=mm_cfg.get("parser_server") or parser_servers[0],
+        parser_servers=parser_servers,
         vlm_servers=mm_cfg["vlm_servers"],
         vlm_model_name=mm_cfg["vlm_model_name"],
         vlm_token=mm_cfg.get("vlm_token", ""),
@@ -594,8 +847,8 @@ def _get_multimodal_config():
 def _check_multimodal_needed(file_path):
     """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片、音频及视频格式）。
 
-    注意：.xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
-    改由 get_loader_mng 的 XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
+    注意：.xls / .xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
+    改由 get_loader_mng 的 XlsLoader/XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
     数据行切分（每片为合法子表格），再走后续入库流程。
 
     音频文件不受 multimodal.enabled 总开关约束：是否解析由音频解析配置
@@ -631,6 +884,9 @@ AUDIO_EXTENSIONS = {".aac", ".acc", ".mp3", ".wav"}
 # 图片还可能在解析失败时降级为 ImageLoader（按原文件名入库），因此图片查重需双候选。
 MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".jpg", ".jpeg", ".png",
                         ".aac", ".acc", ".mp3", ".wav"}
+
+# 可合并进入一次 MinerU batch 的文档类型。图片、音频、视频和表格仍走原链路。
+MINERU_BATCH_EXTENSIONS = {".pdf", ".pptx", ".docx"}
 
 
 def _is_audio_file(file_path):
@@ -953,6 +1209,110 @@ _ingest_lock = asyncio.Lock()
 # 键为 task_id(uuid)；确认/取消后即删除；每次 manual 上传顺带清理超过 1 小时的陈旧暂存。
 _PENDING_INGEST: Dict[str, dict] = {}
 _PENDING_INGEST_TTL_SECONDS = 3600
+
+# ==================== 长任务进度暂存区 ====================
+# 前端上传/入库请求仍保持阻塞返回；progress_id 用于另一路轮询真实阶段与当前文件。
+_TASK_PROGRESS: Dict[str, dict] = {}
+_TASK_PROGRESS_TTL_SECONDS = 3600
+_TASK_PROGRESS_LOCK = threading.RLock()
+
+
+def _cleanup_stale_task_progress() -> None:
+    """清理超过 TTL 的任务进度（防止异常断开后长期占用内存）。"""
+    now = time.time()
+    with _TASK_PROGRESS_LOCK:
+        stale = [pid for pid, rec in _TASK_PROGRESS.items()
+                 if now - rec.get("updated_at", rec.get("created_at", 0)) > _TASK_PROGRESS_TTL_SECONDS]
+        for pid in stale:
+            _TASK_PROGRESS.pop(pid, None)
+            logger.info(f"[_TASK_PROGRESS] cleaned stale task progress: {pid}")
+
+
+def _progress_init(progress_id: Optional[str], *, total_files: int, message: str) -> None:
+    """初始化长任务进度；progress_id 为空时保持旧行为。"""
+    if not progress_id:
+        return
+    _cleanup_stale_task_progress()
+    now = time.time()
+    with _TASK_PROGRESS_LOCK:
+        _TASK_PROGRESS[progress_id] = {
+            "progress_id": progress_id,
+            "status": "running",
+            "stage": "准备",
+            "current_file": "",
+            "total_files": max(int(total_files or 0), 0),
+            "completed_files": 0,
+            "failed_files": 0,
+            "percent": 0.02,
+            "message": message,
+            "details": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+
+
+def _progress_update(progress_id: Optional[str], **updates) -> None:
+    """更新长任务进度；不存在时静默忽略，保证不影响主流程。"""
+    if not progress_id:
+        return
+    with _TASK_PROGRESS_LOCK:
+        rec = _TASK_PROGRESS.get(progress_id)
+        if not rec:
+            return
+        rec.update(updates)
+        rec["updated_at"] = time.time()
+
+
+def _progress_step(progress_id: Optional[str], *, stage: str, current_file: str,
+                   message: Optional[str] = None, percent: Optional[float] = None) -> None:
+    """记录当前正在处理的文件与阶段。"""
+    updates = {
+        "status": "running",
+        "stage": stage,
+        "current_file": current_file or "",
+        "message": message or f"{stage}: {current_file}",
+    }
+    if percent is not None:
+        updates["percent"] = min(max(float(percent), 0.0), 0.99)
+    _progress_update(progress_id, **updates)
+
+
+def _progress_file_done(progress_id: Optional[str], *, filename: str, success: bool,
+                        message: str) -> None:
+    """记录单文件处理结束并推进文件级进度。"""
+    if not progress_id:
+        return
+    with _TASK_PROGRESS_LOCK:
+        rec = _TASK_PROGRESS.get(progress_id)
+        if not rec:
+            return
+        rec["completed_files"] = int(rec.get("completed_files", 0)) + 1
+        if not success:
+            rec["failed_files"] = int(rec.get("failed_files", 0)) + 1
+        total = max(int(rec.get("total_files", 0)), 1)
+        rec["percent"] = min(0.98, max(float(rec.get("percent", 0.0)), rec["completed_files"] / total))
+        rec["message"] = message
+        rec["details"] = (rec.get("details") or []) + [{
+            "file": filename,
+            "success": success,
+            "message": message,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }]
+        rec["updated_at"] = time.time()
+
+
+def _progress_finish(progress_id: Optional[str], *, success: bool, message: str) -> None:
+    """标记长任务结束。"""
+    if not progress_id:
+        return
+    _progress_update(
+        progress_id,
+        status="complete" if success else "error",
+        stage="完成" if success else "失败",
+        current_file="",
+        percent=1.0,
+        message=message,
+    )
 
 
 def _cleanup_stale_pending_ingest() -> None:
@@ -1351,7 +1711,7 @@ async def _process_audio_to_documents(file_path: str, file_size: int) -> str:
         vlm = AudioTextLLM(
             base_url=service_url,
             model_name=model_name,
-            token=audio_cfg.get("token") or CONFIG["token"],
+            token=audio_cfg.get("token") or _get_global_token(),
             client_param=ClientParam(use_http=True, timeout=asr_timeout),
             llm_config=LLMParameterConfig(
                 max_tokens=asr_max_tokens,
@@ -1402,7 +1762,7 @@ class UploadError(Exception):
 
 # 上传文件白名单与大小限制
 _UPLOAD_ALLOWED_EXTENSIONS = {
-    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xlsx", ".csv",
+    ".txt", ".md", ".docx", ".pdf", ".pptx", ".xls", ".xlsx", ".csv",
     ".jpg", ".jpeg", ".png",
     ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     ".aac", ".acc", ".mp3", ".wav",
@@ -1708,7 +2068,8 @@ def _plan_archive_parse(extracted_files: List[str]) -> tuple:
     return parse_plans, skipped_files
 
 
-async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto") -> tuple:
+async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto",
+                           progress_id: Optional[str] = None) -> tuple:
     """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。
 
     Args:
@@ -1755,6 +2116,12 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
 
         # 解析规划：内容去重（跨嵌套层）+ 目标文件名预分配（防并行重名竞态）
         parse_plans, skipped_files = _plan_archive_parse(extracted_files)
+        if progress_id and parse_plans:
+            with _TASK_PROGRESS_LOCK:
+                rec = _TASK_PROGRESS.get(progress_id)
+                if rec:
+                    rec["total_files"] = int(rec.get("total_files", 0)) + max(len(parse_plans) - 1, 0)
+                    rec["updated_at"] = time.time()
 
         # 对每个规划文件执行解析（并行解析阶段 + 串行入库阶段）
         parse_tasks = []
@@ -1763,6 +2130,12 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
             # 预分配唯一，拷贝不再做检查-改名，天然无竞态
             async def _parse_one(fp=fpath, fn=dest_fn):
                 async with _parse_semaphore:
+                    _progress_step(
+                        progress_id,
+                        stage="解析切分",
+                        current_file=fn,
+                        message=f"正在解析压缩包内文件：{fn}",
+                    )
                     # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
                     dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
                     upload_dir_abs = os.path.abspath(upload_file_dir)
@@ -1774,7 +2147,17 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                     if os.path.abspath(fp) != os.path.abspath(dest_path):
                         shutil.copy2(fp, dest_path)
                     file_size = os.path.getsize(dest_path)
-                    return await _parse_file_from_disk(dest_path, file_size, knowledge_name, fn)
+                    parse_result = await _parse_file_from_disk(
+                        dest_path, file_size, knowledge_name, fn, progress_id=progress_id
+                    )
+                    if ingest_mode == "manual":
+                        _progress_file_done(
+                            progress_id,
+                            filename=fn,
+                            success=parse_result.get("error_info") is None,
+                            message=parse_result.get("error_info") or f"解析完成：{fn}",
+                        )
+                    return parse_result
 
             parse_tasks.append(_parse_one())
 
@@ -1799,7 +2182,7 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                                            "info": "解析完成，待确认入库", "error_info": None})
                     sub_succeeded += 1
             else:
-                ir = await _ingest_file(pr, knowledge_name)
+                ir = await _ingest_file(pr, knowledge_name, progress_id=progress_id)
                 ingest_results.append(ir)
                 if ir.get("info") and not ir.get("error_info"):
                     sub_succeeded += 1
@@ -1830,7 +2213,9 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
 
 async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
                                  original_name: str = None,
-                                 force_reprocess: bool = False) -> dict:
+                                 force_reprocess: bool = False,
+                                 progress_id: Optional[str] = None,
+                                 preprocessed_md: str = None) -> dict:
     """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
 
     纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
@@ -1846,9 +2231,20 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
     filename = original_name or os.path.basename(file_path)
     result = {"filename": filename, "error_info": None, "skipped": False}
     try:
+        _progress_step(
+            progress_id,
+            stage="多模态预处理",
+            current_file=filename,
+            message=f"正在预处理文件：{filename}",
+        )
         # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
         original_path = file_path
-        file_path, docs = await _process_multimodal_upload(file_path, file_size)
+        if preprocessed_md:
+            logger.info(f"[_parse_file_from_disk] use preprocessed markdown: "
+                        f"original={file_path}, md={preprocessed_md}")
+            file_path, docs = preprocessed_md, None
+        else:
+            file_path, docs = await _process_multimodal_upload(file_path, file_size)
         file_obj = Path(file_path)
         # 判断是否为多模态转换生成的 md（pdf/pptx/docx/图片/音频 → {stem}.md）：
         # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
@@ -1860,12 +2256,24 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
         #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
         if docs is None:
+            _progress_step(
+                progress_id,
+                stage="解析切分",
+                current_file=filename,
+                message=f"正在加载并切分文档：{filename}",
+            )
             docs = await asyncio.to_thread(_load_and_split_documents, file_obj, converted_md)
 
         # 5. 验证埋点
         _log_split_chunks(docs)
 
         # 6. 准备文本与元数据
+        _progress_step(
+            progress_id,
+            stage="准备入库数据",
+            current_file=filename,
+            message=f"正在整理文本片段：{filename}",
+        )
         texts, meta_data = _prepare_texts_and_metadata(docs)
         if not texts:
             result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
@@ -1969,7 +2377,8 @@ def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
     return new_texts, new_meta
 
 
-async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
+async def _ingest_file(parse_result: dict, knowledge_name: str,
+                       progress_id: Optional[str] = None) -> dict:
     """入库阶段：存储向量 + 构建知识图谱。
 
     存在共享资源竞争（pipeline.docs/self.graph），用 _ingest_lock 保护串行执行。
@@ -1979,12 +2388,30 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
     filename = parse_result["filename"]
     # 跳过入库的情况（文件已存在）
     if parse_result.get("skipped"):
+        _progress_file_done(
+            progress_id,
+            filename=filename,
+            success=True,
+            message=parse_result.get("info") or f"文件已跳过：{filename}",
+        )
         return {"file": filename, "info": parse_result.get("info"), "error_info": None}
 
     if parse_result.get("error_info"):
+        _progress_file_done(
+            progress_id,
+            filename=filename,
+            success=False,
+            message=parse_result["error_info"],
+        )
         return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
 
     async with _ingest_lock:
+        _progress_step(
+            progress_id,
+            stage="抽取实体关系",
+            current_file=filename,
+            message=f"正在抽取实体关系：{filename}",
+        )
         file_obj = parse_result["file_obj"]
         texts = parse_result["texts"]
         meta_data = parse_result["meta_data"]
@@ -2000,13 +2427,27 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
+            embedding_seconds = 0.0
             # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
             # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
             # 高维模型单批响应 ≈ 批数×维度×20.6B：32 批在 8192 维时约 5.2MB 仍安全，
             # 但 16K 维起会超 10MB；8 文本/批可容纳至 ~6.3 万维，覆盖未来高维模型。
             # add_file 保持单次调用（embed 函数内部自行分批），避免重复 add_doc_info
             # 触发 document_table UNIQUE constraint failed。
-            embed_fn = lambda texts, bs=8: emb.embed_documents(texts, batch_size=bs)
+            def embed_fn(texts, bs=8):
+                nonlocal embedding_seconds
+                start = time.time()
+                try:
+                    return emb.embed_documents(texts, batch_size=bs)
+                finally:
+                    embedding_seconds += time.time() - start
+
+            _progress_step(
+                progress_id,
+                stage="构建向量索引",
+                current_file=filename,
+                message=f"正在写入向量索引：{filename}",
+            )
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
             pipeline = get_pipeline(knowledge_name)
             pipeline.docs = docs
@@ -2037,14 +2478,38 @@ async def _ingest_file(parse_result: dict, knowledge_name: str) -> dict:
                 }
                 logger.info("[PROMPT 生效] 未配置自定义抽取 Prompt，使用默认模板")
 
+            _progress_step(
+                progress_id,
+                stage="构建知识图谱",
+                current_file=filename,
+                message=f"正在构建知识图谱：{filename}",
+            )
             pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
+            return {"embedding_seconds": embedding_seconds}
 
         try:
-            await asyncio.to_thread(_do_ingest)
+            metrics = await asyncio.to_thread(_do_ingest)
             logger.info(f"ingest file {filename} to knowledge successfully")
-            return {"file": filename, "info": f"upload file:{filename} successfully", "error_info": None}
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=True,
+                message=f"入库完成：{filename}",
+            )
+            return {
+                "file": filename,
+                "info": f"upload file:{filename} successfully",
+                "error_info": None,
+                "metrics": metrics or {},
+            }
         except Exception as e:
             logger.exception(f"ingest stage failed for {filename}: {e}")
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=f"入库失败: {e}",
+            )
             return {"file": filename, "info": None, "error_info": f"入库失败: {e}"}
 
 
@@ -2227,6 +2692,174 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
     return file_path, None
 
 
+def _is_mineru_batch_candidate(file_path: str) -> bool:
+    """判断文件是否适合合并进入 MinerU batch。"""
+    return (
+        _check_multimodal_needed(file_path)
+        and Path(file_path).suffix.lower() in MINERU_BATCH_EXTENSIONS
+    )
+
+
+def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: str) -> str:
+    """对单个 MinerU task 输出目录执行图片 caption 合并，返回可用于切分的 md。"""
+    if not task_output or not os.path.isdir(task_output):
+        return source_md
+
+    from mx_rag.graphrag.multimodal.captioner import ImageCaptioner
+    from mx_rag.graphrag.multimodal.verifier import CaptionVerifier
+
+    images = []
+    for ext in ["*.jpg", "*.jpeg", "*.png", "*.PNG"]:
+        images.extend([str(item) for item in Path(task_output).rglob(ext)])
+    if not images:
+        return source_md
+
+    logger.info(f"pipeline captioning {len(images)} image(s) for MinerU output: {task_output}")
+    captioner = ImageCaptioner(config)
+    vlm_result_dir = os.path.join(task_output, "vlm_result")
+    captioner.set_vlm_result_dir(vlm_result_dir)
+    try:
+        captions = asyncio.run(captioner.caption(images))
+        if config.emb_model_path or config.emb_server_url:
+            captions = CaptionVerifier(config).verify(captions)
+        _merge_caption_for_task_output(task_output, captions, config.merge_type)
+        if source_md and os.path.exists(source_md):
+            logger.info(f"pipeline caption merge completed: {source_md}")
+            return source_md
+    except Exception as e:
+        logger.error(f"pipeline caption merge failed for {task_output}, using raw md: {e}")
+    return source_md
+
+
+def _merge_caption_for_task_output(path: str, captions: List[dict], merge_type: str = "replace"):
+    """复用原 MultimodalPrepare 的图片替换规则，但只作用于单个 task 目录。"""
+    md_files = list(Path(path).rglob("*.md"))
+    for md_path in md_files:
+        try:
+            with open(md_path, "r", encoding="utf-8") as r_file:
+                content = r_file.read()
+        except Exception as e:
+            logger.warning(f"Failed to read markdown file {md_path}: {e}")
+            continue
+        if merge_type == "replace":
+            for c in captions:
+                image_path = Path(c["id"])
+                if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
+                    ori_text = "images/" + image_path.parts[-1]
+                    content = content.replace(ori_text, c["text"])
+        elif merge_type == "append":
+            for c in captions:
+                image_path = Path(c["id"])
+                if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
+                    content += "\n# " + c["text"].replace("\n\n", "\n") + "\n\n"
+        try:
+            with open(md_path, "w", encoding="utf-8") as w_file:
+                w_file.write(content)
+        except Exception as e:
+            logger.error(f"Failed to write merged markdown file {md_path}: {e}")
+
+
+async def _process_mineru_batch_to_markdown(candidates: List[dict]) -> Dict[str, str]:
+    """批量调用 MinerU，并返回 {原文件路径: 生成的 markdown 路径}。"""
+    result = {}
+    async for item in _process_mineru_batch_to_markdown_stream(candidates):
+        if item.get("md_path"):
+            result[item["file_path"]] = item["md_path"]
+    return result
+
+
+async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
+    """批量调用 MinerU，单文件完成后立即产出 markdown 路径。"""
+    if not candidates:
+        return
+
+    import uuid as _uuid
+
+    multimodal_config = _get_multimodal_config()
+    batch_output = os.path.join(
+        multimodal_config.output_folder, f"batch_parse_{_uuid.uuid4().hex[:8]}"
+    )
+    os.makedirs(batch_output, exist_ok=True)
+    file_paths = [item["file_path"] for item in candidates]
+    logger.info(f"batch MinerU parsing {len(file_paths)} file(s), output={batch_output}")
+
+    candidates_by_path = {item["file_path"]: item for item in candidates}
+    loop = asyncio.get_running_loop()
+    result_queue = asyncio.Queue()
+
+    def _producer():
+        file_config = deepcopy(multimodal_config)
+        file_config.output_folder = batch_output
+        try:
+            from mx_rag.graphrag.multimodal.parser import DocumentParser
+
+            parser = DocumentParser(file_config)
+            for parse_result in parser.parse_stream(file_paths):
+                source_path = parse_result.get("input_file", "")
+                candidate = candidates_by_path.get(source_path)
+                if not candidate:
+                    logger.warning(f"batch MinerU result has unknown input: {parse_result}")
+                    continue
+
+                item = {
+                    "candidate": candidate,
+                    "file_path": source_path,
+                    "md_path": "",
+                    "server": parse_result.get("server", ""),
+                    "error": parse_result.get("error", ""),
+                }
+                source_md = parse_result.get("md_file")
+                if source_md:
+                    merged_md = _caption_and_merge_mineru_task_output(
+                        file_config,
+                        parse_result.get("output_dir", ""),
+                        source_md,
+                    )
+                    target_md = os.path.splitext(source_path)[0] + ".md"
+                    try:
+                        shutil.copy2(merged_md, target_md)
+                        item["md_path"] = target_md
+                        logger.info(
+                            f"batch MinerU markdown copied: original={source_path}, "
+                            f"md={target_md}, server={item['server']}"
+                        )
+                    except Exception as e:
+                        item["error"] = f"copy markdown failed: {e}"
+                        logger.error(f"copy batch MinerU markdown failed for {source_path}: {e}")
+                else:
+                    logger.warning(
+                        f"batch MinerU produced no markdown for "
+                        f"{candidate.get('filename')}: {item['error']}"
+                    )
+                loop.call_soon_threadsafe(result_queue.put_nowait, item)
+        except Exception as e:
+            logger.error(f"batch MinerU parsing failed, fallback to normal parsing: {e}")
+            for candidate in candidates:
+                loop.call_soon_threadsafe(result_queue.put_nowait, {
+                    "candidate": candidate,
+                    "file_path": candidate["file_path"],
+                    "md_path": "",
+                    "server": "",
+                    "error": str(e),
+                })
+        finally:
+            loop.call_soon_threadsafe(result_queue.put_nowait, None)
+
+    producer_task = asyncio.create_task(asyncio.to_thread(_producer))
+    produced = 0
+    matched = 0
+    while True:
+        item = await result_queue.get()
+        if item is None:
+            break
+        produced += 1
+        if item.get("md_path"):
+            matched += 1
+        yield item
+    await producer_task
+    logger.info(f"batch MinerU matched markdown: {matched}/{produced}")
+
+
 def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
     """根据文件类型加载并切分文档，返回 Document 列表。
 
@@ -2334,7 +2967,9 @@ async def _upload_single_file(file: UploadFile, knowledge_name: str):
 async def upload_file(files: List[UploadFile]= File(...),
                       knowledge_name: str = "test",
                       force_reprocess: Optional[str] = None,
-                      ingest_mode: str = "auto"):
+                      ingest_mode: str = "auto",
+                      progress_id: Optional[str] = None,
+                      strict_mineru: bool = False):
     """批量上传文件解析并入库构建图谱。
 
     采用分阶段并行策略提升解析效率：
@@ -2351,11 +2986,14 @@ async def upload_file(files: List[UploadFile]= File(...),
         ingest_mode: "auto"=解析后直接入库（原行为，保持兼容）；
             "manual"=两阶段上传：仅解析+切分，结果暂存并返回 task_id 与切分片段，
             由前端展示后调用 /confirm_ingest 确认入库或 /cancel_ingest 取消。
+        strict_mineru: True 时，适合 MinerU 批处理的文件如果 MinerU 失败则直接返回失败，
+            不再 fallback 到普通解析。主要用于性能压测，避免服务异常被误判为提速。
     """
     logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
                 f"knowledge_name={knowledge_name}, "
                 f"force_reprocess_raw={force_reprocess!r}, "
-                f"ingest_mode={ingest_mode}")
+                f"ingest_mode={ingest_mode}, "
+                f"strict_mineru={strict_mineru}")
     logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
 
     if not files:
@@ -2363,6 +3001,11 @@ async def upload_file(files: List[UploadFile]= File(...),
             status_code=HTTPStatus.BAD_REQUEST,
             content={"error_info": "No files provided"},
         )
+    _progress_init(
+        progress_id,
+        total_files=len(files),
+        message=f"准备处理 {len(files)} 个文件",
+    )
 
     # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
     force_reprocess_set = set()
@@ -2391,17 +3034,21 @@ async def upload_file(files: List[UploadFile]= File(...),
         else:
             normal_files.append(file)
 
-    # ===== 阶段1A：普通文件并行解析 =====
-    # 先保存到磁盘，再并行解析
-    async def _save_and_parse(file: UploadFile) -> dict:
-        """保存文件到磁盘 + 解析阶段（受 _parse_semaphore 限流）。
+    # ===== 阶段1A：普通文件并行保存 + MinerU 文档批量解析 =====
+    async def _save_upload_candidate(file: UploadFile) -> dict:
+        """保存文件到磁盘，返回后续解析需要的候选信息。
 
         磁盘复用：若 /home/data/files/{filename} 已存在且大小一致，跳过写盘直接复用。
-        force 透传：force_reprocess_set 中的文件跳过 check_document_exist。
         """
         try:
             file_ext = _validate_upload_extension(file.filename)
             filename = file.filename
+            _progress_step(
+                progress_id,
+                stage="保存文件",
+                current_file=filename,
+                message=f"正在保存文件：{filename}",
+            )
 
             # ===== 磁盘复用判断：避免重复文件重复写盘 =====
             disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
@@ -2431,34 +3078,131 @@ async def upload_file(files: List[UploadFile]= File(...),
                 finally:
                     file.file.close()
 
-            async with _parse_semaphore:
-                # force 透传：用户确认重新处理的文件跳过 check_document_exist
-                force = os.path.basename(filename) in force_reprocess_set
-                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
-                            f"force_reprocess={force}, "
-                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}")
-                return await _parse_file_from_disk(
-                    file_path, file_size, knowledge_name, filename,
-                    force_reprocess=force,
-                )
+            return {
+                "filename": filename,
+                "file_path": file_path,
+                "file_size": file_size,
+                "error_info": None,
+            }
         except UploadError as e:
+            if ingest_mode == "manual":
+                _progress_file_done(
+                    progress_id,
+                    filename=file.filename,
+                    success=False,
+                    message=f"解析失败: {e.error_info}",
+                )
             return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
-            logger.exception(f"parse stage failed for {file.filename}: {e}")
+            logger.exception(f"save upload candidate failed for {file.filename}: {e}")
+            if ingest_mode == "manual":
+                _progress_file_done(
+                    progress_id,
+                    filename=file.filename,
+                    success=False,
+                    message=f"解析失败: {e}",
+                )
             return {"filename": file.filename, "error_info": f"解析失败: {e}"}
 
-    # 普通文件并行解析
+    async def _parse_saved_candidate(candidate: dict, preprocessed_md_map: Dict[str, str]) -> dict:
+        """解析已保存文件；MinerU batch 成功的文件直接使用预处理 md。"""
+        if candidate.get("error_info"):
+            candidate["_upload_index"] = candidate.get("index", 10 ** 9)
+            return candidate
+
+        filename = candidate["filename"]
+        file_path = candidate["file_path"]
+        file_size = candidate["file_size"]
+        try:
+            async with _parse_semaphore:
+                force = os.path.basename(filename) in force_reprocess_set
+                preprocessed_md = preprocessed_md_map.get(file_path)
+                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
+                            f"force_reprocess={force}, "
+                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}, "
+                            f"preprocessed_md={preprocessed_md}")
+                result = await _parse_file_from_disk(
+                    file_path, file_size, knowledge_name, filename,
+                    force_reprocess=force,
+                    progress_id=progress_id,
+                    preprocessed_md=preprocessed_md,
+                )
+                result["_upload_index"] = candidate.get("index", 10 ** 9)
+                return result
+        except UploadError as e:
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e.error_info}",
+            }
+        except Exception as e:
+            logger.exception(f"parse stage failed for {filename}: {e}")
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e}",
+            }
+
     normal_parse_results = []
     if normal_files:
-        logger.info(f"parallel parsing {len(normal_files)} normal file(s)...")
-        normal_parse_results = await asyncio.gather(*[_save_and_parse(f) for f in normal_files])
+        logger.info(f"parallel saving {len(normal_files)} normal file(s)...")
+        saved_candidates = await asyncio.gather(*[_save_upload_candidate(f) for f in normal_files])
+        for idx, item in enumerate(saved_candidates):
+            item["index"] = idx
+
+        mm_cfg = _config_manager.get_multimodal_config()
+        mineru_enabled = bool(mm_cfg.get("enabled", False))
+        mineru_candidates = [
+            item for item in saved_candidates
+            if mineru_enabled and not item.get("error_info") and _is_mineru_batch_candidate(item["file_path"])
+        ]
+        mineru_candidate_paths = {item["file_path"] for item in mineru_candidates}
+
+        parse_tasks = []
+        immediate_parse_results = []
+        for item in saved_candidates:
+            if item.get("error_info") or item["file_path"] not in mineru_candidate_paths:
+                parse_tasks.append(asyncio.create_task(_parse_saved_candidate(item, {})))
+
+        async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+            candidate = mineru_item["candidate"]
+            md_path = mineru_item.get("md_path")
+            preprocessed_md_map = {candidate["file_path"]: md_path} if md_path else {}
+            logger.info(
+                f"pipeline scheduling parse after MinerU: file={candidate['filename']}, "
+                f"md={md_path}, server={mineru_item.get('server')}, error={mineru_item.get('error')}"
+            )
+            if strict_mineru and not md_path:
+                error = mineru_item.get("error") or "MinerU produced no markdown"
+                logger.error(
+                    f"strict MinerU enabled, mark file failed instead of fallback: "
+                    f"file={candidate['filename']}, server={mineru_item.get('server')}, error={error}"
+                )
+                immediate_parse_results.append({
+                    "filename": candidate["filename"],
+                    "_upload_index": candidate.get("index", 10 ** 9),
+                    "error_info": f"MinerU解析失败: {error}",
+                })
+                continue
+            parse_tasks.append(asyncio.create_task(_parse_saved_candidate(candidate, preprocessed_md_map)))
+
+        normal_parse_results = list(immediate_parse_results)
+        if parse_tasks:
+            normal_parse_results.extend(await asyncio.gather(*parse_tasks))
+        normal_parse_results.sort(key=lambda item: item.get("_upload_index", 10 ** 9))
 
     # ===== 阶段1B：压缩包解压 + 包内文件并行解析 =====
     archive_results = []
     archive_pending_results = []
     for file in archive_files:
         logger.info(f"extracting archive: {file.filename}")
-        sub_results, sub_pending = await _extract_archive(file, knowledge_name, ingest_mode)
+        _progress_step(
+            progress_id,
+            stage="解压压缩包",
+            current_file=file.filename,
+            message=f"正在解压压缩包：{file.filename}",
+        )
+        sub_results, sub_pending = await _extract_archive(file, knowledge_name, ingest_mode, progress_id)
         archive_results.extend(sub_results)
         archive_pending_results.extend(sub_pending)
 
@@ -2496,6 +3240,11 @@ async def upload_file(files: List[UploadFile]= File(...),
         success_count = sum(1 for f in files_info if not f.get("error_info"))
         logger.info(f"manual upload parsed: {success_count}/{len(files_info)} file(s) ready, "
                     f"task_id={task_id}")
+        _progress_finish(
+            progress_id,
+            success=success_count == len(files_info),
+            message=f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
+        )
         return JSONResponse(content={
             "task_id": task_id,
             "info": f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
@@ -2505,7 +3254,7 @@ async def upload_file(files: List[UploadFile]= File(...),
     # ===== 阶段2：串行入库（_ingest_lock 保护） =====
     logger.info(f"sequential ingesting {len(normal_parse_results)} parsed file(s)...")
     for parse_result in normal_parse_results:
-        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        ingest_result = await _ingest_file(parse_result, knowledge_name, progress_id=progress_id)
         results.append(ingest_result)
 
     # 压缩包结果（已在 _extract_archive 内完成入库）
@@ -2513,6 +3262,11 @@ async def upload_file(files: List[UploadFile]= File(...),
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"batch upload finished: {success_count}/{total} succeeded")
+    _progress_finish(
+        progress_id,
+        success=success_count == len(results),
+        message=f"批量入库完成：{success_count}/{len(results)} 个文件成功",
+    )
     return JSONResponse(content={
         "info": f"batch upload finished: {success_count}/{total} succeeded",
         "details": results,
@@ -2527,7 +3281,7 @@ class ConfirmIngestParam(BaseModel):
 
 
 @app.post("/confirm_ingest")
-async def confirm_ingest(param: ConfirmIngestParam):
+async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] = None):
     """确认入库：对 /upload_file?ingest_mode=manual 暂存的解析结果执行抽取+入库。
 
     file_names 可选：传了只入库指定的文件（逐文件确认场景），未入库的剩余文件
@@ -2556,11 +3310,16 @@ async def confirm_ingest(param: ConfirmIngestParam):
         selected = all_results
         remaining = []
 
+    _progress_init(
+        progress_id,
+        total_files=len(selected),
+        message=f"准备入库 {len(selected)} 个文件",
+    )
     logger.info(f"[/confirm_ingest] task={task_id}, knowledge={knowledge_name}, "
                 f"files={len(selected)}")
     results = []
     for parse_result in selected:
-        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        ingest_result = await _ingest_file(parse_result, knowledge_name, progress_id=progress_id)
         results.append(ingest_result)
 
     # 更新暂存：剩余文件保留（逐文件确认场景），全部处理完则删除任务
@@ -2572,6 +3331,11 @@ async def confirm_ingest(param: ConfirmIngestParam):
 
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"confirm ingest finished: {success_count}/{len(results)} succeeded (task={task_id})")
+    _progress_finish(
+        progress_id,
+        success=success_count == len(results),
+        message=f"入库完成：{success_count}/{len(results)} 个文件成功",
+    )
     return JSONResponse(content={
         "info": f"batch ingest finished: {success_count}/{len(results)} succeeded",
         "details": results,
@@ -2636,6 +3400,76 @@ class TestQueryLLMParam(BaseModel):
     token: Optional[str] = ""
 
 
+class FetchModelsParam(BaseModel):
+    """模型列表拉取参数。通过后端代理请求，确保与后端真实网络路径一致。"""
+    service_url: str
+    token: Optional[str] = ""
+
+
+def _resolve_models_url(service_url: str) -> str:
+    """从 OpenAI 兼容推理地址推导 /v1/models 地址。"""
+    url = normalize_service_url(service_url, "")
+    if not url:
+        return ""
+    url = url.rstrip("/")
+    if url.endswith("/v1/models"):
+        return url
+    for seg in ("/chat/completions", "/embeddings", "/rerank", "/completions"):
+        idx = url.find(seg)
+        if idx != -1 and url[:idx].endswith("/v1"):
+            return url[:idx] + "/models"
+    if url.endswith("/v1"):
+        return url + "/models"
+    if "/v1/" in url:
+        return url.split("/v1/", 1)[0] + "/v1/models"
+    return url + "/v1/models"
+
+
+@app.post("/fetch_models")
+async def fetch_models(param: FetchModelsParam):
+    """从后端侧拉取 OpenAI 兼容服务模型列表，避免前端机器网络不可达造成误判。"""
+    models_url = _resolve_models_url(param.service_url)
+    if not models_url:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
+                            content={"success": False, "message": "请先填写服务URL", "models": []})
+    headers = {}
+    if param.token:
+        headers["Authorization"] = f"Bearer {param.token}"
+    try:
+        logger.info(f"[fetch_models] request models_url={models_url}")
+        resp = await asyncio.to_thread(httpx.get, models_url, headers=headers, timeout=8)
+        if resp.status_code >= 300:
+            return JSONResponse(content={
+                "success": False,
+                "message": f"模型列表拉取失败（HTTP {resp.status_code}）：{resp.text[:200]}",
+                "models": [],
+                "models_url": models_url,
+            })
+        data = resp.json()
+        items = data.get("data", []) if isinstance(data, dict) else data
+        names = []
+        for item in items:
+            if isinstance(item, dict):
+                name = item.get("id") or item.get("model") or item.get("name")
+                if name:
+                    names.append(str(name))
+            elif isinstance(item, str):
+                names.append(item)
+        return JSONResponse(content={
+            "success": bool(names),
+            "message": f"拉取成功，共 {len(names)} 个模型" if names else "服务可达但未返回模型名称",
+            "models": names,
+            "models_url": models_url,
+        })
+    except httpx.TimeoutException:
+        return JSONResponse(content={"success": False, "message": f"连接超时：{models_url}",
+                                     "models": [], "models_url": models_url})
+    except Exception as e:
+        logger.error(f"fetch models failed: {e}")
+        return JSONResponse(content={"success": False, "message": f"模型列表拉取失败: {str(e)[:200]}",
+                                     "models": [], "models_url": models_url})
+
+
 @app.post("/test_query_llm")
 async def test_query_llm(param: TestQueryLLMParam):
     """测试检索问答模型服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求。
@@ -2651,10 +3485,12 @@ async def test_query_llm(param: TestQueryLLMParam):
                 "success": False,
                 "message": "请先填写服务URL与模型名称",
             })
+        service_url = normalize_service_url(param.service_url, "/v1/chat/completions")
+        logger.info(f"[test_query_llm] request service_url={service_url}, model={param.model_name}")
         llm = Text2TextLLM(
-            base_url=normalize_service_url(param.service_url, "/v1/chat/completions"),
+            base_url=service_url,
             model_name=param.model_name,
-            token=param.token or CONFIG["token"],
+            token=param.token or _get_global_token(),
             client_param=ClientParam(timeout=15, use_http=True),
             llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
         )
@@ -2692,10 +3528,11 @@ async def test_llm(param: TestLlmParam):
         if not param.base_url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         base_url = normalize_service_url(param.base_url, "/v1/chat/completions")
+        logger.info(f"[test_llm] request base_url={base_url}, model={param.model_name}")
         llm = Text2TextLLM(
             base_url=base_url,
             model_name=param.model_name,
-            token=param.token or CONFIG["token"],
+            token=param.token or _get_global_token(),
             client_param=ClientParam(timeout=15, use_http=True),
             llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
         )
@@ -2722,12 +3559,14 @@ async def test_reranker(param: TestRerankerParam):
         if not param.url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         url = normalize_service_url(param.url, "/v1/rerank")
-        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=15, use_http=True),
-                               token=param.token or CONFIG["token"], model_name=param.model_name)
+        logger.info(f"[test_reranker] request url={url}, model={param.model_name}")
+        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=3, retries=0, use_http=True),
+                               token=param.token or _get_global_token(), model_name=param.model_name,
+                               allow_legacy_fallback=False)
         scores = reranker.rerank("ping", ["ping"], batch_size=1)
         if len(scores) > 0:
             return _test_response(True, "连接成功，Reranker 服务正常（已重排 1 个文本）")
-        return _test_response(False, "服务可达但返回为空，请检查模型名称、token 与接口路径")
+        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
     except Exception as e:
         logger.error(f"test reranker failed: {e}")
         return _test_response(False, f"连接失败: {str(e)[:200]}")
@@ -2747,13 +3586,14 @@ async def test_embedding(param: TestEmbeddingParam):
         if not param.url or not param.model_name:
             return _test_response(False, "请先填写服务URL与模型名称")
         url = normalize_service_url(param.url, "/v1/embeddings")
+        logger.info(f"[test_embedding] request url={url}, model={param.model_name}")
         emb = TEIEmbedding(url=url, client_param=ClientParam(timeout=15, use_http=True,
                                                              response_limit_size=10 * MB),
-                           token=param.token or CONFIG["token"], model_name=param.model_name)
+                           token=param.token or _get_global_token(), model_name=param.model_name)
         vec = emb.embed_query("ping")
         if vec:
             return _test_response(True, f"连接成功，Embedding 服务正常（向量维度 {len(vec)}）")
-        return _test_response(False, "服务可达但返回为空，请检查模型名称、token 与接口路径")
+        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
     except Exception as e:
         logger.error(f"test embedding failed: {e}")
         return _test_response(False, f"连接失败: {str(e)[:200]}")
@@ -2892,9 +3732,7 @@ async def retrieve(arg: RetrievalParam):
 
     pipeline = get_pipeline(arg.knowledge_name)
 
-    # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
-    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
                                             similarity_tail_threshold=score_threshold,
@@ -2902,7 +3740,7 @@ async def retrieve(arg: RetrievalParam):
                                             reranker_top_k=top_k,
                                             subgraph_depth=subgraph_depth,
                                             use_text=False,
-                                            entity_extract_prompt=entity_extract_prompt)
+                                            entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
     reranker = get_reranker()
     scores = reranker.rerank(arg.query, raw_text_nodes)
     final_contexts = []
@@ -2977,9 +3815,7 @@ async def retrieve(arg: RetrievalParam):
     q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
 
     pipeline = get_pipeline(arg.knowledge_name)
-    # 使用可能自定义的实体提取 Prompt
     prompts_cfg = _config_manager.load_prompts()
-    entity_extract_prompt = prompts_cfg.get("retrieval", {}).get("entity_extract", QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
 
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
@@ -2988,7 +3824,7 @@ async def retrieve(arg: RetrievalParam):
                                                  reranker_top_k=top_k,
                                                  subgraph_depth=subgraph_depth,
                                                  use_text=False,
-                                                 entity_extract_prompt=entity_extract_prompt)
+                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     graph_chunks = [info['content'] for info in sub_graph['chunks']]
 
@@ -3745,6 +4581,10 @@ class UpdateConfigParam(BaseModel):
     data: Any
 
 
+class ImportConfigParam(BaseModel):
+    config: Dict[str, Any]
+
+
 @app.post("/get_config")
 async def get_config():
     """获取当前运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。"""
@@ -3755,7 +4595,7 @@ async def get_config():
 @app.post("/update_config")
 async def update_config(param: UpdateConfigParam):
     """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
+    valid_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
     if param.section not in valid_sections:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
@@ -3792,6 +4632,56 @@ async def reset_config(section: Optional[str] = None):
         updated = _config_manager.reset_runtime_config(section)
         _pipeline_cache.clear()
         return JSONResponse(content={"message": "ok", "reset": section or "all"})
+    except ValueError as e:
+        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
+
+
+@app.post("/export_config")
+async def export_config():
+    """导出完整配置：运行时服务配置 + 文档切分配置 + 自定义 Prompt。"""
+    cfg = _config_manager.load_runtime_config()
+    cfg["splitters"] = _config_manager.load_chunk_config()
+    cfg["prompts"] = _config_manager.load_prompts()
+    return JSONResponse(content=cfg)
+
+
+@app.post("/import_config")
+async def import_config(param: ImportConfigParam):
+    """导入完整配置文件。
+
+    兼容旧版仅包含运行时服务配置的 ragsdk_config.json；新版额外支持
+    splitters/chunk_config 与 prompts/prompt_config。
+    """
+    valid_runtime_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
+    imported = []
+    warnings = []
+    try:
+        cfg = param.config
+        for section in valid_runtime_sections:
+            if section in cfg:
+                _config_manager.save_runtime_config(section, cfg[section])
+                imported.append(section)
+
+        chunk_cfg = cfg.get("splitters", cfg.get("chunk_config"))
+        if chunk_cfg is not None:
+            _config_manager.save_chunk_config(chunk_cfg)
+            imported.append("splitters")
+
+        prompts_cfg = cfg.get("prompts", cfg.get("prompt_config"))
+        if prompts_cfg is not None:
+            _, prompt_warnings = _config_manager.save_prompts(prompts_cfg)
+            warnings.extend(prompt_warnings)
+            imported.append("prompts")
+
+        if not imported:
+            return JSONResponse(
+                status_code=HTTPStatus.BAD_REQUEST,
+                content={"error": "未识别到可导入的配置项"},
+            )
+
+        _pipeline_cache.clear()
+        logger.info(f"[配置变更] import_config imported={imported}")
+        return JSONResponse(content={"message": "ok", "imported": imported, "warnings": warnings})
     except ValueError as e:
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
 

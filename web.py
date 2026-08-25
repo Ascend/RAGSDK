@@ -1,10 +1,12 @@
 import streamlit as st
 import requests
 import json
+import math
 import re
 import time
 import threading
 import hashlib
+import uuid
 from typing import Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -776,7 +778,8 @@ div[data-testid="stPopoverBody"] {
    注意：带 help 的按钮（如「拉取模型」↻ 按钮）会被 BaseWeb Tooltip 包裹层
    插入 .stButton 与 <button> 之间，必须用后代选择器 .stButton button，
    否则按钮不受主题控制、日间模式下仍为内置暗色背景。 */
-.stButton button {
+.stButton button,
+[data-testid="stDownloadButton"] button {
     border-radius: 6px !important;
     font-weight: 600 !important;
     font-size: 0.85rem !important;
@@ -785,15 +788,38 @@ div[data-testid="stPopoverBody"] {
     border: 1px solid var(--border-color) !important;
     transition: all 0.15s ease !important;
 }
-.stButton button:hover {
+.stButton button p,
+.stButton button span,
+[data-testid="stDownloadButton"] button p,
+[data-testid="stDownloadButton"] button span {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
+.stButton button:hover,
+[data-testid="stDownloadButton"] button:hover {
     border-color: var(--accent-color) !important;
     color: var(--accent-color) !important;
     background-color: var(--btn-hover-bg) !important;
 }
-.stButton button[kind="primary"] {
+.stButton button:hover p,
+.stButton button:hover span,
+[data-testid="stDownloadButton"] button:hover p,
+[data-testid="stDownloadButton"] button:hover span {
+    color: var(--accent-color) !important;
+    -webkit-text-fill-color: var(--accent-color) !important;
+}
+.stButton button[kind="primary"],
+[data-testid="stDownloadButton"] button[kind="primary"] {
     background-color: var(--accent-color) !important;
     color: #ffffff !important;
     border: none !important;
+}
+.stButton button[kind="primary"] p,
+.stButton button[kind="primary"] span,
+[data-testid="stDownloadButton"] button[kind="primary"] p,
+[data-testid="stDownloadButton"] button[kind="primary"] span {
+    color: #ffffff !important;
+    -webkit-text-fill-color: #ffffff !important;
 }
 
 /* ---- Markdown 文案强制颜色映射 ---- */
@@ -882,10 +908,24 @@ div[data-testid="stPopoverBody"] {
 }
 
 /* ==== 按钮背景强制覆盖（修复日间模式按钮仍为黑色）==== */
-.stButton button:not([kind="primary"]) {
+.stButton button:not([kind="primary"]),
+[data-testid="stDownloadButton"] button:not([kind="primary"]) {
     background-color: var(--btn-bg) !important;
     color: var(--text-primary) !important;
     border-color: var(--border-color) !important;
+}
+.stButton button:not([kind="primary"]):hover,
+[data-testid="stDownloadButton"] button:not([kind="primary"]):hover {
+    background-color: var(--btn-hover-bg) !important;
+    color: var(--accent-color) !important;
+    border-color: var(--accent-color) !important;
+}
+.stButton button:not([kind="primary"]):hover p,
+.stButton button:not([kind="primary"]):hover span,
+[data-testid="stDownloadButton"] button:not([kind="primary"]):hover p,
+[data-testid="stDownloadButton"] button:not([kind="primary"]):hover span {
+    color: var(--accent-color) !important;
+    -webkit-text-fill-color: var(--accent-color) !important;
 }
 
 /* =====================================================================
@@ -1050,7 +1090,7 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 """, height=1, width=1, tab_index=-1)
 
 
-API_BASE_DEFAULT = "http://localhost:8039"
+API_BASE_DEFAULT = "http://127.0.0.1:8039"
 UPLOAD_TIMEOUT = 3600
 QUERY_TIMEOUT = 300
 
@@ -1117,6 +1157,100 @@ def _wait_thread_with_keepalive(t: threading.Thread, progress_bar, status_contai
         stage_idx += 1
 
 
+def _new_progress_id(prefix: str) -> str:
+    """生成前后端轮询进度使用的任务 ID。"""
+    return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def _get_task_progress(progress_id: str) -> Optional[dict]:
+    """查询后端长任务进度；404/异常时返回 None，避免影响原长请求。"""
+    try:
+        resp = get_session().get(f"{api_base()}/task_progress/{progress_id}", timeout=5)
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
+        if resp.status_code < 300:
+            return resp.json()
+    except Exception:
+        return None
+    return None
+
+
+def _delete_task_progress(progress_id: str) -> None:
+    """任务结束后清理后端进度缓存（失败静默）。"""
+    try:
+        get_session().delete(f"{api_base()}/task_progress/{progress_id}", timeout=5)
+    except Exception:
+        pass
+
+
+def _format_progress_text(progress: dict, fallback: str) -> str:
+    """格式化进度条文本。"""
+    stage = progress.get("stage") or "处理中"
+    current_file = progress.get("current_file") or ""
+    completed = int(progress.get("completed_files", 0) or 0)
+    total = int(progress.get("total_files", 0) or 0)
+    failed = int(progress.get("failed_files", 0) or 0)
+    count_text = f"{completed}/{total}" if total else f"{completed}"
+    file_text = f"：{current_file}" if current_file else ""
+    failed_text = f"，失败 {failed}" if failed else ""
+    return f"{stage}{file_text}（{count_text}{failed_text}）" if stage else fallback
+
+
+def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_bar,
+                               status_container, fallback_stages) -> None:
+    """等待后台线程结束，并轮询后端真实进度更新前端状态栏。"""
+    keepalive_next = time.time() + KEEPALIVE_INTERVAL
+    stage_idx = 0
+    last_message = ""
+    last_detail_count = 0
+    while t.is_alive():
+        progress = _get_task_progress(progress_id)
+        if progress:
+            percent = min(max(float(progress.get("percent", 0.02) or 0.02), 0.0), 1.0)
+            text = _format_progress_text(progress, "任务进行中...")
+            progress_bar.progress(percent, text=text)
+            try:
+                status_container.update(label=text)
+                message = progress.get("message") or text
+                if message and message != last_message:
+                    status_container.write(message)
+                    last_message = message
+                details = progress.get("details") or []
+                for detail in details[last_detail_count:last_detail_count + 5]:
+                    marker = "完成" if detail.get("success") else "失败"
+                    status_container.write(
+                        f"{marker}：{detail.get('file', '')} - {detail.get('message', '')}"
+                    )
+                last_detail_count = len(details)
+            except Exception:
+                pass
+        else:
+            val, msg = fallback_stages[stage_idx % len(fallback_stages)]
+            progress_bar.progress(val, text=msg)
+            try:
+                status_container.update(label=msg)
+            except Exception:
+                pass
+            stage_idx += 1
+
+        now = time.time()
+        if now >= keepalive_next:
+            keepalive_next = now + KEEPALIVE_INTERVAL
+            _send_keepalive()
+        t.join(timeout=1.0)
+
+    progress = _get_task_progress(progress_id)
+    if progress:
+        text = _format_progress_text(progress, progress.get("message", "任务结束"))
+        progress_bar.progress(min(float(progress.get("percent", 1.0) or 1.0), 1.0), text=text)
+        try:
+            status = progress.get("status")
+            state = "complete" if status == "complete" else "error" if status == "error" else "running"
+            status_container.update(label=progress.get("message") or text, state=state)
+        except Exception:
+            pass
+
+
 @st.cache_resource
 def get_session() -> requests.Session:
     return requests.Session()
@@ -1147,7 +1281,7 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     return None
 
 
-def _do_test_connection(endpoint: str, payload: dict) -> None:
+def _do_test_connection(endpoint: str, payload: dict, render: bool = True):
     """「测试后端连接」按钮统一处理：调用后端测试接口并展示结果。
 
     传当前输入框值（未保存也可测试）；后端统一返回 {"success": bool, "message": str}。
@@ -1155,17 +1289,90 @@ def _do_test_connection(endpoint: str, payload: dict) -> None:
     with st.spinner("正在测试连接..."):
         resp = request("POST", endpoint, json=payload, timeout=30)
     if resp is None:
-        st.error("无法连接到后端服务，请检查后端地址")
+        result = {"success": False, "message": "无法连接到后端服务，请检查后端地址"}
     else:
         try:
             data = resp.json()
         except ValueError:
-            st.error(f"响应解析失败: {resp.text[:200]}")
+            result = {"success": False, "message": f"响应解析失败: {resp.text[:200]}"}
         else:
-            if data.get("success"):
-                st.success(data.get("message", "连接成功"))
+            result = {
+                "success": bool(data.get("success")),
+                "message": data.get("message", "连接成功" if data.get("success") else "连接失败"),
+            }
+    if render:
+        if result["success"]:
+            st.success(result["message"])
+        else:
+            st.error(result["message"])
+    return result
+
+
+def _render_url_instances(label: str,
+                          urls_key: str,
+                          state_prefix: str,
+                          default_urls: list,
+                          default_path: str,
+                          test_endpoint: str,
+                          test_payload_builder,
+                          cfg_ver: int) -> list:
+    """统一渲染服务多实例 URL 列表，返回当前输入的 URL 列表。"""
+    if urls_key not in st.session_state:
+        st.session_state[urls_key] = [
+            s for s in default_urls
+            if isinstance(s, str) and s.strip()
+        ] or [""]
+
+    updated_urls = []
+    for i, server_url in enumerate(st.session_state[urls_key]):
+        c_url, c_test, c_del = st.columns([7, 1.1, 1.1])
+        with c_url:
+            url_i = st.text_input(
+                f"{label} 服务URL #{i + 1}",
+                value=server_url,
+                key=f"{state_prefix}_url_{cfg_ver}_{i}",
+            )
+        with c_test:
+            st.write("")
+            if st.button("测试", key=f"test_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
+                if not url_i.strip():
+                    st.session_state[f"{state_prefix}_test_result_{i}"] = {
+                        "success": False,
+                        "message": "请先填写服务URL",
+                    }
+                else:
+                    result = _do_test_connection(
+                        test_endpoint,
+                        test_payload_builder(url_i.strip()),
+                        render=False,
+                    )
+                    st.session_state[f"{state_prefix}_test_result_{i}"] = result
+        with c_del:
+            st.write("")
+            if len(st.session_state[urls_key]) > 1:
+                if st.button("删除", key=f"del_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
+                    st.session_state[urls_key].pop(i)
+                    st.session_state.pop(f"{state_prefix}_test_result_{i}", None)
+                    st.rerun()
+
+        result = st.session_state.get(f"{state_prefix}_test_result_{i}")
+        if result:
+            message = result.get("message", "")
+            if result.get("success"):
+                st.success(message)
             else:
-                st.error(data.get("message", "连接失败"))
+                st.error(message)
+        updated_urls.append(url_i)
+
+    if st.button(f"+ 添加 {label} 实例", key=f"add_{state_prefix}_{cfg_ver}", use_container_width=True):
+        st.session_state[urls_key].append("")
+        st.rerun()
+
+    return [
+        _normalize_service_url(url.strip(), default_path)
+        for url in updated_urls
+        if url.strip()
+    ]
 
 
 def _load_knowledge_list():
@@ -1196,7 +1403,7 @@ def get_knowledge_name() -> str:
 def _normalize_service_url(raw: str, default_path: str = "") -> str:
     """将用户输入的 ip:port 形式补全为完整服务 URL（与后端 normalize_service_url 规则一致）。
 
-    - 未带 http(s):// 前缀时自动补 http://（如 "192.168.9.146:2025"）
+    - 未带 http(s):// 前缀时自动补 http://（如 "10.0.0.10:2025"）
     - 仅 host:port（无路径部分）时追加 default_path（如 /v1/chat/completions）；
       已含完整路径的输入原样保留（兼容存量完整 URL 配置）
     """
@@ -1240,26 +1447,17 @@ def _resolve_models_url(base_url: str) -> str:
 
 
 def _fetch_models(base_url: str, timeout: int = 8) -> Optional[list]:
-    """从 OpenAI 兼容服务拉取可用模型名称列表；失败返回 None。"""
-    models_url = _resolve_models_url(base_url)
-    if not models_url:
+    """通过后端代理拉取可用模型名称列表；失败返回 None。"""
+    if not (base_url or "").strip():
         return None
     try:
-        resp = get_session().get(models_url, timeout=timeout)
-        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
-            resp.encoding = "utf-8"
+        resp = request("POST", "/fetch_models", json={"service_url": base_url.strip()},
+                       timeout=max(timeout + 5, 15))
+        if resp is None:
+            return None
         if resp.status_code < 300:
             data = resp.json()
-            items = data.get("data", []) if isinstance(data, dict) else data
-            names = []
-            for it in items:
-                if isinstance(it, dict):
-                    n = it.get("id") or it.get("model") or it.get("name")
-                    if n:
-                        names.append(str(n))
-                elif isinstance(it, str):
-                    names.append(it)
-            return names
+            return data.get("models", []) if isinstance(data, dict) else []
         return None
     except Exception:
         return None
@@ -1332,11 +1530,8 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         _cur = st.session_state.get(model_key, model_value)
         if not _cur and cached_models:
             _cur = cached_models[0]
-        # 仅当 key 尚未写入 session_state 时传 value=：
-        # 「拉取模型」通过 Session State API 回写 model_key 后，若仍同时传 value=
-        # 会触发 "created with a default value but also had its value set via the
-        # Session State API" 警告；条件传值行为与之前完全一致（session_state 值优先），
-        # 仅消除重复赋值警告、保证用户手动输入不被覆盖。
+        # 首次实例化时用后端配置的模型名初始化；后续 rerun 不再传 value，
+        # 由 Streamlit 保留用户当前输入，避免覆盖未保存编辑。
         _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
         if model_key not in st.session_state:
             _model_kwargs["value"] = _cur
@@ -1388,6 +1583,24 @@ def _get_prompts_cached(timeout: int = 10) -> dict:
     return st.session_state.get("_init_prompts_config", {})
 
 
+def _clear_prompt_widget_state() -> None:
+    """清理 Prompt 面板 widget 状态，避免导入/重置后 text_area 继续显示旧值。"""
+    for _k in list(st.session_state.keys()):
+        if _k == "prompt_type" or _k.startswith("prompt_field_") or _k.startswith("prompt_text_"):
+            st.session_state.pop(_k, None)
+
+
+def _config_widget_version() -> str:
+    """配置导入/全量重置后递增版本，使配置面板 widget 重建并回显最新值。"""
+    return str(st.session_state.get("_config_widget_version", 0))
+
+
+def _invalidate_runtime_config_cache() -> None:
+    """保存/重置运行时配置后清理前端缓存，避免后续 rerun 继续使用旧配置。"""
+    st.session_state.pop("_init_config", None)
+    st.session_state["_config_widget_version"] = int(st.session_state.get("_config_widget_version", 0)) + 1
+
+
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
     # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
@@ -1395,6 +1608,7 @@ with st.sidebar:
     _btn_bg = "#1f242d" if _is_dark else "#ffffff"
     _btn_text = "#f1f5f9" if _is_dark else "#0f172a"
     _btn_border = "#262d3d" if _is_dark else "#e2e8f0"
+    _cfg_ver = _config_widget_version()
     st.markdown(f"""<style>
     .stButton button[kind="secondary"] {{
         background-color: {_btn_bg} !important;
@@ -1440,14 +1654,14 @@ with st.sidebar:
             st.session_state["llm_configs"] = cfg.get("llm", [])
             if not st.session_state.get("llm_configs"):
                 st.session_state["llm_configs"] = [{
-                    "base_url": "http://192.168.9.146:2025/v1/chat/completions",
-                    "model_name": "Llama3-8B-Chinese-Chat",
+                    "base_url": "",
+                    "model_name": "",
                     "token": "",
                     "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
                 }]
 
         st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。"
-                   "服务URL 可只填 ip:port（如 192.168.9.146:2025），其余自动拼接。")
+                   "服务URL 可只填 ip:port，其余自动拼接。")
 
         updated_llm = []
         for i, llm_cfg in enumerate(st.session_state["llm_configs"]):
@@ -1456,17 +1670,17 @@ with st.sidebar:
                 url, model = _model_autoload_field(
                     "服务URL", "模型名称",
                     llm_cfg.get("base_url", ""), llm_cfg.get("model_name", ""),
-                    key_prefix=f"llm_{i}",
+                    key_prefix=f"llm_{_cfg_ver}_{i}",
                 )
                 c3, c4 = st.columns(2)
                 with c3:
-                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{i}")
-                    temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{i}")
+                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{_cfg_ver}_{i}")
+                    temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{_cfg_ver}_{i}")
                 with c4:
-                    tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{i}")
-                    to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{i}")
+                    tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{_cfg_ver}_{i}")
+                    to = st.number_input("timeout(秒)", 1, 3600, value=int(llm_cfg.get("timeout", 180)), key=f"llm_to_{_cfg_ver}_{i}")
                 token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                      value=llm_cfg.get("token", ""), key=f"llm_token_{i}")
+                                      value=llm_cfg.get("token", ""), key=f"llm_token_{_cfg_ver}_{i}")
                 # 测试后端连接按钮：传当前输入框值（未保存也可测试）
                 if st.button("测试后端连接", key=f"test_llm_{i}", use_container_width=True):
                     if not url.strip() or not model.strip():
@@ -1501,6 +1715,7 @@ with st.sidebar:
                 resp = request("POST", "/update_config", json={"section": "llm", "data": updated_llm}, timeout=30)
                 if resp and resp.status_code < 300:
                     st.session_state["llm_configs"] = updated_llm
+                    _invalidate_runtime_config_cache()
                     st.success("LLM 配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1528,10 +1743,10 @@ with st.sidebar:
         qllm_url, qllm_model = _model_autoload_field(
             "检索问答 服务URL", "检索问答 模型名称",
             qc.get("service_url", ""), qc.get("model_name", ""),
-            key_prefix="qllm",
+            key_prefix=f"qllm_{_cfg_ver}",
         )
         qllm_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                   value=qc.get("token", ""), key="qllm_token")
+                                   value=qc.get("token", ""), key=f"qllm_token_{_cfg_ver}")
 
         # 测试后端连接按钮：传当前输入框值（未保存也可测试），与其它模型服务配置面板一致
         if st.button("测试后端连接", key="test_qllm", use_container_width=True):
@@ -1558,6 +1773,7 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     # 与当前配置合并：保留未在面板暴露的字段（max_tokens 等）
                     st.session_state["qllm_config"] = {**qc, **data}
+                    _invalidate_runtime_config_cache()
                     st.success("检索问答模型配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1577,52 +1793,137 @@ with st.sidebar:
             st.session_state["emb_config"] = cfg.get("embedding", {})
             st.session_state["rerank_config"] = cfg.get("reranker", {})
 
+            def _init_service_instances(service_cfg: dict) -> list:
+                instances = service_cfg.get("instances") or []
+                if instances:
+                    return [
+                        {
+                            "url": item.get("url", ""),
+                            "model_name": item.get("model_name", ""),
+                            "token": item.get("token", ""),
+                        }
+                        for item in instances
+                        if isinstance(item, dict)
+                    ] or [{"url": "http://", "model_name": "", "token": ""}]
+                urls = service_cfg.get("urls") or [service_cfg.get("url", "")]
+                return [
+                    {
+                        "url": url,
+                        "model_name": service_cfg.get("model_name", ""),
+                        "token": service_cfg.get("token", ""),
+                    }
+                    for url in urls
+                    if isinstance(url, str) and url.strip()
+                ] or [{"url": "http://", "model_name": "", "token": ""}]
+
+            st.session_state["rerank_instances"] = _init_service_instances(st.session_state["rerank_config"])
+            st.session_state["emb_instances"] = _init_service_instances(st.session_state["emb_config"])
+
         st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
-        rr_url, rr_model = _model_autoload_field(
-            "服务URL", "模型名称",
-            st.session_state.get("rerank_config", {}).get("url", ""),
-            st.session_state.get("rerank_config", {}).get("model_name", ""),
-            key_prefix="rr",
-        )
-        rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                 value=st.session_state.get("rerank_config", {}).get("token", ""), key="rr_token")
-        if st.button("测试后端连接", key="test_rr", use_container_width=True):
-            if not rr_url.strip() or not rr_model.strip():
-                st.error("请先填写服务URL与模型名称")
-            else:
-                _do_test_connection("/test_reranker", {
-                    "url": rr_url.strip(), "model_name": rr_model.strip(), "token": rr_token.strip(),
+        updated_rerank_instances = []
+        for i, item in enumerate(st.session_state.get("rerank_instances", [])):
+            with st.container(border=True):
+                st.caption(f"Reranker 实例 #{i + 1}")
+                rr_url, rr_model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    item.get("url", ""), item.get("model_name", ""),
+                    key_prefix=f"rr_{_cfg_ver}_{i}",
+                )
+                rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                         value=item.get("token", ""), key=f"rr_token_{_cfg_ver}_{i}")
+                if st.button("测试后端连接", key=f"test_rr_{_cfg_ver}_{i}", use_container_width=True):
+                    if not rr_url.strip() or not rr_model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_reranker", {
+                            "url": rr_url.strip(),
+                            "model_name": rr_model.strip(),
+                            "token": rr_token.strip(),
+                        })
+                if len(st.session_state["rerank_instances"]) > 1:
+                    if st.button("删除此实例", key=f"del_rr_{_cfg_ver}_{i}", use_container_width=True):
+                        st.session_state["rerank_instances"].pop(i)
+                        st.rerun()
+                updated_rerank_instances.append({
+                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
+                    "model_name": rr_model,
+                    "token": rr_token,
                 })
 
+        if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
+            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.rerun()
+
         st.caption("Embedding（服务URL 可只填 ip:port，其余自动拼接）")
-        emb_url, emb_model = _model_autoload_field(
-            "服务URL", "模型名称",
-            st.session_state.get("emb_config", {}).get("url", ""),
-            st.session_state.get("emb_config", {}).get("model_name", ""),
-            key_prefix="emb",
-        )
-        emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                  value=st.session_state.get("emb_config", {}).get("token", ""), key="emb_token")
-        if st.button("测试后端连接", key="test_emb", use_container_width=True):
-            if not emb_url.strip() or not emb_model.strip():
-                st.error("请先填写服务URL与模型名称")
-            else:
-                _do_test_connection("/test_embedding", {
-                    "url": emb_url.strip(), "model_name": emb_model.strip(), "token": emb_token.strip(),
+        updated_emb_instances = []
+        for i, item in enumerate(st.session_state.get("emb_instances", [])):
+            with st.container(border=True):
+                st.caption(f"Embedding 实例 #{i + 1}")
+                emb_url, emb_model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    item.get("url", ""), item.get("model_name", ""),
+                    key_prefix=f"emb_{_cfg_ver}_{i}",
+                )
+                emb_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                          value=item.get("token", ""), key=f"emb_token_{_cfg_ver}_{i}")
+                if st.button("测试后端连接", key=f"test_emb_{_cfg_ver}_{i}", use_container_width=True):
+                    if not emb_url.strip() or not emb_model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_embedding", {
+                            "url": emb_url.strip(),
+                            "model_name": emb_model.strip(),
+                            "token": emb_token.strip(),
+                        })
+                if len(st.session_state["emb_instances"]) > 1:
+                    if st.button("删除此实例", key=f"del_emb_{_cfg_ver}_{i}", use_container_width=True):
+                        st.session_state["emb_instances"].pop(i)
+                        st.rerun()
+                updated_emb_instances.append({
+                    "url": _normalize_service_url(emb_url, "/v1/embeddings"),
+                    "model_name": emb_model,
+                    "token": emb_token,
                 })
+
+        if st.button("+ 添加 Embedding 实例", key=f"add_emb_instance_{_cfg_ver}", use_container_width=True):
+            st.session_state["emb_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.rerun()
 
         col_s2, col_r2 = st.columns(2)
         with col_s2:
             if st.button("保存配置", key="save_emb", use_container_width=True):
+                normalized_rerank_urls = [item["url"] for item in updated_rerank_instances if item["url"].strip()]
+                normalized_emb_urls = [item["url"] for item in updated_emb_instances if item["url"].strip()]
                 resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {
-                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
-                    "model_name": rr_model, "token": rr_token}}, timeout=30)
+                    "url": normalized_rerank_urls[0] if normalized_rerank_urls else "",
+                    "urls": normalized_rerank_urls,
+                    "model_name": updated_rerank_instances[0]["model_name"] if updated_rerank_instances else "",
+                    "token": updated_rerank_instances[0]["token"] if updated_rerank_instances else "",
+                    "instances": updated_rerank_instances}}, timeout=30)
                 resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {
-                    "url": _normalize_service_url(emb_url, "/v1/embeddings"),
-                    "model_name": emb_model, "token": emb_token}}, timeout=30)
+                    "url": normalized_emb_urls[0] if normalized_emb_urls else "",
+                    "urls": normalized_emb_urls,
+                    "model_name": updated_emb_instances[0]["model_name"] if updated_emb_instances else "",
+                    "token": updated_emb_instances[0]["token"] if updated_emb_instances else "",
+                    "instances": updated_emb_instances}}, timeout=30)
                 if resp1 and resp2 and resp1.status_code < 300 and resp2.status_code < 300:
-                    st.session_state["rerank_config"] = {"url": rr_url, "model_name": rr_model, "token": rr_token}
-                    st.session_state["emb_config"] = {"url": emb_url, "model_name": emb_model, "token": emb_token}
+                    st.session_state["rerank_config"] = {
+                        "url": normalized_rerank_urls[0] if normalized_rerank_urls else "",
+                        "urls": normalized_rerank_urls,
+                        "model_name": updated_rerank_instances[0]["model_name"] if updated_rerank_instances else "",
+                        "token": updated_rerank_instances[0]["token"] if updated_rerank_instances else "",
+                        "instances": updated_rerank_instances,
+                    }
+                    st.session_state["emb_config"] = {
+                        "url": normalized_emb_urls[0] if normalized_emb_urls else "",
+                        "urls": normalized_emb_urls,
+                        "model_name": updated_emb_instances[0]["model_name"] if updated_emb_instances else "",
+                        "token": updated_emb_instances[0]["token"] if updated_emb_instances else "",
+                        "instances": updated_emb_instances,
+                    }
+                    st.session_state["rerank_instances"] = updated_rerank_instances
+                    st.session_state["emb_instances"] = updated_emb_instances
+                    _invalidate_runtime_config_cache()
                     st.success("已保存")
                 else:
                     st.error("保存失败")
@@ -1632,6 +1933,8 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "embedding"}, timeout=30)
                 st.session_state.pop("emb_config", None)
                 st.session_state.pop("rerank_config", None)
+                st.session_state.pop("emb_instances", None)
+                st.session_state.pop("rerank_instances", None)
                 st.session_state.pop("_init_config", None)
                 st.rerun()
 
@@ -1642,16 +1945,29 @@ with st.sidebar:
             st.session_state["mm_config"] = cfg.get("multimodal", {})
             st.session_state["video_configs"] = cfg.get("video", [])
             st.session_state["audio_config"] = cfg.get("audio", {})
+            mm_init = st.session_state["mm_config"]
+            parser_servers_init = mm_init.get("parser_servers") or [mm_init.get("parser_server", "")]
+            st.session_state["mm_parser_servers"] = [
+                s for s in parser_servers_init
+                if isinstance(s, str) and s.strip()
+            ] or [""]
 
         mm = st.session_state.get("mm_config", {})
+        mm_enabled = st.checkbox("启用多模态解析", value=bool(mm.get("enabled", False)),
+                                 key=f"mm_enabled_{_cfg_ver}")
         st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
-        parser_url = st.text_input("MinerU 服务URL", value=mm.get("parser_server", ""), key="parser_url")
-        output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key="output_dir")
-        if st.button("测试后端连接", key="test_mineru", use_container_width=True):
-            if not parser_url.strip():
-                st.error("请先填写服务URL")
-            else:
-                _do_test_connection("/test_mineru", {"service_url": parser_url.strip()})
+        normalized_parser_servers = _render_url_instances(
+            label="MinerU",
+            urls_key="mm_parser_servers",
+            state_prefix="mineru",
+            default_urls=mm.get("parser_servers") or [mm.get("parser_server", "")],
+            default_path="",
+            test_endpoint="/test_mineru",
+            test_payload_builder=lambda url: {"service_url": url},
+            cfg_ver=_cfg_ver,
+        )
+        parser_url = normalized_parser_servers[0] if normalized_parser_servers else ""
+        output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key=f"output_dir_{_cfg_ver}")
         st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
 
         st.caption("VLM 推理")
@@ -1661,16 +1977,16 @@ with st.sidebar:
         vlm_url, vlm_model = _model_autoload_field(
             "VLM 服务URL", "VLM 模型名称",
             vlm_default_url, mm.get("vlm_model_name", ""),
-            key_prefix="vlm",
+            key_prefix=f"vlm_{_cfg_ver}",
         )
         c5, c6 = st.columns(2)
         with c5:
-            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key="vlm_mt")
+            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key=f"vlm_mt_{_cfg_ver}")
         with c6:
-            vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key="vlm_temp")
-        vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key="vlm_to")
+            vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key=f"vlm_temp_{_cfg_ver}")
+        vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key=f"vlm_to_{_cfg_ver}")
         vlm_token = st.text_input("Token（留空不携带鉴权头）", type="password",
-                                  value=mm.get("vlm_token", ""), key="vlm_token")
+                                  value=mm.get("vlm_token", ""), key=f"vlm_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_vlm", use_container_width=True):
             if not vlm_url.strip() or not vlm_model.strip():
                 st.error("请先填写服务URL与模型名称")
@@ -1683,9 +1999,11 @@ with st.sidebar:
         with col_s3:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
-                    "parser_server": _normalize_service_url(parser_url, ""),
+                    "enabled": mm_enabled,
+                    "parser_server": parser_url,
+                    "parser_servers": normalized_parser_servers,
                     "output_folder": output_dir,
-                    "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else (mm.get("vlm_servers") or []),
+                    "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else [],
                     "vlm_model_name": vlm_model,
                     "vlm_token": vlm_token,
                     "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
@@ -1693,6 +2011,8 @@ with st.sidebar:
                 resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
                 if resp and resp.status_code < 300:
                     st.session_state["mm_config"] = data
+                    st.session_state["mm_parser_servers"] = normalized_parser_servers or [""]
+                    _invalidate_runtime_config_cache()
                     st.success("已保存")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1700,6 +2020,7 @@ with st.sidebar:
             if st.button("恢复默认", key="reset_mm", use_container_width=True):
                 request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
                 st.session_state.pop("mm_config", None)
+                st.session_state.pop("mm_parser_servers", None)
                 st.session_state.pop("_init_config", None)
                 st.rerun()
 
@@ -1709,15 +2030,15 @@ with st.sidebar:
         st.divider()
         st.caption("音频解析（ASR）— 负责 MP3/WAV/AAC 音频的语音转写，转写结果按文档流程切分入库")
         ac = st.session_state.get("audio_config", {})
-        audio_enabled = st.checkbox("启用音频解析", value=bool(ac.get("enabled", True)),
-                                    key="audio_enabled")
+        audio_enabled = st.checkbox("启用音频解析", value=bool(ac.get("enabled", False)),
+                                    key=f"audio_enabled_{_cfg_ver}")
         audio_url, audio_model = _model_autoload_field(
             "音频解析 服务URL", "音频解析 模型名称",
             ac.get("service_url", ""), ac.get("model_name", ""),
-            key_prefix="audio",
+            key_prefix=f"audio_{_cfg_ver}",
         )
         audio_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                    value=ac.get("token", ""), key="audio_token")
+                                    value=ac.get("token", ""), key=f"audio_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_audio", use_container_width=True):
             if not audio_url.strip() or not audio_model.strip():
                 st.error("请先填写服务URL与模型名称")
@@ -1734,15 +2055,15 @@ with st.sidebar:
         with c5a:
             audio_mt = st.number_input("max_tokens", 1, 2048,
                                        value=int(min(ac.get("max_tokens", 1024), 2048)),
-                                       key="audio_mt")
+                                       key=f"audio_mt_{_cfg_ver}")
         with c6a:
             audio_temp = st.number_input(
                 "temperature", 0.0, 2.0,
                 value=min(max(float(ac.get("temperature", 0.1)), 0.0), 2.0),
-                key="audio_temp")
+                key=f"audio_temp_{_cfg_ver}")
         audio_to = st.number_input("timeout(秒)", 1, 600,
                                    value=min(max(int(ac.get("timeout", 300)), 1), 600),
-                                   key="audio_to")
+                                   key=f"audio_to_{_cfg_ver}")
         col_s3a, col_r3a = st.columns(2)
         with col_s3a:
             if st.button("保存音频配置", key="save_audio", use_container_width=True):
@@ -1760,6 +2081,7 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     # 与当前配置合并：保留未在面板暴露的字段（batch_size 等）
                     st.session_state["audio_config"] = {**ac, **data}
+                    _invalidate_runtime_config_cache()
                     st.success("音频解析配置已保存并生效")
                 elif resp:
                     st.error(f"保存失败: {resp.text[:200]}")
@@ -1783,20 +2105,20 @@ with st.sidebar:
         cc = st.session_state.get("chunk_config", {})
         # 分组归属提示：各文件类型的切分参数实际由对应分组控制（修改前先确认所选分组）
         st.caption("文件类型分组：通用文档（txt / PDF / PPTX / DOCX / 音频转写稿）、"
-                   "Markdown（直接上传的 md）、CSV（csv/xlsx，表格按行聚合切分）")
-        file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key="chunk_ft")
+                   "Markdown（直接上传的 md）、CSV（csv/xls/xlsx，表格按行聚合切分）")
+        file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key=f"chunk_ft_{_cfg_ver}")
         group = cc.get(file_type, {})
         # key 带分组后缀：切换分组时输入框跟随显示该组配置（Streamlit widget state
         # 会保留旧值导致 value= 不生效，动态 key 强制重建 widget 回显正确分组值）
         cs = st.number_input("chunk_size", 1, 100000,
-                             value=int(group.get("chunk_size", 50)), key=f"chunk_cs_{file_type}")
+                             value=int(group.get("chunk_size", 50)), key=f"chunk_cs_{_cfg_ver}_{file_type}")
         co = st.number_input("chunk_overlap", 0, 100000,
-                             value=int(group.get("chunk_overlap", 0)), key=f"chunk_co_{file_type}")
+                             value=int(group.get("chunk_overlap", 0)), key=f"chunk_co_{_cfg_ver}_{file_type}")
         if file_type != "Markdown":
             sep = st.text_input("separator", value=group.get("separator", ""),
-                                key=f"chunk_sep_{file_type}")
+                                key=f"chunk_sep_{_cfg_ver}_{file_type}")
             is_regex = st.checkbox("正则分隔符", value=group.get("is_separator_regex", True),
-                                   key=f"chunk_regex_{file_type}")
+                                   key=f"chunk_regex_{_cfg_ver}_{file_type}")
 
         col_s4, col_r4 = st.columns(2)
         with col_s4:
@@ -1826,18 +2148,27 @@ with st.sidebar:
 
     # ==================== 配置面板5: 自定义 Prompt ====================
     with st.expander('自定义 Prompt', expanded=False):
+        if st.session_state.pop("_clear_prompt_widget_state", False):
+            _clear_prompt_widget_state()
+
         if "prompts_config" not in st.session_state:
             st.session_state["prompts_config"] = _get_prompts_cached()
 
         pc = st.session_state.get("prompts_config", {})
         prompt_type = st.selectbox("Prompt 类别", ["extraction", "retrieval"], key="prompt_type")
+        # 注意：prompt_field / prompt_text 的 widget key 必须随类别/子类型变化——
+        # Streamlit 的 widget state 按 key 持久化，固定 key 时切换类别后 value 参数
+        # 会被旧 state 覆盖，导致 extraction 与 retrieval 显示相同内容
         if prompt_type == "extraction":
-            prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"], key="prompt_field")
+            prompt_field = st.selectbox("子类型", ["entity_relation", "event_entity", "event_relation"],
+                                        key=f"prompt_field_{prompt_type}")
         else:
-            prompt_field = st.selectbox("子类型", ["entity_extract", "rag_template"], key="prompt_field")
+            prompt_field = st.selectbox("子类型", ["rag_template"],
+                                        key=f"prompt_field_{prompt_type}")
 
         current_text = pc.get(prompt_type, {}).get(prompt_field, "")
-        new_text = st.text_area("Prompt 内容", value=current_text, height=200, key="prompt_text")
+        new_text = st.text_area("Prompt 内容", value=current_text, height=200,
+                                key=f"prompt_text_{prompt_type}_{prompt_field}")
         st.caption("请确保包含必要的变量占位符（如 {text}、{context}、{question}）")
 
         col_s5, col_r5 = st.columns(2)
@@ -1860,6 +2191,7 @@ with st.sidebar:
                 request("POST", "/reset_prompts", timeout=30)
                 st.session_state.pop("prompts_config", None)
                 st.session_state.pop("_init_prompts_config", None)
+                st.session_state["_clear_prompt_widget_state"] = True
                 st.rerun()
 
     # ==================== 全局操作 + 知识库管理 ====================
@@ -1868,7 +2200,7 @@ with st.sidebar:
     col_g1, col_g2 = st.columns(2)
     with col_g1:
         if st.button("导出配置", use_container_width=True):
-            resp = request("POST", "/get_config", timeout=10)
+            resp = request("POST", "/export_config", timeout=10)
             if resp and resp.status_code < 300:
                 cfg_json = resp.json()
                 st.download_button("下载配置JSON", data=json.dumps(cfg_json, ensure_ascii=False, indent=2),
@@ -1883,15 +2215,44 @@ with st.sidebar:
                      "chunk_config", "prompts_config",
                      "_init_config", "_init_chunk_config", "_init_prompts_config"]:
                 st.session_state.pop(k, None)
+            st.session_state["_clear_prompt_widget_state"] = True
+            st.session_state["_config_widget_version"] = int(st.session_state.get("_config_widget_version", 0)) + 1
             # 消息存入 session_state：st.rerun() 后仍能显示（与删除子图谱反馈同模式）
             st.session_state["global_reset_msg"] = "已全部恢复默认"
             st.rerun()
 
+    config_file = st.file_uploader("导入配置JSON", type=["json"], key="import_config_file")
+    if config_file is not None and st.button("导入配置", use_container_width=True):
+        try:
+            import_payload = json.loads(config_file.getvalue().decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+            st.error(f"配置文件解析失败: {e}")
+        else:
+            resp = request("POST", "/import_config", json={"config": import_payload}, timeout=30)
+            if resp and resp.status_code < 300:
+                result = resp.json()
+                for k in ["llm_configs", "emb_config", "rerank_config", "mm_config", "video_configs",
+                          "audio_config", "qllm_config", "chunk_config", "prompts_config",
+                          "_init_config", "_init_chunk_config", "_init_prompts_config"]:
+                    st.session_state.pop(k, None)
+                st.session_state["_clear_prompt_widget_state"] = True
+                st.session_state["_config_widget_version"] = int(st.session_state.get("_config_widget_version", 0)) + 1
+                if result.get("warnings"):
+                    st.warning("; ".join(result["warnings"]))
+                st.session_state["global_import_msg"] = (
+                    "配置导入成功: " + ", ".join(result.get("imported", []))
+                )
+                st.rerun()
+            elif resp:
+                st.error(f"导入失败: {resp.text[:300]}")
+
     # 全局操作结果反馈（经 session_state 传递，st.rerun() 后仍可见）
     if "global_reset_msg" in st.session_state:
         st.success(st.session_state.pop("global_reset_msg"))
+    if "global_import_msg" in st.session_state:
+        st.success(st.session_state.pop("global_import_msg"))
 
-    st.caption("修改配置后需点击各面板的「保存配置」方可生效。")
+    st.caption("手动修改面板参数后需点击对应「保存配置」方可生效；导入配置会立即保存并生效。")
 
     st.divider()
     st.markdown(f'{icon_md("book-open", 22, "currentColor")}**知识图谱数据库**', unsafe_allow_html=True)
@@ -2063,7 +2424,7 @@ tab_upload, tab_query, tab_files, tab_manage = tab1, tab2, tab3, tab4
 
 # 支持的文件扩展名（含压缩包）
 SUPPORTED_EXTS = {
-    "txt", "md", "docx", "pdf", "pptx", "xlsx", "csv",
+    "txt", "md", "docx", "pdf", "pptx", "xls", "xlsx", "csv",
     "jpg", "jpeg", "png",
     "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm",
     "aac", "acc", "mp3", "wav",
@@ -2097,6 +2458,385 @@ _STRIP_PYVIS_RELATIVE_RE = re.compile(
     r"<script[^>]*\bsrc=[\"'](?:lib/|\.\./)[^\"']*[\"'][^>]*>\s*</script>"
 )
 
+# 节点数超过该阈值时使用预计算二维坐标，避免 vis.js 力导向收敛成团。
+_GRAPH_STATIC_THRESHOLD = 120
+# 节点数超过该阈值时进一步弱化边标签与细节，优先保证打开速度。
+_GRAPH_BIG_THRESHOLD = 400
+_GRAPH_RENDER_TIMEOUT = 60  # 图谱渲染超时（秒），超过后提示失败
+_GRAPH_LAYOUT_SEED = 42
+_GRAPH_LAYOUT_VERSION = 2
+
+
+def _normalize_node_type(node_type) -> str:
+    """兼容 str/list 等节点 type 表示，返回前端样式使用的主类型。"""
+    if isinstance(node_type, (list, tuple, set)):
+        values = [str(v) for v in node_type]
+        for preferred in ("raw_text", "event", "entity"):
+            if preferred in values:
+                return preferred
+        return values[0] if values else "entity"
+    node_type = str(node_type or "entity")
+    if "raw_text" in node_type:
+        return "raw_text"
+    if "event" in node_type:
+        return "event"
+    return node_type
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """将 #rrggbb 转为 rgba()，用于降低密集边的视觉权重。"""
+    color = str(hex_color).lstrip("#")
+    if len(color) != 6:
+        return hex_color
+    try:
+        r, g, b = int(color[0:2], 16), int(color[2:4], 16), int(color[4:6], 16)
+    except ValueError:
+        return hex_color
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def _node_size(base_size: int, degree: int, node_type: str, static_layout: bool) -> int:
+    """按连接度轻微放大核心节点，raw_text 节点保持克制。"""
+    if node_type == "raw_text":
+        return max(8, base_size - (3 if static_layout else 1))
+    bonus = min(10, int(math.log1p(max(degree, 0)) * 3))
+    return base_size + bonus
+
+
+def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable") -> dict:
+    """清理图谱数据，并为中大图生成稳定二维布局。"""
+    import networkx as nx
+
+    ordered_nodes = []
+    seen = set()
+    for node in nodes:
+        name = str(node.get("name", "")).strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        clean_node = dict(node)
+        clean_node["name"] = name
+        clean_node["attributes"] = dict(node.get("attributes", {}) or {})
+        ordered_nodes.append(clean_node)
+
+    node_names = {node["name"] for node in ordered_nodes}
+    clean_links = []
+    for link in links:
+        source = str(link.get("source", "")).strip()
+        target = str(link.get("target", "")).strip()
+        if not source or not target or source not in node_names or target not in node_names:
+            continue
+        clean_link = dict(link)
+        clean_link["source"] = source
+        clean_link["target"] = target
+        clean_links.append(clean_link)
+
+    graph = nx.Graph()
+    graph.add_nodes_from(node_names)
+    graph.add_edges_from((link["source"], link["target"]) for link in clean_links)
+    degrees = dict(graph.degree())
+    static_layout = layout_mode == "stable" or (layout_mode == "auto" and len(ordered_nodes) > _GRAPH_STATIC_THRESHOLD)
+    positions = {}
+
+    if static_layout and ordered_nodes:
+        components = sorted(nx.connected_components(graph), key=len, reverse=True)
+        cols = max(1, math.ceil(math.sqrt(len(components))))
+        for idx, component in enumerate(components):
+            subgraph = graph.subgraph(component)
+            comp_size = len(component)
+            if comp_size == 1:
+                local_pos = {next(iter(component)): (0.0, 0.0)}
+            else:
+                radius = max(320, min(1300, 46 * math.sqrt(comp_size)))
+                local_pos = nx.spring_layout(
+                    subgraph,
+                    seed=_GRAPH_LAYOUT_SEED + idx,
+                    scale=radius,
+                    iterations=90 if comp_size <= 300 else 60,
+                    weight=None,
+                )
+
+            row, col = divmod(idx, cols)
+            offset_x = (col - (cols - 1) / 2) * 2800
+            offset_y = row * 1900
+            for name, (x, y) in local_pos.items():
+                positions[name] = {"x": float(x + offset_x), "y": float(y + offset_y)}
+
+    return {
+        "nodes": ordered_nodes,
+        "links": clean_links,
+        "degrees": degrees,
+        "positions": positions,
+        "static": static_layout,
+    }
+
+
+def _filter_graph_data(nodes: list, links: list, visible_types: set) -> tuple:
+    """按节点类型过滤图谱，移除端点不可见的边。"""
+    filtered_nodes = []
+    visible_names = set()
+    for node in nodes:
+        attrs = node.get("attributes", {})
+        node_type = _normalize_node_type(attrs.get("type", "entity"))
+        if node_type not in visible_types:
+            continue
+        name = str(node.get("name", "")).strip()
+        if not name:
+            continue
+        filtered_nodes.append(node)
+        visible_names.add(name)
+
+    filtered_links = [
+        link for link in links
+        if str(link.get("source", "")).strip() in visible_names
+        and str(link.get("target", "")).strip() in visible_names
+    ]
+    return filtered_nodes, filtered_links
+
+
+def _graph_type_options(nodes: list) -> list:
+    """返回当前图谱实际包含的节点类型，按业务优先级排序。"""
+    types = {
+        _normalize_node_type(node.get("attributes", {}).get("type", "entity"))
+        for node in nodes
+    }
+    preferred = ["entity", "event", "raw_text"]
+    ordered = [node_type for node_type in preferred if node_type in types]
+    ordered.extend(sorted(types - set(preferred)))
+    return ordered
+
+
+def _graph_type_label(node_type: str) -> str:
+    label_map = {"entity": "实体", "event": "事件", "raw_text": "文本块"}
+    return label_map.get(node_type, node_type)
+
+
+def _inject_graph_focus_script(html: str, focus_query: str) -> str:
+    """注入节点搜索聚焦脚本，命中后选中并居中第一个节点。"""
+    query = str(focus_query or "").strip()
+    if not query:
+        return html
+    script = f"""
+    <script type="text/javascript">
+    (function() {{
+        var query = {json.dumps(query, ensure_ascii=False)}.toLowerCase();
+        function focusMatchedNode() {{
+            if (!window.network || !window.nodes || !query) {{
+                return;
+            }}
+            var allNodes = window.nodes.get();
+            var matched = allNodes.filter(function(node) {{
+                var idText = String(node.id || "").toLowerCase();
+                var labelText = String(node.label || "").toLowerCase();
+                return idText.indexOf(query) !== -1 || labelText.indexOf(query) !== -1;
+            }});
+            if (!matched.length) {{
+                return;
+            }}
+            var selectedIds = matched.slice(0, 20).map(function(node) {{ return node.id; }});
+            window.network.selectNodes(selectedIds);
+            window.network.focus(matched[0].id, {{
+                scale: 1.55,
+                animation: {{ duration: 650, easingFunction: "easeInOutQuad" }}
+            }});
+        }}
+        if (document.readyState === "loading") {{
+            document.addEventListener("DOMContentLoaded", function() {{ setTimeout(focusMatchedNode, 250); }});
+        }} else {{
+            setTimeout(focusMatchedNode, 250);
+        }}
+    }})();
+    </script>
+    """
+    return html.replace("</body>", f"{script}</body>") if "</body>" in html else html + script
+
+
+def _inject_graph_canvas_css(html: str, graph_bg: str) -> str:
+    """压掉 pyvis iframe 默认白边，并让 iframe 背景与画布一致。"""
+    style = f"""
+    <style type="text/css">
+        html, body {{
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
+            height: 100% !important;
+            overflow: hidden !important;
+            background: {graph_bg} !important;
+        }}
+        #mynetwork {{
+            margin: 0 !important;
+            padding: 0 !important;
+            border: 0 !important;
+            background: {graph_bg} !important;
+            box-sizing: border-box !important;
+        }}
+        #mynetwork canvas {{
+            display: block !important;
+            background: {graph_bg} !important;
+        }}
+    </style>
+    """
+    return html.replace("</head>", f"{style}</head>") if "</head>" in html else style + html
+
+
+def _is_focus_match(name: str, label: str, focus_query: str) -> bool:
+    query = str(focus_query or "").strip().lower()
+    if not query:
+        return False
+    return query in str(name).lower() or query in str(label).lower()
+
+
+def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool,
+                      focus_query: str = "", layout_mode: str = "stable") -> tuple:
+    """生成 pyvis 图谱 HTML（纯计算，供后台线程调用）。
+
+    Returns:
+        (html, iframe_h)：html 为去除相对资源引用后的完整 iframe 内容；
+        iframe_h 为画布高度 + 图例边距。
+    """
+    from pyvis.network import Network as PyvisNetwork
+
+    graph_bg = "#0b0e14" if is_dark else "#f8fafc"
+    graph_font = "#f1f5f9" if is_dark else "#0f172a"
+    net = PyvisNetwork(height=height, width="100%", directed=True,
+                       bgcolor=graph_bg, font_color=graph_font)
+    layout_data = _prepare_graph_layout(nodes, links, layout_mode)
+    render_nodes = layout_data["nodes"]
+    render_links = layout_data["links"]
+    degrees = layout_data["degrees"]
+    positions = layout_data["positions"]
+    static_layout = layout_data["static"]
+    big = len(render_nodes) > _GRAPH_BIG_THRESHOLD
+    hide_edge_labels = static_layout or big
+    focus_query = str(focus_query or "").strip()
+    matched_names = set()
+    opts = {
+        "interaction": {
+            "tooltipDelay": 180,
+            "hover": True,
+            "navigationButtons": True,
+            "keyboard": True,
+        },
+        "layout": {"improvedLayout": not static_layout},
+        "nodes": {"font": {"size": 13, "face": "arial", "strokeWidth": 2}},
+        "edges": {
+            "arrows": {"to": {"enabled": True, "scaleFactor": 0.45}},
+            "smooth": {"enabled": not static_layout, "type": "dynamic"},
+            "font": {"size": 0 if hide_edge_labels else 10, "align": "middle"},
+            "width": 0.7 if hide_edge_labels else 1.0,
+        },
+    }
+    if static_layout:
+        opts["physics"] = {"enabled": False}
+    else:
+        opts["physics"] = {
+            "enabled": True,
+            "solver": "forceAtlas2Based",
+            "forceAtlas2Based": {
+                "gravitationalConstant": -95,
+                "centralGravity": 0.006,
+                "springLength": 190,
+                "springConstant": 0.035,
+                "damping": 0.42,
+                "avoidOverlap": 0.75,
+            },
+            "stabilization": {"enabled": True, "iterations": 220, "fit": True},
+        }
+    net.set_options(json.dumps(opts))
+
+    for node in render_nodes:
+        attrs = node.get("attributes", {})
+        node_type = _normalize_node_type(attrs.get("type", "entity"))
+        style = _get_node_style(node_type)
+        full_name = node["name"]
+
+        # raw_text 节点特殊处理：label 显示"文本块"前缀
+        if node_type == "raw_text":
+            label = "文本块: " + _truncate_label(full_name, 4 if static_layout else 5)
+        else:
+            label = _truncate_label(full_name, 8 if big else 10)
+
+        focus_match = _is_focus_match(full_name, label, focus_query)
+        if focus_match:
+            matched_names.add(full_name)
+        node_color = {
+            "border": style["border"],
+            "background": style["background"],
+            "highlight": {"background": style["background"], "border": style["border"]},
+        }
+        border_width = 1
+        font_color = graph_font
+        size = _node_size(style["size"], degrees.get(full_name, 0), node_type, static_layout)
+        if focus_query:
+            if focus_match:
+                node_color = {
+                    "border": "#fde047",
+                    "background": "#fbbf24",
+                    "highlight": {"background": "#fbbf24", "border": "#fde047"},
+                }
+                border_width = 6
+                font_color = "#111827"
+                size = max(size + 16, 32)
+            else:
+                node_color = {
+                    "border": _hex_to_rgba(style["border"], 0.65),
+                    "background": _hex_to_rgba(style["background"], 0.55),
+                    "highlight": {"background": style["background"], "border": style["border"]},
+                }
+                font_color = _hex_to_rgba(graph_font, 0.72)
+                size = max(8, int(size * 0.86))
+
+        tooltip = _format_tooltip(full_name, attrs)
+        node_options = {}
+        if static_layout and full_name in positions:
+            node_options.update({
+                "x": positions[full_name]["x"],
+                "y": positions[full_name]["y"],
+                "physics": False,
+                "fixed": {"x": True, "y": True},
+            })
+        net.add_node(
+            full_name,
+            label=label,
+            color=node_color,
+            shape=style["shape"],
+            size=size,
+            title=tooltip,
+            borderWidth=border_width,
+            font={"color": font_color, "size": 15 if focus_match else 13, "face": "arial", "strokeWidth": 2},
+            **node_options,
+        )
+
+    for link in render_links:
+        relation = link.get("relation", "")
+        category = _classify_relation(relation)
+        edge_color = GRAPH_THEME["edge_colors"][category]
+        label = "" if hide_edge_labels else _truncate_label(relation, 6)
+        tooltip = f"关系: {relation}\n分类: {category}"
+        focus_edge = bool(focus_query and (link["source"] in matched_names or link["target"] in matched_names))
+        faded_edge = bool(focus_query and not focus_edge)
+        net.add_edge(
+            link["source"], link["target"],
+            label=label,
+            color={
+                "color": _hex_to_rgba(edge_color, 0.3 if faded_edge else 1.0 if focus_edge else 0.65 if hide_edge_labels else 0.9),
+                "highlight": edge_color,
+                "hover": edge_color,
+            },
+            width=3.0 if focus_edge else 0.55 if faded_edge else 1.2,
+            title=tooltip,
+        )
+
+    html = net.generate_html(notebook=False)
+    # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
+    # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
+    html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
+    html = _inject_graph_canvas_css(html, graph_bg)
+    html = _inject_graph_focus_script(html, focus_query)
+    # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
+    iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
+    return html, iframe_h
+
 
 def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = "650px"):
     """使用 pyvis 渲染交互式知识图谱。
@@ -2110,19 +2850,72 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
     - 图谱 HTML 按「数据 + 主题 + 高度」签名缓存：数据未变化时复用上一轮生成的
       HTML，srcdoc 字符串一致 → 浏览器不重载 iframe（vis 物理引擎不重启），
       修复任何无关交互触发整页 rerun 导致图谱 iframe 反复重载的点击/切换卡顿
+    - 异步渲染：HTML 生成放到后台线程，页面立即给出「正在渲染图谱中...」反馈，
+      完成后自动 rerun 显示；中大图自动切换稳定二维布局，避免力导向聚成团
     """
     try:
-        from pyvis.network import Network as PyvisNetwork
+        from pyvis.network import Network as PyvisNetwork  # noqa: F401 提前校验依赖
     except ImportError:
         st.error("缺少 pyvis 依赖，请运行：pip install pyvis")
         return
 
     # 画布配色随主题切换（与骨架主题色板一致）
     is_dark = st.session_state.get("theme_mode", "dark") == "dark"
+    control_key = hashlib.md5(str(key_suffix).encode("utf-8")).hexdigest()[:12]
+    type_options = _graph_type_options(nodes)
+    default_types = type_options
+
+    col_filter, col_layout, col_search = st.columns([2, 2, 3])
+    with col_filter:
+        selected_types = st.multiselect(
+            "节点类型",
+            options=type_options,
+            default=default_types,
+            format_func=_graph_type_label,
+            key=f"graph_types_{control_key}",
+        )
+    with col_layout:
+        layout_mode = st.selectbox(
+            "布局模式",
+            options=["stable", "dynamic"],
+            index=1,
+            format_func=lambda value: {
+                "stable": "稳定拓扑",
+                "dynamic": "动态力导向",
+            }[value],
+            key=f"graph_layout_{control_key}",
+        )
+    with col_search:
+        focus_query = st.text_input(
+            "节点搜索",
+            placeholder="输入实体名称后自动聚焦",
+            key=f"graph_search_{control_key}",
+        )
+
+    visible_types = set(selected_types)
+    if not visible_types:
+        st.info("请选择至少一种节点类型。")
+        return
+
+    visible_nodes, visible_links = _filter_graph_data(nodes, links, visible_types)
+    if not visible_nodes:
+        st.info("当前筛选条件下暂无可展示节点。")
+        return
+    if len(visible_nodes) != len(nodes) or len(visible_links) != len(links):
+        st.caption(f"当前显示: {len(visible_nodes)} / {len(nodes)} 节点，"
+                   f"{len(visible_links)} / {len(links)} 边")
 
     # —— 内容签名：节点/边数据、主题、画布高度任一变化才重新生成 HTML ——
     _sig = hashlib.md5(
-        json.dumps({"n": nodes, "l": links, "dark": is_dark, "h": height},
+        json.dumps({
+            "n": visible_nodes,
+            "l": visible_links,
+            "dark": is_dark,
+            "h": height,
+            "layout_v": _GRAPH_LAYOUT_VERSION,
+            "focus": focus_query.strip(),
+            "layout_mode": layout_mode,
+        },
                    ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
     _cache_key = f"_graph_html_{key_suffix}"
@@ -2131,62 +2924,44 @@ def _render_graph(nodes: list, links: list, key_suffix: str = "", height: str = 
         html = _cached["html"]
         _iframe_h = _cached["iframe_h"]
     else:
-        graph_bg = "#0b0e14" if is_dark else "#f8fafc"
-        graph_font = "#f1f5f9" if is_dark else "#0f172a"
-        net = PyvisNetwork(height=height, width="100%", directed=True,
-                           bgcolor=graph_bg, font_color=graph_font)
-        # 确保 vis.js 使用自定义 HTML tooltip（非原生浏览器 tooltip）
-        net.set_options('{"interaction": {"tooltipDelay": 200, "hover": true}, "layout": {"improvedLayout": false}}')
+        # 未命中缓存：后台线程生成 HTML，主线程给出渲染反馈并轮询
+        _job_key = f"_graph_job_{key_suffix}"
+        job = st.session_state.get(_job_key)
+        if not job or job.get("sig") != _sig:
+            # 启动后台渲染线程（线程只写普通 dict，主线程再写入 session_state，避免跨线程访问）
+            job = {"sig": _sig, "done": False, "result": None, "error": None, "start": time.time()}
+            st.session_state[_job_key] = job
 
-        for node in nodes:
-            attrs = node.get("attributes", {})
-            node_type = attrs.get("type", "entity")
-            style = _get_node_style(node_type)
-            full_name = node["name"]
+            def _gen():
+                try:
+                    html, iframe_h = _build_graph_html(
+                        visible_nodes, visible_links, height, is_dark, focus_query, layout_mode
+                    )
+                    job["result"] = {"html": html, "iframe_h": iframe_h}
+                except Exception as e:
+                    job["error"] = str(e)
+                finally:
+                    job["done"] = True
 
-            # raw_text 节点特殊处理：label 显示"文本块"前缀
-            if node_type == "raw_text":
-                label = "文本块: " + _truncate_label(full_name, 5)
-            else:
-                label = _truncate_label(full_name, 10)
+            threading.Thread(target=_gen, daemon=True).start()
 
-            tooltip = _format_tooltip(full_name, attrs)
-            net.add_node(
-                full_name,
-                label=label,
-                color={"border": style["border"],
-                       "background": style["background"],
-                       "highlight": {"background": style["background"],
-                                     "border": style["border"]}},
-                shape=style["shape"],
-                size=style["size"],
-                title=tooltip,
-            )
-
-        for link in links:
-            relation = link.get("relation", "")
-            category = _classify_relation(relation)
-            edge_color = GRAPH_THEME["edge_colors"][category]
-            label = _truncate_label(relation, 6)
-            tooltip = f"关系: {relation}\n分类: {category}"
-            net.add_edge(
-                link["source"], link["target"],
-                label=label,
-                color={"color": edge_color, "highlight": edge_color},
-                title=tooltip,
-            )
-
-        try:
-            html = net.generate_html(notebook=False)
-            # 移除 pyvis 相对路径资源引用（lib/bindings/utils.js 等），
-            # 避免 iframe 内请求落到应用源地址、加载到 Streamlit index.html 抛 JS 解析错误
-            html = _STRIP_PYVIS_RELATIVE_RE.sub("", html)
-            # iframe 高度随 pyvis 画布高度自适应（px 数值 + 容纳图例与边距）
-            _iframe_h = int(re.sub(r"[^0-9]", "", height) or "650") + 70
-            st.session_state[_cache_key] = {"sig": _sig, "html": html, "iframe_h": _iframe_h}
-        except Exception as e:
-            st.error(f"图谱渲染失败：{e}")
+        if job.get("done") and job.get("result"):
+            # 渲染完成：缓存结果并展示
+            st.session_state[_cache_key] = {"sig": _sig, **job["result"]}
+            html = job["result"]["html"]
+            _iframe_h = job["result"]["iframe_h"]
+        elif job.get("error"):
+            st.error(f"图谱渲染失败：{job['error']}")
             return
+        elif time.time() - job.get("start", time.time()) > _GRAPH_RENDER_TIMEOUT:
+            st.error(f"图谱渲染超时（{_GRAPH_RENDER_TIMEOUT}s），请刷新页面重试")
+            return
+        else:
+            # 仍在渲染：给出反馈并稍后重试（st.rerun 中断脚本，下一帧再查）
+            big_hint = "（节点数较多，已切换稳定二维布局，即将显示）" if len(visible_nodes) > _GRAPH_STATIC_THRESHOLD else ""
+            st.info(f"⏳ 正在渲染图谱中（{len(visible_nodes)} 节点 / {len(visible_links)} 边）{big_hint}，请稍候...")
+            time.sleep(1.0)
+            st.rerun()
 
     st.iframe(html, height=_iframe_h)
 
@@ -2216,6 +2991,8 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
     params = {"knowledge_name": knowledge_name, "ingest_mode": "auto"}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
+    progress_id = _new_progress_id("upload_auto")
+    params["progress_id"] = progress_id
 
     upload_url = f"{api_base()}/upload_file"
     upload_result = {"resp": None, "error": None}
@@ -2236,13 +3013,14 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
         (0.8, "即将完成，请稍候..."),
     ]
     # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     if upload_result["error"]:
         st.error(f"上传失败：{upload_result['error']}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
                  "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传入库失败", state="error")
         return
     resp = upload_result.get("resp")
@@ -2282,6 +3060,7 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
         pass
     time.sleep(0.3)
     progress_bar.empty()
+    _delete_task_progress(progress_id)
 
     # 清理两阶段状态 + 失效缓存，使侧边栏文档数与「子图谱浏览」下拉框立即更新
     st.session_state.pop("_pending_task_id", None)
@@ -2318,17 +3097,13 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
     status_container = st.status("上传解析任务进行中...", expanded=True)
     time.sleep(0.2)  # 让初始状态渲染
 
-    status_container.write(
-        f"[DEBUG] _do_upload_parse 开始: 文件数={total}, "
-        f"force_reprocess_set={force_reprocess_set}"
-    )
-
     # 构造多文件 payload，一次 POST 上传（后端仅解析切分，不入库）
     files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
     params = {"knowledge_name": knowledge_name, "ingest_mode": "manual"}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
-    status_container.write(f"[DEBUG] POST /upload_file params={params}")
+    progress_id = _new_progress_id("upload_parse")
+    params["progress_id"] = progress_id
 
     # POST 是阻塞调用（包含上传+解析+切分全过程），用线程执行，主线程动画显示进度
     upload_url = f"{api_base()}/upload_file"
@@ -2351,7 +3126,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
         (0.42, "正在切分文档（表格按数据行切分）..."),
         (0.48, "即将完成，请稍候..."),
     ]
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     # 线程结束，获取结果
     if upload_result["error"]:
@@ -2359,6 +3134,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
                  "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
                  "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
         return None, None, upload_result["error"]
     resp = upload_result.get("resp")
@@ -2372,6 +3148,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
             except (ValueError, AttributeError):
                 err_msg = resp.text
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
         return None, None, f"上传解析失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
 
@@ -2379,6 +3156,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
         data = resp.json()
     except ValueError:
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
         return None, None, f"响应解析失败：{resp.text[:200]}"
 
@@ -2389,6 +3167,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
     status_container.update(label=f"解析完成：{len(files_info)} 个文件待确认", state="complete")
     time.sleep(0.3)
     progress_bar.empty()
+    _delete_task_progress(progress_id)
     return task_id, files_info, None
 
 
@@ -2471,12 +3250,14 @@ def _do_confirm_single(task_id: str, fname: str):
     time.sleep(0.2)
 
     result = {"resp": None, "error": None}
+    progress_id = _new_progress_id("confirm_single")
 
     def _do_post():
         # 连接类失败自动重试（VPN/网络瞬时中断）
         result["resp"], result["error"] = _post_with_retry(
             f"{api_base()}/confirm_ingest",
             json={"task_id": task_id, "file_names": [fname]},
+            params={"progress_id": progress_id},
             timeout=UPLOAD_TIMEOUT,
         )
 
@@ -2489,12 +3270,13 @@ def _do_confirm_single(task_id: str, fname: str):
         (0.75, "正在合并图谱与构建向量索引..."),
     ]
     # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     if result["error"]:
         st.error(f"「{fname}」入库失败：{result['error']}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="入库失败", state="error")
         return
     resp = result.get("resp")
@@ -2533,6 +3315,7 @@ def _do_confirm_single(task_id: str, fname: str):
         status_container.update(label=f"「{fname}」入库任务结束", state="complete")
         time.sleep(0.3)
         progress_bar.empty()
+        _delete_task_progress(progress_id)
     except Exception:
         pass
 
@@ -2574,11 +3357,13 @@ def _do_confirm_ingest(task_id: str):
     time.sleep(0.2)
 
     result = {"resp": None, "error": None}
+    progress_id = _new_progress_id("confirm_all")
 
     def _do_post():
         # 连接类失败自动重试（VPN/网络瞬时中断）
         result["resp"], result["error"] = _post_with_retry(
             f"{api_base()}/confirm_ingest", json={"task_id": task_id},
+            params={"progress_id": progress_id},
             timeout=UPLOAD_TIMEOUT,
         )
 
@@ -2592,7 +3377,7 @@ def _do_confirm_ingest(task_id: str):
         (0.8, "即将完成，请稍候..."),
     ]
     # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_keepalive(t, progress_bar, status_container, progress_stages)
+    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
 
     try:
         progress_bar.progress(0.95, text="服务器处理完成，正在汇总结果...")
@@ -2604,6 +3389,7 @@ def _do_confirm_ingest(task_id: str):
         st.error(f"入库失败：{result['error']}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
         progress_bar.empty()
+        _delete_task_progress(progress_id)
         status_container.update(label="入库失败", state="error")
         return
     resp = result.get("resp")
@@ -2641,6 +3427,7 @@ def _do_confirm_ingest(task_id: str):
         status_container.update(label="入库任务结束", state="complete")
         time.sleep(0.3)
         progress_bar.empty()
+        _delete_task_progress(progress_id)
     except Exception:
         pass
 
@@ -2676,7 +3463,7 @@ with tab_upload:
         st.markdown("##### 数据导入")
         st.caption(
             "支持 PDF, DOCX, TXT, PNG, MP4, MP3 等格式，系统将自动切片并建立实体关联图谱。"
-            "支持类型：txt / md / docx / pdf / pptx / xlsx / jpg / jpeg / png / "
+            "支持类型：txt / md / docx / pdf / pptx / xls / xlsx / jpg / jpeg / png / "
             "mp4 / avi / mov / mkv / flv / wmv / webm / aac / acc / mp3 / wav / "
             "zip / tar / gz / tgz；"
             "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。音频经 ASR 转写后按文档流程切分入库。"
@@ -2763,30 +3550,22 @@ with tab_upload:
                         "knowledge_name": kn,
                         "files": [{"filename": f.name, "size": f.size} for f in supported_files],
                     }
-                    st.caption(f"[DEBUG] 文件选择后立即校验: 调用 POST /check_files_exist, "
-                               f"目标后端={api_base()}, 文件数={len(supported_files)}")
                     with st.spinner("正在检查文件重复性..."):
                         check_resp = request("POST", "/check_files_exist", json=check_payload, timeout=60)
 
                     dup_files = []
                     all_check_results = []
                     if check_resp is None:
-                        st.error("[DEBUG] /check_files_exist 请求失败（返回 None），"
-                                 "请检查后端是否启动 / 接口路径是否正确 / 网络是否可达。")
+                        st.error("文件重复性检查失败，请检查后端是否启动、接口路径是否正确或网络是否可达。")
                     elif check_resp.status_code >= 300:
-                        st.error(f"[DEBUG] /check_files_exist 返回非 2xx 状态码: "
-                                 f"{check_resp.status_code}, 响应内容={check_resp.text[:500]}")
+                        st.error(f"文件重复性检查失败 (HTTP {check_resp.status_code})：{check_resp.text[:500]}")
                     else:
                         try:
                             check_data = check_resp.json()
                             all_check_results = check_data.get("files", [])
                             dup_files = [item for item in all_check_results if item.get("is_duplicate")]
-                            st.caption(f"[DEBUG] /check_files_exist 成功: "
-                                       f"总文件数={len(all_check_results)}, "
-                                       f"重复文件数={len(dup_files)}")
                         except (ValueError, AttributeError) as e:
-                            st.error(f"[DEBUG] /check_files_exist 响应 JSON 解析失败: {e}, "
-                                     f"原始内容={check_resp.text[:500]}")
+                            st.error(f"文件重复性检查响应解析失败：{e}，响应内容={check_resp.text[:500]}")
 
                     # 缓存校验结果（避免 rerun 时重复请求）
                     st.session_state["_dup_check_fingerprint"] = file_fingerprint
@@ -3495,8 +4274,8 @@ with tab_manage:
             merged_del_target = st.text_input(
                 "目标 file_id / 文件名",
                 key="merged_del_target",
-                placeholder="例如：/home/data/files/xxx.xlsx 或 xxx.xlsx",
-                help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xlsx / xxx.csv / xxx.pdf）",
+                placeholder="例如：/home/data/files/xxx.xls 或 xxx.xls",
+                help="输入要删除的子图谱对应的 file_id（磁盘路径）或文件名（如 xxx.xls / xxx.xlsx / xxx.csv / xxx.pdf）",
             )
             merged_del_confirm = st.checkbox(
                 "我已知晓风险，确认从该合并图谱中摘除该子图谱（不会删除原文件）",

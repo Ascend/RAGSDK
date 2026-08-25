@@ -30,6 +30,8 @@ class ClientParam:
         crl_file=dict(validator=lambda x: isinstance(x, str), message=STR_TYPE_CHECK_TIP),
         timeout=dict(validator=lambda x: isinstance(x, int) and 0 < x <= 600,
                      message="param must be int and value range (0, 600]"),
+        retries=dict(validator=lambda x: isinstance(x, int) and 0 <= x <= 10,
+                     message="param must be int and value range [0, 10]"),
         response_limit_size=dict(validator=lambda x: isinstance(x, int) and 0 < x <= 10 * MB,
                                  message="param must be int and value range (0, 10MB]"),
     )
@@ -38,9 +40,11 @@ class ClientParam:
                  ca_file: str = "",
                  crl_file: str = "",
                  timeout: int = 60,
+                 retries: int = 3,
                  response_limit_size: int = MB):
         self.use_http = use_http
         self.ca_file = ca_file
         self.crl_file = crl_file
         self.timeout: int = timeout
+        self.retries: int = retries
         self.response_limit_size: int = response_limit_size

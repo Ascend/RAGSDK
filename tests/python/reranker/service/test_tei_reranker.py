@@ -99,6 +99,18 @@ class TestTEIReranker(unittest.TestCase):
             scores = rerank.rerank(query='你好', texts=texts)
             self.assertEqual(scores.shape, (0,))
 
+    def test_v1_request_failed_without_legacy_fallback(self):
+        mock_post = mock.Mock(return_value=TestTEIReranker.Result(False, ""))
+
+        with patch('mx_rag.utils.url.RequestUtils.post', mock_post):
+            rerank = TEIReranker(url='https://localhost:8888/v1/rerank',
+                                 client_param=ClientParam(use_http=True),
+                                 allow_legacy_fallback=False)
+
+            scores = rerank.rerank(query='你好', texts=['我是小黑'])
+            self.assertEqual(scores.shape, (0,))
+            self.assertEqual(mock_post.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

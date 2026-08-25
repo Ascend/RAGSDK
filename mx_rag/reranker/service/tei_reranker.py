@@ -44,12 +44,14 @@ class TEIReranker(Reranker):
         client_param=dict(validator=lambda x: isinstance(x, ClientParam),
                           message="param must be instance of ClientParam")
     )
-    def __init__(self, url: str, k: int = 1, client_param=ClientParam(), token: str = "", model_name: str = ""):
+    def __init__(self, url: str, k: int = 1, client_param=ClientParam(), token: str = "", model_name: str = "",
+                 allow_legacy_fallback: bool = True):
         super(TEIReranker, self).__init__(k)
         self.url = url.rstrip("/")
         self.client = None
         self.token = token
         self.model_name = model_name
+        self.allow_legacy_fallback = allow_legacy_fallback
         self.headers = {'Content-Type': 'application/json',
                         'Authorization': f'Bearer {self.token}'}
         try:
@@ -155,7 +157,7 @@ class TEIReranker(Reranker):
                                 'model': self.model_name}
 
             resp = self.client.post(self.url, json.dumps(request_body), headers=self.headers)
-            if not resp.success and self.url.endswith('/v1/rerank'):
+            if not resp.success and self.allow_legacy_fallback and self.url.endswith('/v1/rerank'):
                 # 兼容旧版 TEI（无 OpenAI 兼容 /v1/rerank 端点，仅支持 /rerank）：
                 # /v1/rerank 请求失败时降级到 /rerank 重试一次（请求体用 texts 格式），
                 # 成功后切换端点，后续批次与解析逻辑（_process_data 按 url 后缀分支）自动适配。

@@ -79,8 +79,9 @@ class RequestUtils:
                 # When failed, ssl_ctx is the error message
                 raise ValueError(f'{ssl_ctx}')
 
+        request_retries = retries if retries != 3 else client_param.retries
         self.pool = urllib3.PoolManager(ssl_context=ssl_ctx,
-                                        retries=retries,
+                                        retries=request_retries,
                                         timeout=client_param.timeout,
                                         num_pools=num_pools,
                                         maxsize=maxsize)
