@@ -504,6 +504,10 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
         保证表格的每一行 / 代码的每一行都完整落在同一个 chunk 内。
         """
         lines = block_text.split("\n")
+        table_parts = self._parse_markdown_table_lines(lines)
+        if table_parts is not None:
+            return self._split_oversized_markdown_table(*table_parts)
+
         chunks = []
         current_lines = []
         current_length = 0
@@ -520,6 +524,50 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
 
         if current_lines:
             chunks.append("\n".join(current_lines))
+
+        return chunks
+
+    @staticmethod
+    def _is_markdown_table_separator(line: str) -> bool:
+        stripped = line.strip()
+        if not stripped or "|" not in stripped:
+            return False
+        cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+        if not cells:
+            return False
+        return all(cell and set(cell) <= set("-: ") and "-" in cell for cell in cells)
+
+    def _parse_markdown_table_lines(self, lines: List[str]):
+        """识别标准 Markdown 表格，返回表头、分隔行和数据行。"""
+        non_empty = [line for line in lines if line.strip()]
+        if len(non_empty) < 3:
+            return None
+        header_line = non_empty[0]
+        sep_line = non_empty[1]
+        data_lines = non_empty[2:]
+        if "|" not in header_line or not self._is_markdown_table_separator(sep_line):
+            return None
+        return header_line, sep_line, data_lines
+
+    def _split_oversized_markdown_table(
+        self, header_line: str, sep_line: str, data_lines: List[str]
+    ) -> List[str]:
+        """超大 Markdown 表格按数据行分片，每片重复表头和分隔行。"""
+        chunks = []
+        current_rows = []
+        current_length = 0
+
+        for line in data_lines:
+            line_length = len(line) + 1
+            if current_rows and current_length + line_length > self._chunk_size:
+                chunks.append("\n".join([header_line, sep_line] + current_rows))
+                current_rows = []
+                current_length = 0
+            current_rows.append(line)
+            current_length += line_length
+
+        if current_rows:
+            chunks.append("\n".join([header_line, sep_line] + current_rows))
 
         return chunks
 
