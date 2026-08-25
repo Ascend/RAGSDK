@@ -1468,8 +1468,7 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     """渲染「服务URL + 模型名称 + 拉取模型按钮」组合，支持输入URL后自动加载并填充模型名称。
 
     设计要点：
-    - 模型名称始终只渲染一个 text_input；点击「拉取模型」后通过 session_state
-      直接回写对应 key 的值并 rerun，使模型名自动填充到原输入框，不引入额外输入框。
+    - 点击「拉取模型」后缓存模型列表；有列表时展示下拉选择，列表不可用时保留原输入框。
     - 「拉取模型」按钮仅显示一个刷新图标，无文字，按钮颜色随主题自适应。
 
     Args:
@@ -1484,6 +1483,7 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     """
     model_key = f"{key_prefix}_model"
     url_key = f"{key_prefix}_url"
+    select_key = f"{key_prefix}_model_select"
     fetched_key = f"_{key_prefix}_models"          # 拉取过的模型名列表缓存
     fetched_url_key = f"_{key_prefix}_fetched_url"
 
@@ -1516,6 +1516,7 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
             st.session_state[fetched_url_key] = url_text
             # 直接回写模型名输入框对应的 session_state，使其下次渲染自动填充
             st.session_state[model_key] = models[0]
+            st.session_state[select_key] = models[0]
             st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
         else:
             st.session_state[fetched_key] = []
@@ -1525,17 +1526,33 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         st.rerun()
 
     with cu:
-        # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
+        # 若已拉取模型列表，优先提供下拉选择；没有列表时保留原来的手动输入框。
         cached_models = st.session_state.get(fetched_key, [])
+        if st.session_state.get(fetched_url_key) != url_text:
+            cached_models = []
         _cur = st.session_state.get(model_key, model_value)
         if not _cur and cached_models:
             _cur = cached_models[0]
-        # 首次实例化时用后端配置的模型名初始化；后续 rerun 不再传 value，
-        # 由 Streamlit 保留用户当前输入，避免覆盖未保存编辑。
-        _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
-        if model_key not in st.session_state:
-            _model_kwargs["value"] = _cur
-        model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
+        if cached_models:
+            model_options = list(dict.fromkeys([str(m) for m in cached_models if str(m).strip()]))
+            if _cur and _cur not in model_options:
+                model_options.insert(0, _cur)
+            select_index = model_options.index(_cur) if _cur in model_options else 0
+            selected_model = st.selectbox(
+                label_model,
+                options=model_options,
+                index=select_index,
+                key=select_key,
+            )
+            model_text = (selected_model or "").strip()
+            st.session_state[model_key] = model_text
+        else:
+            # 首次实例化时用后端配置的模型名初始化；后续 rerun 不再传 value，
+            # 由 Streamlit 保留用户当前输入，避免覆盖未保存编辑。
+            _model_kwargs = {"placeholder": "点击刷新自动填充，或手动输入"}
+            if model_key not in st.session_state:
+                _model_kwargs["value"] = _cur
+            model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
 
     return url_text, model_text
 
@@ -1819,41 +1836,6 @@ with st.sidebar:
             st.session_state["rerank_instances"] = _init_service_instances(st.session_state["rerank_config"])
             st.session_state["emb_instances"] = _init_service_instances(st.session_state["emb_config"])
 
-        st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
-        updated_rerank_instances = []
-        for i, item in enumerate(st.session_state.get("rerank_instances", [])):
-            with st.container(border=True):
-                st.caption(f"Reranker 实例 #{i + 1}")
-                rr_url, rr_model = _model_autoload_field(
-                    "服务URL", "模型名称",
-                    item.get("url", ""), item.get("model_name", ""),
-                    key_prefix=f"rr_{_cfg_ver}_{i}",
-                )
-                rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                         value=item.get("token", ""), key=f"rr_token_{_cfg_ver}_{i}")
-                if st.button("测试后端连接", key=f"test_rr_{_cfg_ver}_{i}", use_container_width=True):
-                    if not rr_url.strip() or not rr_model.strip():
-                        st.error("请先填写服务URL与模型名称")
-                    else:
-                        _do_test_connection("/test_reranker", {
-                            "url": rr_url.strip(),
-                            "model_name": rr_model.strip(),
-                            "token": rr_token.strip(),
-                        })
-                if len(st.session_state["rerank_instances"]) > 1:
-                    if st.button("删除此实例", key=f"del_rr_{_cfg_ver}_{i}", use_container_width=True):
-                        st.session_state["rerank_instances"].pop(i)
-                        st.rerun()
-                updated_rerank_instances.append({
-                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
-                    "model_name": rr_model,
-                    "token": rr_token,
-                })
-
-        if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
-            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
-            st.rerun()
-
         st.caption("Embedding（服务URL 可只填 ip:port，其余自动拼接）")
         updated_emb_instances = []
         for i, item in enumerate(st.session_state.get("emb_instances", [])):
@@ -1887,6 +1869,41 @@ with st.sidebar:
 
         if st.button("+ 添加 Embedding 实例", key=f"add_emb_instance_{_cfg_ver}", use_container_width=True):
             st.session_state["emb_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.rerun()
+
+        st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
+        updated_rerank_instances = []
+        for i, item in enumerate(st.session_state.get("rerank_instances", [])):
+            with st.container(border=True):
+                st.caption(f"Reranker 实例 #{i + 1}")
+                rr_url, rr_model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    item.get("url", ""), item.get("model_name", ""),
+                    key_prefix=f"rr_{_cfg_ver}_{i}",
+                )
+                rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                         value=item.get("token", ""), key=f"rr_token_{_cfg_ver}_{i}")
+                if st.button("测试后端连接", key=f"test_rr_{_cfg_ver}_{i}", use_container_width=True):
+                    if not rr_url.strip() or not rr_model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_reranker", {
+                            "url": rr_url.strip(),
+                            "model_name": rr_model.strip(),
+                            "token": rr_token.strip(),
+                        })
+                if len(st.session_state["rerank_instances"]) > 1:
+                    if st.button("删除此实例", key=f"del_rr_{_cfg_ver}_{i}", use_container_width=True):
+                        st.session_state["rerank_instances"].pop(i)
+                        st.rerun()
+                updated_rerank_instances.append({
+                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
+                    "model_name": rr_model,
+                    "token": rr_token,
+                })
+
+        if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
+            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
             st.rerun()
 
         col_s2, col_r2 = st.columns(2)
