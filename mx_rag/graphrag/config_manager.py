@@ -70,7 +70,7 @@ DEFAULT_EMBEDDING_CONFIG: Dict[str, Any] = {
 
 # —— 多模态解析默认配置 ——
 DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
-    "enabled": False,
+    "enabled": True,
     "parser_server": "",
     "parser_servers": [],
     # vlm_servers: List[List[str]] — 外层=推理轮次，内层=该轮负载均衡地址
@@ -373,6 +373,9 @@ class ConfigManager:
 
         mm = config.get("multimodal", {})
         if isinstance(mm, dict):
+            # 多模态解析默认开启。旧配置中若持久化了 enabled=false，也不再继续关闭入口；
+            # 服务未配置或解析失败时由上传流程 fallback 到普通解析。
+            mm["enabled"] = True
             parser_servers = mm.get("parser_servers")
             if not parser_servers:
                 parser_server = mm.get("parser_server")
@@ -428,6 +431,8 @@ class ConfigManager:
         with self._lock:
             current = self.load_runtime_config()
             current[section] = data
+            if section == "multimodal" and isinstance(current[section], dict):
+                current[section]["enabled"] = True
 
             # 服务 URL 规范化：用户只填 ip:port 时补全协议与路径（如 /v1/chat/completions）
             _normalize_section_urls(section, current[section])
@@ -581,8 +586,7 @@ class ConfigManager:
 
         elif section == "multimodal":
             mm = config.get("multimodal", {})
-            if not mm.get("enabled", False):
-                return
+            mm["enabled"] = True
             parser_servers = mm.get("parser_servers") or []
             if parser_servers:
                 if not isinstance(parser_servers, list):
@@ -592,18 +596,19 @@ class ConfigManager:
                         raise ValueError(f"multimodal.parser_servers[{addr_idx}] 格式不合法: {addr}")
                 if not mm.get("parser_server"):
                     mm["parser_server"] = parser_servers[0]
-            if not _VALIDATORS["base_url"](mm.get("parser_server", "")):
+            if mm.get("parser_server") and not _VALIDATORS["base_url"](mm.get("parser_server", "")):
                 raise ValueError(f"multimodal.parser_server 格式不合法: {mm.get('parser_server')}")
             # 校验 VLM servers
             vlm_servers = mm.get("vlm_servers", [])
-            if not isinstance(vlm_servers, list) or len(vlm_servers) < 1:
-                raise ValueError("vlm_servers 至少需要 1 轮推理")
-            for round_idx, round_servers in enumerate(vlm_servers):
-                if not isinstance(round_servers, list) or len(round_servers) < 1:
-                    raise ValueError(f"vlm_servers[{round_idx}] 每轮至少需要 1 个服务地址")
-                for addr_idx, addr in enumerate(round_servers):
-                    if not isinstance(addr, str) or not (addr.startswith("http://") or addr.startswith("https://")):
-                        raise ValueError(f"vlm_servers[{round_idx}][{addr_idx}] 格式不合法: {addr}")
+            if vlm_servers:
+                if not isinstance(vlm_servers, list):
+                    raise ValueError("multimodal.vlm_servers 必须为列表")
+                for round_idx, round_servers in enumerate(vlm_servers):
+                    if not isinstance(round_servers, list) or len(round_servers) < 1:
+                        raise ValueError(f"vlm_servers[{round_idx}] 每轮至少需要 1 个服务地址")
+                    for addr_idx, addr in enumerate(round_servers):
+                        if not isinstance(addr, str) or not (addr.startswith("http://") or addr.startswith("https://")):
+                            raise ValueError(f"vlm_servers[{round_idx}][{addr_idx}] 格式不合法: {addr}")
             # 校验 VLM 参数
             for field, limit in [("vlm_max_tokens", 131072), ("vlm_temperature", 2.0), ("vlm_timeout", 7200)]:
                 if field in mm:

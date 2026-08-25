@@ -1970,9 +1970,8 @@ with st.sidebar:
             ] or [""]
 
         mm = st.session_state.get("mm_config", {})
-        mm_enabled = st.checkbox("启用多模态解析", value=bool(mm.get("enabled", False)),
-                                 key=f"mm_enabled_{_cfg_ver}")
-        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
+        st.caption("多模态解析默认启用；服务未配置或解析失败时自动 fallback 到普通解析。")
+        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/图片的统一解析，输出为 Markdown")
         normalized_parser_servers = _render_url_instances(
             label="MinerU",
             urls_key="mm_parser_servers",
@@ -2016,7 +2015,7 @@ with st.sidebar:
         with col_s3:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
-                    "enabled": mm_enabled,
+                    "enabled": True,
                     "parser_server": parser_url,
                     "parser_servers": normalized_parser_servers,
                     "output_folder": output_dir,
