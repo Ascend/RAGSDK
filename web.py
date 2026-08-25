@@ -2481,7 +2481,7 @@ _GRAPH_STATIC_THRESHOLD = 120
 _GRAPH_BIG_THRESHOLD = 400
 _GRAPH_RENDER_TIMEOUT = 60  # 图谱渲染超时（秒），超过后提示失败
 _GRAPH_LAYOUT_SEED = 42
-_GRAPH_LAYOUT_VERSION = 3
+_GRAPH_LAYOUT_VERSION = 4
 
 
 def _normalize_node_type(node_type) -> str:
@@ -2515,9 +2515,99 @@ def _hex_to_rgba(hex_color: str, alpha: float) -> str:
 def _node_size(base_size: int, degree: int, node_type: str, static_layout: bool) -> int:
     """按连接度轻微放大核心节点，raw_text 节点保持克制。"""
     if node_type == "raw_text":
-        return max(10, base_size if static_layout else base_size - 1)
-    bonus = min(10, int(math.log1p(max(degree, 0)) * 3))
-    return base_size + bonus + (2 if static_layout else 0)
+        return max(9, base_size - (2 if static_layout else 1))
+    bonus_cap = 5 if static_layout else 10
+    bonus_scale = 1.8 if static_layout else 3
+    bonus = min(bonus_cap, int(math.log1p(max(degree, 0)) * bonus_scale))
+    return max(10, base_size + bonus - (3 if static_layout else 0))
+
+
+def _node_collision_radius(base_size: int, degree: int, node_type: str) -> float:
+    """估算 vis 节点在 stable 布局中的占位半径，用于预先拉开坐标。"""
+    size = _node_size(base_size, degree, node_type, True)
+    if node_type == "raw_text":
+        return max(42.0, size * 3.0)
+    return max(36.0, size * 2.5)
+
+
+def _stable_node_radii(nodes: list, degrees: dict) -> dict:
+    radii = {}
+    for node in nodes:
+        attrs = node.get("attributes", {})
+        node_type = _normalize_node_type(attrs.get("type", "entity"))
+        style = _get_node_style(node_type)
+        radii[node["name"]] = _node_collision_radius(
+            style["size"], degrees.get(node["name"], 0), node_type
+        )
+    return radii
+
+
+def _relax_static_overlaps(positions: dict, radii: dict, iterations: int = 80) -> dict:
+    """对过近节点做确定性推开，降低关闭 physics 后的圆圈重叠。"""
+    if len(positions) < 2:
+        return positions
+
+    names = sorted(positions)
+    max_radius = max(radii.values(), default=42.0)
+    cell_size = max(140.0, max_radius * 2 + 56.0)
+    iteration_count = 80 if len(names) <= 300 else 45 if len(names) <= 700 else 28
+    relaxed = {
+        name: {"x": float(pos["x"]), "y": float(pos["y"])}
+        for name, pos in positions.items()
+    }
+    for _ in range(min(iterations, iteration_count)):
+        max_shift = 0.0
+        deltas = {name: [0.0, 0.0] for name in names}
+
+        grid = {}
+        for name in names:
+            pos = relaxed[name]
+            cell = (int(math.floor(pos["x"] / cell_size)), int(math.floor(pos["y"] / cell_size)))
+            grid.setdefault(cell, []).append(name)
+
+        checked = set()
+        for left_idx, left in enumerate(names):
+            left_pos = relaxed[left]
+            cx = int(math.floor(left_pos["x"] / cell_size))
+            cy = int(math.floor(left_pos["y"] / cell_size))
+            neighbors = []
+            for gx in range(cx - 1, cx + 2):
+                for gy in range(cy - 1, cy + 2):
+                    neighbors.extend(grid.get((gx, gy), []))
+
+            for right in neighbors:
+                if left >= right:
+                    continue
+                pair = (left, right)
+                if pair in checked:
+                    continue
+                checked.add(pair)
+                right_pos = relaxed[right]
+                dx = right_pos["x"] - left_pos["x"]
+                dy = right_pos["y"] - left_pos["y"]
+                dist = math.hypot(dx, dy)
+                min_dist = radii.get(left, 42.0) + radii.get(right, 42.0) + 42.0
+                if dist >= min_dist:
+                    continue
+                if dist < 0.001:
+                    angle = ((left_idx + len(right)) % 360) * math.pi / 180
+                    ux, uy = math.cos(angle), math.sin(angle)
+                    dist = 1.0
+                else:
+                    ux, uy = dx / dist, dy / dist
+                push = min((min_dist - dist) * 0.36, 120.0)
+                deltas[left][0] -= ux * push
+                deltas[left][1] -= uy * push
+                deltas[right][0] += ux * push
+                deltas[right][1] += uy * push
+                max_shift = max(max_shift, push)
+
+        for name in names:
+            relaxed[name]["x"] += deltas[name][0]
+            relaxed[name]["y"] += deltas[name][1]
+        if max_shift < 0.5:
+            break
+    return relaxed
 
 
 def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable") -> dict:
@@ -2566,28 +2656,28 @@ def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable")
             comp_size = len(component)
 
             if comp_size <= 5:
-                radius = 280 + 60 * comp_size
+                radius = 420 + 100 * comp_size
                 local_pos = nx.circular_layout(subgraph, scale=radius)
             else:
-                radius = max(680, min(4200, 150 * math.sqrt(comp_size)))
+                radius = max(1100, min(7600, 250 * math.sqrt(comp_size)))
                 local_pos = nx.spring_layout(
                     subgraph,
                     seed=_GRAPH_LAYOUT_SEED + idx,
                     scale=radius,
-                    k=max(0.32, 2.6 / math.sqrt(comp_size)),
-                    iterations=180 if comp_size <= 300 else 120,
+                    k=max(0.58, 4.2 / math.sqrt(comp_size)),
+                    iterations=260 if comp_size <= 300 else 180,
                     weight=None,
                     center=(0.0, 0.0),
                 )
 
             xs = [float(pos[0]) for pos in local_pos.values()]
             ys = [float(pos[1]) for pos in local_pos.values()]
-            width = max(1100, max(xs) - min(xs) + 900)
-            height = max(850, max(ys) - min(ys) + 700)
+            width = max(1500, max(xs) - min(xs) + 1200)
+            height = max(1100, max(ys) - min(ys) + 950)
             layout_blocks.append({"pos": local_pos, "width": width, "height": height})
 
         if singleton_nodes:
-            spacing = 360
+            spacing = 520
             cols = max(1, math.ceil(math.sqrt(len(singleton_nodes))))
             singleton_rows = math.ceil(len(singleton_nodes) / cols)
             local_pos = {}
@@ -2599,12 +2689,13 @@ def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable")
                 )
             layout_blocks.append({
                 "pos": local_pos,
-                "width": max(900, cols * spacing + 600),
-                "height": max(700, singleton_rows * spacing + 500),
+                "width": max(1200, cols * spacing + 800),
+                "height": max(900, singleton_rows * spacing + 700),
             })
 
         if layout_blocks:
-            max_row_width = max(3200, math.sqrt(len(ordered_nodes)) * 900)
+            block_gap = 1200
+            max_row_width = max(4200, math.sqrt(len(ordered_nodes)) * 1250)
             cursor_x = 0.0
             cursor_y = 0.0
             row_height = 0.0
@@ -2612,16 +2703,16 @@ def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable")
             rows = []
             for block in layout_blocks:
                 if row_blocks and cursor_x + block["width"] > max_row_width:
-                    rows.append((row_blocks, max(0.0, cursor_x - 900), row_height))
+                    rows.append((row_blocks, max(0.0, cursor_x - block_gap), row_height))
                     row_blocks = []
                     cursor_x = 0.0
-                    cursor_y += row_height + 900
+                    cursor_y += row_height + block_gap
                     row_height = 0.0
                 row_blocks.append((block, cursor_x, cursor_y))
-                cursor_x += block["width"] + 900
+                cursor_x += block["width"] + block_gap
                 row_height = max(row_height, block["height"])
             if row_blocks:
-                rows.append((row_blocks, max(0.0, cursor_x - 900), row_height))
+                rows.append((row_blocks, max(0.0, cursor_x - block_gap), row_height))
 
             total_height = max(
                 (blocks[0][2] + row_height for blocks, _row_width, row_height in rows if blocks),
@@ -2638,6 +2729,7 @@ def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable")
                             "x": float(x + block_center_x),
                             "y": float(y + block_center_y),
                         }
+            positions = _relax_static_overlaps(positions, _stable_node_radii(ordered_nodes, degrees))
 
     return {
         "nodes": ordered_nodes,
