@@ -2464,7 +2464,7 @@ _GRAPH_STATIC_THRESHOLD = 120
 _GRAPH_BIG_THRESHOLD = 400
 _GRAPH_RENDER_TIMEOUT = 60  # 图谱渲染超时（秒），超过后提示失败
 _GRAPH_LAYOUT_SEED = 42
-_GRAPH_LAYOUT_VERSION = 2
+_GRAPH_LAYOUT_VERSION = 3
 
 
 def _normalize_node_type(node_type) -> str:
@@ -2498,13 +2498,13 @@ def _hex_to_rgba(hex_color: str, alpha: float) -> str:
 def _node_size(base_size: int, degree: int, node_type: str, static_layout: bool) -> int:
     """按连接度轻微放大核心节点，raw_text 节点保持克制。"""
     if node_type == "raw_text":
-        return max(8, base_size - (3 if static_layout else 1))
+        return max(10, base_size if static_layout else base_size - 1)
     bonus = min(10, int(math.log1p(max(degree, 0)) * 3))
-    return base_size + bonus
+    return base_size + bonus + (2 if static_layout else 0)
 
 
 def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable") -> dict:
-    """清理图谱数据，并为中大图生成稳定二维布局。"""
+    """清理图谱数据，并为稳定拓扑生成更疏朗的二维坐标。"""
     import networkx as nx
 
     ordered_nodes = []
@@ -2540,27 +2540,87 @@ def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable")
 
     if static_layout and ordered_nodes:
         components = sorted(nx.connected_components(graph), key=len, reverse=True)
-        cols = max(1, math.ceil(math.sqrt(len(components))))
-        for idx, component in enumerate(components):
+        singleton_nodes = sorted(next(iter(component)) for component in components if len(component) == 1)
+        dense_components = [component for component in components if len(component) > 1]
+        layout_blocks = []
+
+        for idx, component in enumerate(dense_components):
             subgraph = graph.subgraph(component)
             comp_size = len(component)
-            if comp_size == 1:
-                local_pos = {next(iter(component)): (0.0, 0.0)}
+
+            if comp_size <= 5:
+                radius = 280 + 60 * comp_size
+                local_pos = nx.circular_layout(subgraph, scale=radius)
             else:
-                radius = max(320, min(1300, 46 * math.sqrt(comp_size)))
+                radius = max(680, min(4200, 150 * math.sqrt(comp_size)))
                 local_pos = nx.spring_layout(
                     subgraph,
                     seed=_GRAPH_LAYOUT_SEED + idx,
                     scale=radius,
-                    iterations=90 if comp_size <= 300 else 60,
+                    k=max(0.32, 2.6 / math.sqrt(comp_size)),
+                    iterations=180 if comp_size <= 300 else 120,
                     weight=None,
+                    center=(0.0, 0.0),
                 )
 
-            row, col = divmod(idx, cols)
-            offset_x = (col - (cols - 1) / 2) * 2800
-            offset_y = row * 1900
-            for name, (x, y) in local_pos.items():
-                positions[name] = {"x": float(x + offset_x), "y": float(y + offset_y)}
+            xs = [float(pos[0]) for pos in local_pos.values()]
+            ys = [float(pos[1]) for pos in local_pos.values()]
+            width = max(1100, max(xs) - min(xs) + 900)
+            height = max(850, max(ys) - min(ys) + 700)
+            layout_blocks.append({"pos": local_pos, "width": width, "height": height})
+
+        if singleton_nodes:
+            spacing = 360
+            cols = max(1, math.ceil(math.sqrt(len(singleton_nodes))))
+            singleton_rows = math.ceil(len(singleton_nodes) / cols)
+            local_pos = {}
+            for idx, name in enumerate(singleton_nodes):
+                row, col = divmod(idx, cols)
+                local_pos[name] = (
+                    (col - (cols - 1) / 2) * spacing,
+                    (row - (singleton_rows - 1) / 2) * spacing,
+                )
+            layout_blocks.append({
+                "pos": local_pos,
+                "width": max(900, cols * spacing + 600),
+                "height": max(700, singleton_rows * spacing + 500),
+            })
+
+        if layout_blocks:
+            max_row_width = max(3200, math.sqrt(len(ordered_nodes)) * 900)
+            cursor_x = 0.0
+            cursor_y = 0.0
+            row_height = 0.0
+            row_blocks = []
+            rows = []
+            for block in layout_blocks:
+                if row_blocks and cursor_x + block["width"] > max_row_width:
+                    rows.append((row_blocks, max(0.0, cursor_x - 900), row_height))
+                    row_blocks = []
+                    cursor_x = 0.0
+                    cursor_y += row_height + 900
+                    row_height = 0.0
+                row_blocks.append((block, cursor_x, cursor_y))
+                cursor_x += block["width"] + 900
+                row_height = max(row_height, block["height"])
+            if row_blocks:
+                rows.append((row_blocks, max(0.0, cursor_x - 900), row_height))
+
+            total_height = max(
+                (blocks[0][2] + row_height for blocks, _row_width, row_height in rows if blocks),
+                default=0.0,
+            )
+
+            for blocks, row_width, _row_height in rows:
+                row_offset_x = -row_width / 2
+                for block, x0, y0 in blocks:
+                    block_center_x = row_offset_x + x0 + block["width"] / 2
+                    block_center_y = y0 - total_height / 2 + block["height"] / 2
+                    for name, (x, y) in block["pos"].items():
+                        positions[name] = {
+                            "x": float(x + block_center_x),
+                            "y": float(y + block_center_y),
+                        }
 
     return {
         "nodes": ordered_nodes,
