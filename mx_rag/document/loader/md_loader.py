@@ -46,6 +46,7 @@ _TABLE_ROW_PATTERN = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECAS
 _TABLE_CELL_PATTERN = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
 _TABLE_SELF_CLOSING_PATTERN = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
 _TAG_STRIP_PATTERN = re.compile(r"<[^>]+>")
+IMAGE_DESCRIPTION_PREFIX = "图片描述："
 
 
 def _html_table_to_markdown(html: str) -> str:
@@ -92,6 +93,13 @@ def _html_table_to_markdown(html: str) -> str:
         logger.warning("HTML table to markdown conversion may have failed, returning original")
         return html
     return result
+
+
+def _looks_like_image_reference(value: str) -> bool:
+    """判断 Markdown 图片目标是否像真实图片路径，而不是 VLM 描述文本。"""
+    normalized = value.strip().split("?", 1)[0].split("#", 1)[0]
+    suffix = Path(normalized).suffix.lower()
+    return suffix in IMAGE_TYPE or "/" in normalized or "\\" in normalized
 
 
 class MarkdownLoader(BaseLoader, mxBaseLoader):
@@ -221,16 +229,22 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
 
     @staticmethod
     def _image_fallback_text(element: Element) -> str:
-        """返回图片元素的兜底文本：优先 alt 文本，其次保留 ![](描述) 格式。
+        """返回图片元素的兜底文本：优先 alt 文本，其次转换 ![](描述) 为普通文本。
 
         对于 ![](描述文字) 格式（alt 为空且 image_url 非 URL），
-        保留原格式以供 md_splitter 识别为 image_caption 保护块。
+        返回可直接展示的语义描述，避免前端 Markdown 渲染为空图片。
         """
         if element.text:
             return element.text
         img_path = element.metadata.image_url
         if img_path and not img_path.lower().startswith(("http://", "https://")):
-            return f"![]({img_path})"
+            description = img_path.strip()
+            if description:
+                if _looks_like_image_reference(description):
+                    return f"![]({description})"
+                if description.startswith(IMAGE_DESCRIPTION_PREFIX):
+                    return description
+                return f"{IMAGE_DESCRIPTION_PREFIX}{description}"
         return ""
 
     def _is_document_valid(self):

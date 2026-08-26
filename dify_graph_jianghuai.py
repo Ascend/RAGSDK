@@ -1074,24 +1074,122 @@ async def _process_image_to_md(file_path):
 
         # 写入 .md 文件：
         # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
-        # - 否则用 ![](描述) 格式以兼容 image_caption 切分保护逻辑
+        # - 否则写为普通文本，避免前端 Markdown 渲染把 ![](描述) 当图片吞掉
         md_path = os.path.splitext(file_path)[0] + ".md"
         with open(md_path, "w", encoding="utf-8") as f:
             if "|" in cleaned_text and cleaned_text.count("|") >= 4:
                 # 表格类内容：直接写入结构化 Markdown
                 f.write(cleaned_text + "\n")
             else:
-                # 非表格类内容：兼容原有 image_caption 格式
-                # 将换行替换为空格，因为 ![](描述) 需在单行内
+                # 非表格类内容：写为可直接展示、可检索的语义描述
                 single_line = cleaned_text.replace("\n", " ").strip()
                 while "  " in single_line:
                     single_line = single_line.replace("  ", " ")
-                f.write(f"![]({single_line})\n")
+                f.write(f"图片描述：{single_line}\n")
         logger.info(f"image description generated, markdown file: {md_path}")
         return md_path
     except Exception as e:
         logger.error(f"image to markdown conversion failed: {e}")
         return None
+
+
+def _remove_standalone_markdown_images(markdown: str) -> str:
+    """移除单独成行的 Markdown 图片占位，避免前端预览显示空白 chunk。"""
+    lines = []
+    image_line_pattern = re.compile(r"^\s*!\[[^\]]*\]\([^\)]*\)\s*$")
+    for line in markdown.splitlines():
+        if image_line_pattern.match(line):
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _remove_mineru_flowchart_noise(markdown: str) -> str:
+    """移除 MinerU 偶发生成的 flowchart/mermaid 噪声块。"""
+    if not markdown:
+        return markdown
+
+    markdown = re.sub(
+        r"<details>\s*<summary>\s*flowchart\s*</summary>.*?</details>",
+        "",
+        markdown,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    markdown = re.sub(
+        r"```mermaid\s+.*?```",
+        "",
+        markdown,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return markdown
+
+
+IMAGE_SEMANTIC_DESCRIPTION_MAX_LEN = 160
+
+
+def _trim_image_semantic_description(description: str, max_len: int = IMAGE_SEMANTIC_DESCRIPTION_MAX_LEN) -> str:
+    """将整图语义描述压到单个短 chunk 内，避免水印尾巴被单独切出。"""
+    if len(description) <= max_len:
+        return description
+
+    boundary = max(
+        description.rfind("。", 0, max_len + 1),
+        description.rfind("；", 0, max_len + 1),
+        description.rfind("，", 0, max_len + 1),
+    )
+    if boundary >= max_len * 0.65:
+        return description[:boundary + 1].strip()
+    return description[:max_len].rstrip("，；、 ") + "。"
+
+
+def _normalize_image_semantic_description(text: str) -> str:
+    """清洗 VLM 整图描述，输出可直接展示的单段图片语义文本。"""
+    if not text:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _html_table_to_markdown(text)
+    text = _strip_chain_of_thought(text)
+    text = _remove_standalone_markdown_images(text)
+    text = _remove_mineru_flowchart_noise(text)
+
+    kept_lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "水印" in stripped or stripped.startswith("@") or "知乎" in stripped:
+            continue
+        # 整图语义描述只保留自然语言，表格明细仍由 MinerU 表格片段承载。
+        if stripped.startswith("|") or stripped.startswith(("#", "-", "*")):
+            continue
+        kept_lines.append(" ".join(stripped.split()))
+
+    description = " ".join(kept_lines).strip()
+    while "  " in description:
+        description = description.replace("  ", " ")
+    description = _trim_image_semantic_description(description)
+    if description.startswith("图片描述："):
+        return description
+    return f"图片描述：{description}" if description else ""
+
+
+async def _generate_image_semantic_description(file_path: str) -> str:
+    """为独立图片生成整图语义描述，用于补齐 MinerU 表格解析缺失的图片说明。"""
+    try:
+        multimodal_config = _get_multimodal_config()
+        from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
+
+        prompt = (
+            "请用不超过120字的一段中文描述这张图片的整体视觉语义，重点说明非表格图像区域中的主体、"
+            "空间关系、标注含义和关键可见文字。若图片同时包含表格，只需概括表格存在，不要输出表格明细。"
+            "不要输出水印、账号名或来源署名。直接输出最终描述，不要输出分析过程。"
+        )
+        engine = VLMInferenceEngine(multimodal_config)
+        descriptions = await engine.run([[prompt, file_path]], idx=0)
+        return _normalize_image_semantic_description(descriptions[0] if descriptions else "")
+    except Exception as e:
+        logger.warning(f"image semantic description generation failed for {file_path}: {e}")
+        return ""
 
 
 async def _process_image_via_mineru(file_path: str):
@@ -1168,10 +1266,18 @@ async def _process_image_via_mineru(file_path: str):
         cleaned_content = _html_table_to_markdown(raw_content)
         # 保底剥离思维链（MinerU 一般不输出，保底防御）
         cleaned_content = _strip_chain_of_thought(cleaned_content)
+        # MinerU 对独立图片常保留 ![](images/xxx) 占位，前端 st.write 会渲染为空图。
+        cleaned_content = _remove_standalone_markdown_images(cleaned_content)
+        # MinerU 偶发把图片箭头/编号误转成 Mermaid flowchart，属于检索噪声。
+        cleaned_content = _remove_mineru_flowchart_noise(cleaned_content)
 
         if not cleaned_content.strip():
             logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
             return None
+
+        semantic_description = await _generate_image_semantic_description(file_path)
+        if semantic_description and semantic_description not in cleaned_content:
+            cleaned_content = f"{semantic_description}\n\n{cleaned_content.strip()}"
 
         # 写入与图片同名的 .md 文件，下游链路零感知
         with open(target_md, "w", encoding="utf-8") as f:
