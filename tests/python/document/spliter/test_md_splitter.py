@@ -87,6 +87,32 @@ class MarkdownTextSplitterTestCase(unittest.TestCase):
         chunks = splitter.split_text(test_text)
         self.assertEqual(len(chunks), 1)
 
+    def test_oversized_markdown_table_keeps_header_in_each_chunk(self):
+        """Test oversized markdown tables keep table headers after row splitting"""
+        table = "\n".join([
+            "| 时间 | 里程碑事件 |",
+            "| --- | --- |",
+            "| 2023年2月 | 上海智元新创技术有限公司成立 |",
+            "| 2023年4月 | 获高瓴资本、奇绩创坛天使轮投资 |",
+            "| 2023年8月 | 发布首款具身智能机器人远征A1 |",
+            "| 2024年8月 | 发布远征与灵犀系列5款商用机器人 |",
+            "| 2025年1月 | 第1000台通用具身机器人下线 |",
+            "| 2025年3月 | 发布灵犀X2情感交互机器人 |",
+            "| 2025年7月 | 收购上纬新材控制权，中标中国移动7800万订单 |",
+            "| 2025年8月 | 与富临精工达成数千万元规模化订单 |",
+            "| 2025年12月 | 累计下线突破5000台 |",
+        ])
+        splitter = MarkdownTextSplitter(chunk_size=120, chunk_overlap=0)
+        chunks = splitter.split_text(table)
+
+        self.assertGreater(len(chunks), 1)
+        for chunk in chunks:
+            self.assertIn("| 时间 | 里程碑事件 |", chunk)
+            self.assertIn("| --- | --- |", chunk)
+        target_chunks = [chunk for chunk in chunks if "2025年12月" in chunk]
+        self.assertEqual(len(target_chunks), 1)
+        self.assertIn("| 时间 | 里程碑事件 |", target_chunks[0])
+
 
 if __name__ == '__main__':
     unittest.main()

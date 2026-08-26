@@ -1468,8 +1468,7 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     """渲染「服务URL + 模型名称 + 拉取模型按钮」组合，支持输入URL后自动加载并填充模型名称。
 
     设计要点：
-    - 模型名称始终只渲染一个 text_input；点击「拉取模型」后通过 session_state
-      直接回写对应 key 的值并 rerun，使模型名自动填充到原输入框，不引入额外输入框。
+    - 点击「拉取模型」后缓存模型列表；有列表时展示下拉选择，列表不可用时保留原输入框。
     - 「拉取模型」按钮仅显示一个刷新图标，无文字，按钮颜色随主题自适应。
 
     Args:
@@ -1484,6 +1483,7 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
     """
     model_key = f"{key_prefix}_model"
     url_key = f"{key_prefix}_url"
+    select_key = f"{key_prefix}_model_select"
     fetched_key = f"_{key_prefix}_models"          # 拉取过的模型名列表缓存
     fetched_url_key = f"_{key_prefix}_fetched_url"
 
@@ -1516,6 +1516,7 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
             st.session_state[fetched_url_key] = url_text
             # 直接回写模型名输入框对应的 session_state，使其下次渲染自动填充
             st.session_state[model_key] = models[0]
+            st.session_state[select_key] = models[0]
             st.toast(f"拉取成功，共 {len(models)} 个模型，已填充首个")
         else:
             st.session_state[fetched_key] = []
@@ -1525,17 +1526,33 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
         st.rerun()
 
     with cu:
-        # 若已拉取且当前输入为空，用首个模型兜底；正常情形直接读取 session_state 中（可能已被回写的）值
+        # 若已拉取模型列表，优先提供下拉选择；没有列表时保留原来的手动输入框。
         cached_models = st.session_state.get(fetched_key, [])
+        if st.session_state.get(fetched_url_key) != url_text:
+            cached_models = []
         _cur = st.session_state.get(model_key, model_value)
         if not _cur and cached_models:
             _cur = cached_models[0]
-        # 首次实例化时用后端配置的模型名初始化；后续 rerun 不再传 value，
-        # 由 Streamlit 保留用户当前输入，避免覆盖未保存编辑。
-        _model_kwargs = {"placeholder": "点击 🔄 自动填充，或手动输入"}
-        if model_key not in st.session_state:
-            _model_kwargs["value"] = _cur
-        model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
+        if cached_models:
+            model_options = list(dict.fromkeys([str(m) for m in cached_models if str(m).strip()]))
+            if _cur and _cur not in model_options:
+                model_options.insert(0, _cur)
+            select_index = model_options.index(_cur) if _cur in model_options else 0
+            selected_model = st.selectbox(
+                label_model,
+                options=model_options,
+                index=select_index,
+                key=select_key,
+            )
+            model_text = (selected_model or "").strip()
+            st.session_state[model_key] = model_text
+        else:
+            # 首次实例化时用后端配置的模型名初始化；后续 rerun 不再传 value，
+            # 由 Streamlit 保留用户当前输入，避免覆盖未保存编辑。
+            _model_kwargs = {"placeholder": "点击刷新自动填充，或手动输入"}
+            if model_key not in st.session_state:
+                _model_kwargs["value"] = _cur
+            model_text = st.text_input(label_model, key=model_key, **_model_kwargs)
 
     return url_text, model_text
 
@@ -1819,41 +1836,6 @@ with st.sidebar:
             st.session_state["rerank_instances"] = _init_service_instances(st.session_state["rerank_config"])
             st.session_state["emb_instances"] = _init_service_instances(st.session_state["emb_config"])
 
-        st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
-        updated_rerank_instances = []
-        for i, item in enumerate(st.session_state.get("rerank_instances", [])):
-            with st.container(border=True):
-                st.caption(f"Reranker 实例 #{i + 1}")
-                rr_url, rr_model = _model_autoload_field(
-                    "服务URL", "模型名称",
-                    item.get("url", ""), item.get("model_name", ""),
-                    key_prefix=f"rr_{_cfg_ver}_{i}",
-                )
-                rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
-                                         value=item.get("token", ""), key=f"rr_token_{_cfg_ver}_{i}")
-                if st.button("测试后端连接", key=f"test_rr_{_cfg_ver}_{i}", use_container_width=True):
-                    if not rr_url.strip() or not rr_model.strip():
-                        st.error("请先填写服务URL与模型名称")
-                    else:
-                        _do_test_connection("/test_reranker", {
-                            "url": rr_url.strip(),
-                            "model_name": rr_model.strip(),
-                            "token": rr_token.strip(),
-                        })
-                if len(st.session_state["rerank_instances"]) > 1:
-                    if st.button("删除此实例", key=f"del_rr_{_cfg_ver}_{i}", use_container_width=True):
-                        st.session_state["rerank_instances"].pop(i)
-                        st.rerun()
-                updated_rerank_instances.append({
-                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
-                    "model_name": rr_model,
-                    "token": rr_token,
-                })
-
-        if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
-            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
-            st.rerun()
-
         st.caption("Embedding（服务URL 可只填 ip:port，其余自动拼接）")
         updated_emb_instances = []
         for i, item in enumerate(st.session_state.get("emb_instances", [])):
@@ -1887,6 +1869,41 @@ with st.sidebar:
 
         if st.button("+ 添加 Embedding 实例", key=f"add_emb_instance_{_cfg_ver}", use_container_width=True):
             st.session_state["emb_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.rerun()
+
+        st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
+        updated_rerank_instances = []
+        for i, item in enumerate(st.session_state.get("rerank_instances", [])):
+            with st.container(border=True):
+                st.caption(f"Reranker 实例 #{i + 1}")
+                rr_url, rr_model = _model_autoload_field(
+                    "服务URL", "模型名称",
+                    item.get("url", ""), item.get("model_name", ""),
+                    key_prefix=f"rr_{_cfg_ver}_{i}",
+                )
+                rr_token = st.text_input("Token（留空使用全局 Token）", type="password",
+                                         value=item.get("token", ""), key=f"rr_token_{_cfg_ver}_{i}")
+                if st.button("测试后端连接", key=f"test_rr_{_cfg_ver}_{i}", use_container_width=True):
+                    if not rr_url.strip() or not rr_model.strip():
+                        st.error("请先填写服务URL与模型名称")
+                    else:
+                        _do_test_connection("/test_reranker", {
+                            "url": rr_url.strip(),
+                            "model_name": rr_model.strip(),
+                            "token": rr_token.strip(),
+                        })
+                if len(st.session_state["rerank_instances"]) > 1:
+                    if st.button("删除此实例", key=f"del_rr_{_cfg_ver}_{i}", use_container_width=True):
+                        st.session_state["rerank_instances"].pop(i)
+                        st.rerun()
+                updated_rerank_instances.append({
+                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
+                    "model_name": rr_model,
+                    "token": rr_token,
+                })
+
+        if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
+            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
             st.rerun()
 
         col_s2, col_r2 = st.columns(2)
@@ -1953,9 +1970,8 @@ with st.sidebar:
             ] or [""]
 
         mm = st.session_state.get("mm_config", {})
-        mm_enabled = st.checkbox("启用多模态解析", value=bool(mm.get("enabled", False)),
-                                 key=f"mm_enabled_{_cfg_ver}")
-        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/Excel/图片的统一解析，输出为 Markdown")
+        st.caption("多模态解析默认启用；服务未配置或解析失败时自动 fallback 到普通解析。")
+        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/图片的统一解析，输出为 Markdown")
         normalized_parser_servers = _render_url_instances(
             label="MinerU",
             urls_key="mm_parser_servers",
@@ -1999,7 +2015,7 @@ with st.sidebar:
         with col_s3:
             if st.button("保存配置", key="save_mm", use_container_width=True):
                 data = {
-                    "enabled": mm_enabled,
+                    "enabled": True,
                     "parser_server": parser_url,
                     "parser_servers": normalized_parser_servers,
                     "output_folder": output_dir,
@@ -2464,7 +2480,7 @@ _GRAPH_STATIC_THRESHOLD = 120
 _GRAPH_BIG_THRESHOLD = 400
 _GRAPH_RENDER_TIMEOUT = 60  # 图谱渲染超时（秒），超过后提示失败
 _GRAPH_LAYOUT_SEED = 42
-_GRAPH_LAYOUT_VERSION = 2
+_GRAPH_LAYOUT_VERSION = 4
 
 
 def _normalize_node_type(node_type) -> str:
@@ -2498,13 +2514,103 @@ def _hex_to_rgba(hex_color: str, alpha: float) -> str:
 def _node_size(base_size: int, degree: int, node_type: str, static_layout: bool) -> int:
     """按连接度轻微放大核心节点，raw_text 节点保持克制。"""
     if node_type == "raw_text":
-        return max(8, base_size - (3 if static_layout else 1))
-    bonus = min(10, int(math.log1p(max(degree, 0)) * 3))
-    return base_size + bonus
+        return max(9, base_size - (2 if static_layout else 1))
+    bonus_cap = 5 if static_layout else 10
+    bonus_scale = 1.8 if static_layout else 3
+    bonus = min(bonus_cap, int(math.log1p(max(degree, 0)) * bonus_scale))
+    return max(10, base_size + bonus - (3 if static_layout else 0))
+
+
+def _node_collision_radius(base_size: int, degree: int, node_type: str) -> float:
+    """估算 vis 节点在 stable 布局中的占位半径，用于预先拉开坐标。"""
+    size = _node_size(base_size, degree, node_type, True)
+    if node_type == "raw_text":
+        return max(42.0, size * 3.0)
+    return max(36.0, size * 2.5)
+
+
+def _stable_node_radii(nodes: list, degrees: dict) -> dict:
+    radii = {}
+    for node in nodes:
+        attrs = node.get("attributes", {})
+        node_type = _normalize_node_type(attrs.get("type", "entity"))
+        style = _get_node_style(node_type)
+        radii[node["name"]] = _node_collision_radius(
+            style["size"], degrees.get(node["name"], 0), node_type
+        )
+    return radii
+
+
+def _relax_static_overlaps(positions: dict, radii: dict, iterations: int = 80) -> dict:
+    """对过近节点做确定性推开，降低关闭 physics 后的圆圈重叠。"""
+    if len(positions) < 2:
+        return positions
+
+    names = sorted(positions)
+    max_radius = max(radii.values(), default=42.0)
+    cell_size = max(140.0, max_radius * 2 + 56.0)
+    iteration_count = 80 if len(names) <= 300 else 45 if len(names) <= 700 else 28
+    relaxed = {
+        name: {"x": float(pos["x"]), "y": float(pos["y"])}
+        for name, pos in positions.items()
+    }
+    for _ in range(min(iterations, iteration_count)):
+        max_shift = 0.0
+        deltas = {name: [0.0, 0.0] for name in names}
+
+        grid = {}
+        for name in names:
+            pos = relaxed[name]
+            cell = (int(math.floor(pos["x"] / cell_size)), int(math.floor(pos["y"] / cell_size)))
+            grid.setdefault(cell, []).append(name)
+
+        checked = set()
+        for left_idx, left in enumerate(names):
+            left_pos = relaxed[left]
+            cx = int(math.floor(left_pos["x"] / cell_size))
+            cy = int(math.floor(left_pos["y"] / cell_size))
+            neighbors = []
+            for gx in range(cx - 1, cx + 2):
+                for gy in range(cy - 1, cy + 2):
+                    neighbors.extend(grid.get((gx, gy), []))
+
+            for right in neighbors:
+                if left >= right:
+                    continue
+                pair = (left, right)
+                if pair in checked:
+                    continue
+                checked.add(pair)
+                right_pos = relaxed[right]
+                dx = right_pos["x"] - left_pos["x"]
+                dy = right_pos["y"] - left_pos["y"]
+                dist = math.hypot(dx, dy)
+                min_dist = radii.get(left, 42.0) + radii.get(right, 42.0) + 42.0
+                if dist >= min_dist:
+                    continue
+                if dist < 0.001:
+                    angle = ((left_idx + len(right)) % 360) * math.pi / 180
+                    ux, uy = math.cos(angle), math.sin(angle)
+                    dist = 1.0
+                else:
+                    ux, uy = dx / dist, dy / dist
+                push = min((min_dist - dist) * 0.36, 120.0)
+                deltas[left][0] -= ux * push
+                deltas[left][1] -= uy * push
+                deltas[right][0] += ux * push
+                deltas[right][1] += uy * push
+                max_shift = max(max_shift, push)
+
+        for name in names:
+            relaxed[name]["x"] += deltas[name][0]
+            relaxed[name]["y"] += deltas[name][1]
+        if max_shift < 0.5:
+            break
+    return relaxed
 
 
 def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable") -> dict:
-    """清理图谱数据，并为中大图生成稳定二维布局。"""
+    """清理图谱数据，并为稳定拓扑生成更疏朗的二维坐标。"""
     import networkx as nx
 
     ordered_nodes = []
@@ -2540,27 +2646,89 @@ def _prepare_graph_layout(nodes: list, links: list, layout_mode: str = "stable")
 
     if static_layout and ordered_nodes:
         components = sorted(nx.connected_components(graph), key=len, reverse=True)
-        cols = max(1, math.ceil(math.sqrt(len(components))))
-        for idx, component in enumerate(components):
+        singleton_nodes = sorted(next(iter(component)) for component in components if len(component) == 1)
+        dense_components = [component for component in components if len(component) > 1]
+        layout_blocks = []
+
+        for idx, component in enumerate(dense_components):
             subgraph = graph.subgraph(component)
             comp_size = len(component)
-            if comp_size == 1:
-                local_pos = {next(iter(component)): (0.0, 0.0)}
+
+            if comp_size <= 5:
+                radius = 420 + 100 * comp_size
+                local_pos = nx.circular_layout(subgraph, scale=radius)
             else:
-                radius = max(320, min(1300, 46 * math.sqrt(comp_size)))
+                radius = max(1100, min(7600, 250 * math.sqrt(comp_size)))
                 local_pos = nx.spring_layout(
                     subgraph,
                     seed=_GRAPH_LAYOUT_SEED + idx,
                     scale=radius,
-                    iterations=90 if comp_size <= 300 else 60,
+                    k=max(0.58, 4.2 / math.sqrt(comp_size)),
+                    iterations=260 if comp_size <= 300 else 180,
                     weight=None,
+                    center=(0.0, 0.0),
                 )
 
-            row, col = divmod(idx, cols)
-            offset_x = (col - (cols - 1) / 2) * 2800
-            offset_y = row * 1900
-            for name, (x, y) in local_pos.items():
-                positions[name] = {"x": float(x + offset_x), "y": float(y + offset_y)}
+            xs = [float(pos[0]) for pos in local_pos.values()]
+            ys = [float(pos[1]) for pos in local_pos.values()]
+            width = max(1500, max(xs) - min(xs) + 1200)
+            height = max(1100, max(ys) - min(ys) + 950)
+            layout_blocks.append({"pos": local_pos, "width": width, "height": height})
+
+        if singleton_nodes:
+            spacing = 520
+            cols = max(1, math.ceil(math.sqrt(len(singleton_nodes))))
+            singleton_rows = math.ceil(len(singleton_nodes) / cols)
+            local_pos = {}
+            for idx, name in enumerate(singleton_nodes):
+                row, col = divmod(idx, cols)
+                local_pos[name] = (
+                    (col - (cols - 1) / 2) * spacing,
+                    (row - (singleton_rows - 1) / 2) * spacing,
+                )
+            layout_blocks.append({
+                "pos": local_pos,
+                "width": max(1200, cols * spacing + 800),
+                "height": max(900, singleton_rows * spacing + 700),
+            })
+
+        if layout_blocks:
+            block_gap = 1200
+            max_row_width = max(4200, math.sqrt(len(ordered_nodes)) * 1250)
+            cursor_x = 0.0
+            cursor_y = 0.0
+            row_height = 0.0
+            row_blocks = []
+            rows = []
+            for block in layout_blocks:
+                if row_blocks and cursor_x + block["width"] > max_row_width:
+                    rows.append((row_blocks, max(0.0, cursor_x - block_gap), row_height))
+                    row_blocks = []
+                    cursor_x = 0.0
+                    cursor_y += row_height + block_gap
+                    row_height = 0.0
+                row_blocks.append((block, cursor_x, cursor_y))
+                cursor_x += block["width"] + block_gap
+                row_height = max(row_height, block["height"])
+            if row_blocks:
+                rows.append((row_blocks, max(0.0, cursor_x - block_gap), row_height))
+
+            total_height = max(
+                (blocks[0][2] + row_height for blocks, _row_width, row_height in rows if blocks),
+                default=0.0,
+            )
+
+            for blocks, row_width, _row_height in rows:
+                row_offset_x = -row_width / 2
+                for block, x0, y0 in blocks:
+                    block_center_x = row_offset_x + x0 + block["width"] / 2
+                    block_center_y = y0 - total_height / 2 + block["height"] / 2
+                    for name, (x, y) in block["pos"].items():
+                        positions[name] = {
+                            "x": float(x + block_center_x),
+                            "y": float(y + block_center_y),
+                        }
+            positions = _relax_static_overlaps(positions, _stable_node_radii(ordered_nodes, degrees))
 
     return {
         "nodes": ordered_nodes,

@@ -2775,7 +2775,20 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
 
     import uuid as _uuid
 
-    multimodal_config = _get_multimodal_config()
+    try:
+        multimodal_config = _get_multimodal_config()
+    except Exception as e:
+        logger.error(f"batch MinerU config unavailable, fallback to normal parsing: {e}")
+        for candidate in candidates:
+            yield {
+                "candidate": candidate,
+                "file_path": candidate["file_path"],
+                "md_path": "",
+                "server": "",
+                "error": str(e),
+            }
+        return
+
     batch_output = os.path.join(
         multimodal_config.output_folder, f"batch_parse_{_uuid.uuid4().hex[:8]}"
     )
