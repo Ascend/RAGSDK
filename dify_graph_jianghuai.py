@@ -961,20 +961,26 @@ def _strip_chain_of_thought(text: str) -> str:
     lines = text.split("\n")
     result_lines = []
     skip_mode = False
+    final_marker_pattern = re.compile(r"^(最终描述|最终结果|最终结论|图片描述|识别结果|整理结果|最终|结果|结论|描述)[：:]")
+    step_marker_pattern = re.compile(r"^第[一二三四五六七八九十0-9]+步[：:]")
+    process_marker_pattern = re.compile(r"^(判断图片类型|按类型提取|提取与整理|校验|核查)[：:]")
     for line in lines:
         stripped = line.strip()
         # 检测"第X步："引导行（中英文数字）
-        if re.match(r"^第[一二三四五六七八九十0-9]+步[：:]", stripped):
+        if step_marker_pattern.match(stripped):
             skip_mode = True
             continue
         # 检测其他常见过程性引导
-        if re.match(r"^(判断图片类型|按类型提取|提取与整理|校验|核查)[：:]", stripped):
+        if process_marker_pattern.match(stripped):
             skip_mode = True
             continue
         # 遇到表格行（| 开头）或非空非引导行时，结束跳过模式
-        if stripped.startswith("|") or (stripped and not skip_mode):
+        if stripped.startswith("|") or (stripped and (not skip_mode or final_marker_pattern.match(stripped))):
             skip_mode = False
-            result_lines.append(line)
+            if final_marker_pattern.match(stripped):
+                result_lines.append(final_marker_pattern.sub("", stripped).strip())
+            else:
+                result_lines.append(line)
         elif not stripped:
             # 空行：若在跳过模式中则忽略，否则保留
             if not skip_mode:
@@ -1093,12 +1099,31 @@ async def _process_image_to_md(file_path):
         return None
 
 
+def _looks_like_real_image_reference(value: str) -> bool:
+    """判断 Markdown 图片目标是否为真实图片引用，而不是描述文本。"""
+    normalized = value.strip().split("?", 1)[0].split("#", 1)[0]
+    suffix = Path(normalized).suffix.lower()
+    return (
+        normalized.lower().startswith(("http://", "https://", "data:image/"))
+        or suffix in IMAGE_EXTENSIONS
+        or "/" in normalized
+        or "\\" in normalized
+    )
+
+
 def _remove_standalone_markdown_images(markdown: str) -> str:
-    """移除单独成行的 Markdown 图片占位，避免前端预览显示空白 chunk。"""
+    """移除真实图片占位；若 ![](文本) 中是描述，则转成普通文本保留。"""
     lines = []
-    image_line_pattern = re.compile(r"^\s*!\[[^\]]*\]\([^\)]*\)\s*$")
+    image_line_pattern = re.compile(r"^\s*!\[[^\]]*\]\(([^\)]*)\)\s*$")
     for line in markdown.splitlines():
-        if image_line_pattern.match(line):
+        match = image_line_pattern.match(line)
+        if match:
+            image_target = match.group(1).strip()
+            if image_target and not _looks_like_real_image_reference(image_target):
+                if image_target.startswith("图片描述："):
+                    lines.append(image_target)
+                else:
+                    lines.append(f"图片描述：{image_target}")
             continue
         lines.append(line)
     return "\n".join(lines)
@@ -1271,13 +1296,13 @@ async def _process_image_via_mineru(file_path: str):
         # MinerU 偶发把图片箭头/编号误转成 Mermaid flowchart，属于检索噪声。
         cleaned_content = _remove_mineru_flowchart_noise(cleaned_content)
 
-        if not cleaned_content.strip():
-            logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
-            return None
-
         semantic_description = await _generate_image_semantic_description(file_path)
         if semantic_description and semantic_description not in cleaned_content:
             cleaned_content = f"{semantic_description}\n\n{cleaned_content.strip()}"
+
+        if not cleaned_content.strip():
+            logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
+            return None
 
         # 写入与图片同名的 .md 文件，下游链路零感知
         with open(target_md, "w", encoding="utf-8") as f:
@@ -3034,7 +3059,10 @@ def _log_split_chunks(docs: list):
         content_preview = doc.page_content[:200].replace("\n", " ")
         logger.info(f"片段 {idx + 1}: {content_preview}")
         logger.info(f"片段 {idx + 1} 元数据: {doc.metadata}")
-    image_caption_count = sum(1 for doc in docs if "![](" in doc.page_content)
+    image_caption_count = sum(
+        1 for doc in docs
+        if "![](" in doc.page_content or "图片描述：" in doc.page_content
+    )
     logger.info(f"包含图片描述的片段数量: {image_caption_count}")
 
 
