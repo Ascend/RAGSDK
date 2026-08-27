@@ -2864,6 +2864,7 @@ def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: s
 
 def _merge_caption_for_task_output(path: str, captions: List[dict], merge_type: str = "replace"):
     """复用原 MultimodalPrepare 的图片替换规则，但只作用于单个 task 目录。"""
+    max_replace_caption_chars = 800
     md_files = list(Path(path).rglob("*.md"))
     for md_path in md_files:
         try:
@@ -2877,7 +2878,14 @@ def _merge_caption_for_task_output(path: str, captions: List[dict], merge_type: 
                 image_path = Path(c["id"])
                 if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
                     ori_text = "images/" + image_path.parts[-1]
-                    content = content.replace(ori_text, c["text"])
+                    caption_text = str(c.get("text", ""))
+                    if len(caption_text) > max_replace_caption_chars:
+                        logger.info(
+                            f"Caption truncated for {image_path}: "
+                            f"{len(caption_text)} -> {max_replace_caption_chars} chars"
+                        )
+                        caption_text = caption_text[:max_replace_caption_chars] + "\n[图片描述过长，已截断]"
+                    content = content.replace(ori_text, caption_text)
         elif merge_type == "append":
             for c in captions:
                 image_path = Path(c["id"])
