@@ -32,7 +32,8 @@ DEFAULT_KNOWLEDGE = "test"
 DEFAULT_TOP_K = 5
 DEFAULT_SCORE_THRESHOLD = 0.5
 DEFAULT_SUBGRAPH_DEPTH = 3
-DEFAULT_TIMEOUT = 300  # 单次查询超时秒数（与 web.py QUERY_TIMEOUT 一致）
+DEFAULT_TIMEOUT = 1800  # 单次查询超时秒数；fusion 首次构建 triple embedding 可能很慢
+DEFAULT_MAX_CONSECUTIVE_FAILURES = 10
 
 # 三个接口对应的 sheet 名
 SHEET_TO_ENDPOINT = {
@@ -118,7 +119,8 @@ def serialize_chunks(chunks) -> str:
 
 def test_sheet(wb, sheet_name: str, api_base: str, knowledge_name: str,
                top_k: int, score_threshold: float, subgraph_depth: int,
-               timeout: int, start_row: int, end_row: int) -> dict:
+               timeout: int, start_row: int, end_row: int,
+               max_consecutive_failures: int) -> dict:
     """测试单个 sheet（对应一个 query 接口）"""
     endpoint = SHEET_TO_ENDPOINT[sheet_name]
     ws = wb[sheet_name]
@@ -135,6 +137,7 @@ def test_sheet(wb, sheet_name: str, api_base: str, knowledge_name: str,
 
     success_count = 0
     fail_count = 0
+    consecutive_failures = 0
     latencies = []
 
     for row_idx in range(actual_start, actual_end + 1):
@@ -157,9 +160,14 @@ def test_sheet(wb, sheet_name: str, api_base: str, knowledge_name: str,
 
         if result["error"]:
             fail_count += 1
+            consecutive_failures += 1
             print(f"      ❌ 失败: {result['error'][:100]}  ({result['latency_sec']:.2f}s)")
+            if 0 < max_consecutive_failures <= consecutive_failures:
+                print(f"      连续失败 {consecutive_failures} 次，跳过 {sheet_name} 剩余问题。")
+                break
         else:
             success_count += 1
+            consecutive_failures = 0
             latencies.append(result["latency_sec"])
             chunk_count = len(result["chunks"])
             print(f"      ✅ 成功  chunks={chunk_count}  latency={result['latency_sec']:.2f}s")
@@ -195,6 +203,9 @@ def main():
                         help=f"subgraph_depth 子图深度 (默认: {DEFAULT_SUBGRAPH_DEPTH})")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT,
                         help=f"单次查询超时秒数 (默认: {DEFAULT_TIMEOUT})")
+    parser.add_argument("--max_consecutive_failures", type=int, default=DEFAULT_MAX_CONSECUTIVE_FAILURES,
+                        help=("连续失败多少次后跳过当前 sheet；<=0 表示不跳过 "
+                              f"(默认: {DEFAULT_MAX_CONSECUTIVE_FAILURES})"))
     parser.add_argument("--start", type=int, default=2,
                         help="起始行号 (1-based, 默认: 2, 即第一个问题)")
     parser.add_argument("--end", type=int, default=0,
@@ -212,6 +223,7 @@ def main():
     print(f"  xlsx: {xlsx_path.absolute()}")
     print(f"  模式: {args.mode}")
     print(f"  top_k={args.top_k}, score_threshold={args.score_threshold}, subgraph_depth={args.subgraph_depth}")
+    print(f"  timeout={args.timeout}, max_consecutive_failures={args.max_consecutive_failures}")
     print(f"  行范围: {args.start} - {'最后' if args.end == 0 else args.end}")
 
     # 测试后端连通性
@@ -245,7 +257,7 @@ def main():
         stats = test_sheet(
             wb, sheet_name, args.api, args.knowledge,
             args.top_k, args.score_threshold, args.subgraph_depth,
-            args.timeout, args.start, args.end,
+            args.timeout, args.start, args.end, args.max_consecutive_failures,
         )
         all_stats[sheet_name] = stats
         # 每个 sheet 测试完立即保存，避免中途崩溃丢失数据

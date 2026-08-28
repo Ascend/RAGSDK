@@ -93,14 +93,24 @@ class VectorStoreWrapper:
             from mx_rag.storage.vectorstore.faiss_npu import MindFAISS
             if isinstance(self.vector_store, MindFAISS):
                 return self.vector_store.get_ntotal()
-            return len(self.vector_store.get_all_ids())
         except ImportError:
-            return len(self.vector_store.get_all_ids())
+            pass
+
+        get_ntotal = getattr(self.vector_store, "get_ntotal", None)
+        if callable(get_ntotal):
+            total = get_ntotal()
+            if isinstance(total, int) and total > 0:
+                return total
+        return len(self.vector_store.get_all_ids())
 
     def clear(self) -> None:
         """
         Remove all vectors from the index.
         """
+        delete_all = getattr(self.vector_store, "delete_all", None)
+        if callable(delete_all):
+            delete_all()
+            return
         self.vector_store.delete(self.vector_store.get_all_ids())
 
     def save(self) -> None:

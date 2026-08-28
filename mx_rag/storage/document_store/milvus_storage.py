@@ -182,6 +182,18 @@ class MilvusDocstore(Docstore):
         Returns:
 
         """
+        try:
+            res = self.client.delete(collection_name=self.collection_name, filter=f"document_id == {document_id}")
+            if self._auto_flush:
+                self.flush()
+            if isinstance(res, dict):
+                return res.get("delete_count")
+            if isinstance(res, list):
+                return res
+            return []
+        except Exception as e:
+            logger.debug(f"MilvusDocstore delete by filter failed, fallback to ids: {e}")
+
         res = self.client.query(
             collection_name=self.collection_name,
             filter=f"document_id == {document_id}",
@@ -193,6 +205,16 @@ class MilvusDocstore(Docstore):
             if self._auto_flush:
                 self.flush()
         return ids
+
+    def get_ntotal(self) -> int:
+        try:
+            stats = self.client.get_collection_stats(collection_name=self.collection_name)
+            row_count = stats.get("row_count") if isinstance(stats, dict) else None
+            if row_count is not None:
+                return int(row_count)
+        except Exception as e:
+            logger.debug(f"MilvusDocstore get_collection_stats failed: {e}")
+        return len(self.get_all_chunk_id())
 
     def get_all_chunk_id(self):
         res = self.client.query(self.collection_name, filter="id == 0 or id != 0", output_fields=["id"])

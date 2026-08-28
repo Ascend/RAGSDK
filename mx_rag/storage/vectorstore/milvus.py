@@ -247,6 +247,23 @@ class MilvusDB(VectorStore):
         logger.info(f"success delete {len(ids)} vectors in MilvusDB.")
         return res
 
+    def delete_all(self):
+        self._validate_collection_existence()
+        try:
+            res = self.client.delete(collection_name=self._collection_name, filter="id >= 0")
+            if isinstance(res, dict):
+                res = res.get("delete_count")
+            elif isinstance(res, list):
+                res = len(res)
+            if self._auto_flush:
+                self.flush()
+            logger.info(f"success delete all vectors in MilvusDB, count={res}.")
+            return res
+        except Exception as e:
+            logger.debug(f"Milvus delete_all by filter failed, fallback to ids: {e}")
+            ids = self.get_all_ids()
+            return self.delete(ids)
+
     @validate_params(
         embeddings=dict(validator=lambda x: validate_embeddings(x)[0],
                         message="param must be Union[List[List[float]], List[Dict[int, float]]]"),
@@ -325,9 +342,62 @@ class MilvusDB(VectorStore):
         logger.info(f"successfully add {len(ids)} vectors in MilvusDB.")
 
     def get_all_ids(self) -> List[int]:
-        all_id = self.client.query(self._collection_name, filter="id == 0 or id != 0", output_fields=["id"])
-        ids = [idx['id'] for idx in all_id]
+        filter_expr = "id >= 0"
+        batch_size = 16000
+        ids = []
+
+        query_iterator = getattr(self.client, "query_iterator", None)
+        if callable(query_iterator):
+            try:
+                iterator = query_iterator(
+                    collection_name=self._collection_name,
+                    filter=filter_expr,
+                    output_fields=["id"],
+                    batch_size=batch_size,
+                )
+                try:
+                    while True:
+                        batch = iterator.next()
+                        if not batch:
+                            break
+                        if not isinstance(batch, list):
+                            raise MilvusError("query_iterator returned invalid batch")
+                        ids.extend(idx["id"] for idx in batch)
+                finally:
+                    close = getattr(iterator, "close", None)
+                    if callable(close):
+                        close()
+                return ids
+            except Exception as e:
+                logger.debug(f"Milvus query_iterator get_all_ids failed, fallback to query: {e}")
+
+        offset = 0
+        while True:
+            batch = self.client.query(
+                self._collection_name,
+                filter=filter_expr,
+                output_fields=["id"],
+                limit=batch_size,
+                offset=offset,
+            )
+            if not isinstance(batch, list) or not batch:
+                break
+            ids.extend(idx["id"] for idx in batch)
+            if len(batch) < batch_size:
+                break
+            offset += batch_size
         return ids
+
+    def get_ntotal(self) -> int:
+        self._validate_collection_existence()
+        try:
+            stats = self.client.get_collection_stats(collection_name=self._collection_name)
+            row_count = stats.get("row_count") if isinstance(stats, dict) else None
+            if row_count is not None:
+                return int(row_count)
+        except Exception as e:
+            logger.debug(f"Milvus get_collection_stats failed, fallback to get_all_ids: {e}")
+        return len(self.get_all_ids())
 
     @validate_params(
         ids=dict(validator=lambda x: all(isinstance(it, int) for it in x) and 0 <= len(x) < MAX_IDS_SIZE,

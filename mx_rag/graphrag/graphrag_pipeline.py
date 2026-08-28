@@ -22,7 +22,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from typing import List, Optional, Callable, Union
+from typing import Dict, List, Optional, Callable, Tuple, Union
 from pathlib import Path
 
 import numpy as np
@@ -129,6 +129,7 @@ class GraphRAGPipeline:
         self.triples_vector_store = None
         self.triples_chunks_store = None
         self.devs: List[int] = kwargs.pop("devs", [0])
+        self._rag_model_cache: Dict[Tuple, GraphRAGModel] = {}
         _validate_devs_int(self.devs)
         self._init_vector_store(**kwargs)
 
@@ -176,6 +177,7 @@ class GraphRAGPipeline:
             logger.warning(f"{len(failed_files)} files failed to upload, please check: {','.join(failed_files)}")
 
     def delete_file(self, file_name: str, save_graph: bool = True):
+        self._clear_rag_model_cache()
         # delete edges
         all_edges = self.graph.get_edges()
         remove_list = []
@@ -273,6 +275,7 @@ class GraphRAGPipeline:
             logger.info("Graph built successfully")
 
             self._init_vector_db(batch_size)
+            self._clear_rag_model_cache()
 
         except ConnectionError as e:
             logger.error(f"Connection error: {e}")
@@ -365,6 +368,7 @@ class GraphRAGPipeline:
             self,
             **kwargs,
     ):
+        self._clear_rag_model_cache()
         self.graph.delete_graph()
 
         self.node_vector_store.drop_collection()
@@ -388,6 +392,7 @@ class GraphRAGPipeline:
         reranker_top_k = kwargs.pop("reranker_top_k", 20)
         subgraph_depth = kwargs.pop("subgraph_depth", 2)
         entity_extract_prompt = kwargs.pop("entity_extract_prompt", "")
+        use_semantic_triples = kwargs.pop("use_semantic_triples", True)
 
         node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
         if self.conceptualize:
@@ -397,22 +402,17 @@ class GraphRAGPipeline:
 
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
-        rag_model = GraphRAGModel(
-            llm=self.primary_llm, llm_config=self.primary_llm_config,
-            embed_func=self.embedding_model.embed_documents,
-            graph_store=self.graph,
-            vector_store=node_vector_store_wrapper,
-            triples_vector_store=triples_vector_store_wrapper,
-            vector_store_concept=concept_vector_store_wrapper,
-            triples_chunks_store=self.triples_chunks_store,
-            reranker=self.rerank_model,
-            use_text=use_text,
-            batch_size=batch_size,
-            similarity_tail_threshold=similarity_tail_threshold,
-            retrieval_top_k=retrieval_top_k,
-            reranker_top_k=reranker_top_k,
-            subgraph_depth=subgraph_depth,
-            entity_extract_prompt=entity_extract_prompt
+        rag_model = self._get_rag_model(
+            node_vector_store_wrapper,
+            triples_vector_store_wrapper,
+            concept_vector_store_wrapper,
+            use_text,
+            batch_size,
+            similarity_tail_threshold,
+            retrieval_top_k,
+            reranker_top_k,
+            subgraph_depth,
+            entity_extract_prompt,
         )
 
         def get_node_raw_text_nodes(node: str) -> List[str]:
@@ -459,24 +459,19 @@ class GraphRAGPipeline:
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
         chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
 
-        rag_model = GraphRAGModel(
-            llm=self.primary_llm, llm_config=self.primary_llm_config,
-            embed_func=self.embedding_model.embed_documents,
-            graph_store=self.graph,
-            vector_store=node_vector_store_wrapper,
-            triples_vector_store=triples_vector_store_wrapper,
-            chunks_vector_store=chunks_vector_store_wrapper,
-            vector_store_concept=concept_vector_store_wrapper,
-            triples_chunks_store=self.triples_chunks_store,
-            reranker=self.rerank_model,
-            use_text=use_text,
-            batch_size=batch_size,
-            similarity_tail_threshold=similarity_tail_threshold,
-            retrieval_top_k=retrieval_top_k,
-            reranker_top_k=reranker_top_k,
-            subgraph_depth=subgraph_depth,
-            entity_extract_prompt=entity_extract_prompt
+        rag_model = self._get_rag_model(
+            node_vector_store_wrapper,
+            triples_vector_store_wrapper,
+            concept_vector_store_wrapper,
+            use_text,
+            batch_size,
+            similarity_tail_threshold,
+            retrieval_top_k,
+            reranker_top_k,
+            subgraph_depth,
+            entity_extract_prompt,
         )
+        rag_model.chunks_vector_store = chunks_vector_store_wrapper
 
         entities_list, entity_to_nodes, triples = rag_model.generate_new([question])
         links = []
@@ -582,26 +577,25 @@ class GraphRAGPipeline:
 
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
-        rag_model = GraphRAGModel(
-            llm=self.primary_llm, llm_config=self.primary_llm_config,
-            embed_func=self.embedding_model.embed_documents,
-            graph_store=self.graph,
-            vector_store=node_vector_store_wrapper,
-            triples_vector_store=triples_vector_store_wrapper,
-            vector_store_concept=concept_vector_store_wrapper,
-            triples_chunks_store=self.triples_chunks_store,
-            reranker=self.rerank_model,
-            use_text=use_text,
-            batch_size=batch_size,
-            similarity_tail_threshold=similarity_tail_threshold,
-            retrieval_top_k=retrieval_top_k,
-            reranker_top_k=reranker_top_k,
-            subgraph_depth=subgraph_depth,
-            entity_extract_prompt=entity_extract_prompt
+        rag_model = self._get_rag_model(
+            node_vector_store_wrapper,
+            triples_vector_store_wrapper,
+            concept_vector_store_wrapper,
+            use_text,
+            batch_size,
+            similarity_tail_threshold,
+            retrieval_top_k,
+            reranker_top_k,
+            subgraph_depth,
+            entity_extract_prompt,
         )
 
         # generate_retrieval_no_ppr generate_retrieval_normalize_ppr generate_retrieval_bm25_pass_ppr generate_retrieval
-        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval_normalize_ppr(question, retrieval_top_k)
+        chunks, filed_ids, top_k_triple_elements = rag_model.generate_retrieval_normalize_ppr(
+            question,
+            retrieval_top_k,
+            use_semantic_triples=use_semantic_triples,
+        )
 
         head_nodes, relations, tail_nodes = top_k_triple_elements
         links = []
@@ -634,6 +628,53 @@ class GraphRAGPipeline:
 
         triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
 
+        rag_model = self._get_rag_model(
+            node_vector_store_wrapper,
+            triples_vector_store_wrapper,
+            concept_vector_store_wrapper,
+            use_text,
+            batch_size,
+            similarity_tail_threshold,
+            retrieval_top_k,
+            reranker_top_k,
+            subgraph_depth,
+            "",
+        )
+        return GraphRetriever(graph_rag_model=rag_model)
+
+    def _clear_rag_model_cache(self):
+        self._rag_model_cache.clear()
+
+    def _graph_cache_version(self) -> Tuple[int, int]:
+        return self.graph.number_of_nodes(), self.graph.number_of_edges()
+
+    def _get_rag_model(
+        self,
+        node_vector_store_wrapper: VectorStoreWrapper,
+        triples_vector_store_wrapper: VectorStoreWrapper,
+        concept_vector_store_wrapper: Optional[VectorStoreWrapper],
+        use_text: bool,
+        batch_size: int,
+        similarity_tail_threshold: float,
+        retrieval_top_k: int,
+        reranker_top_k: int,
+        subgraph_depth: int,
+        entity_extract_prompt: str,
+    ) -> GraphRAGModel:
+        cache_key = (
+            self._graph_cache_version(),
+            use_text,
+            batch_size,
+            similarity_tail_threshold,
+            retrieval_top_k,
+            reranker_top_k,
+            subgraph_depth,
+            entity_extract_prompt,
+        )
+        rag_model = self._rag_model_cache.get(cache_key)
+        if rag_model is not None:
+            return rag_model
+
         rag_model = GraphRAGModel(
             llm=self.primary_llm, llm_config=self.primary_llm_config,
             embed_func=self.embedding_model.embed_documents,
@@ -648,9 +689,11 @@ class GraphRAGPipeline:
             similarity_tail_threshold=similarity_tail_threshold,
             retrieval_top_k=retrieval_top_k,
             reranker_top_k=reranker_top_k,
-            subgraph_depth=subgraph_depth
+            subgraph_depth=subgraph_depth,
+            entity_extract_prompt=entity_extract_prompt
         )
-        return GraphRetriever(graph_rag_model=rag_model)
+        self._rag_model_cache = {cache_key: rag_model}
+        return rag_model
 
     def _init_vector_store(self, **kwargs):
         self.node_vector_store = kwargs.pop("node_vector_store", None)

@@ -3884,17 +3884,18 @@ async def retrieve(arg: RetrievalParam):
     top_k = int(arg.retrieval_setting.get("top_k", 5))
     score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
+    batch_size = int(arg.retrieval_setting.get("batch_size", 16))
 
     pipeline = get_pipeline(arg.knowledge_name)
 
     prompts_cfg = _config_manager.load_prompts()
-
 
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
                                                  retrieval_top_k=top_k,
                                                  reranker_top_k=top_k,
                                                  subgraph_depth=subgraph_depth,
+                                                 batch_size=batch_size,
                                                  use_text=False,
                                                  entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
@@ -3975,12 +3976,16 @@ async def retrieve(arg: RetrievalParam):
     pipeline = get_pipeline(arg.knowledge_name)
     prompts_cfg = _config_manager.load_prompts()
     subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
+    batch_size = int(arg.retrieval_setting.get("batch_size", 64))
+    use_semantic_triples = bool(arg.retrieval_setting.get("use_semantic_triples", True))
 
     sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
                                                  similarity_tail_threshold=score_threshold,
                                                  retrieval_top_k=top_k,
                                                  reranker_top_k=top_k,
                                                  subgraph_depth=subgraph_depth,
+                                                 batch_size=batch_size,
+                                                 use_semantic_triples=use_semantic_triples,
                                                  use_text=False,
                                                  entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 

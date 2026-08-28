@@ -111,6 +111,12 @@ class GraphRAGModel(QABaseModel):
         self.node_names: List[str] = []
         self.chunks = set()
         self.concepts: List[str] = []
+        self.edges = []
+        self.triple_names = []
+        self.head_nodes = []
+        self.tail_nodes = []
+        self.relations = []
+        self._triple_database_initialized = False
         self._initialize_databases()
 
     @staticmethod
@@ -244,6 +250,7 @@ class GraphRAGModel(QABaseModel):
         return 1.0 / (1.0 + math.exp(-steepness * (raw_score - midpoint)))
 
     def query_to_triples_by_semantic(self, query, top_k=5):
+        self._build_triple_embedding_database()
         query_embedding = np.asarray(self._safe_embed_func([query]))
         scores, idx = self.triples_vector_store.search(query_embedding, top_k)
         retrieved_id = [i for i in idx[0] if i != -1]
@@ -254,6 +261,7 @@ class GraphRAGModel(QABaseModel):
         return  [head_nodes, relations, tail_nodes], scores[0]
 
     def query_to_triples_by_bm25(self, query, top_k=5):
+        self._build_triple_chunk_database()
         head_nodes = []
         relations = []
         tail_nodes = []
@@ -574,9 +582,12 @@ class GraphRAGModel(QABaseModel):
 
 
     # 标量检归一化后和向量检索走PPR
-    def generate_retrieval_normalize_ppr(self, question: str, top_k = 10):
+    def generate_retrieval_normalize_ppr(self, question: str, top_k = 10, use_semantic_triples: bool = True):
 
-        semantic_triple_elements, semantic_distance = self.query_to_triples_by_semantic(question, top_k=top_k)
+        if use_semantic_triples:
+            semantic_triple_elements, semantic_distance = self.query_to_triples_by_semantic(question, top_k=top_k)
+        else:
+            semantic_triple_elements, semantic_distance = [[], [], []], []
         bm25_triple_elements, bm25_distance = self.query_to_triples_by_bm25(question, top_k=top_k)
 
         head_nodes, relations, tail_nodes = semantic_triple_elements
@@ -762,6 +773,8 @@ class GraphRAGModel(QABaseModel):
 
     def _embed_to_vector_db(self, texts: List[str], vector_store_wrapper: VectorStoreWrapper):
         vector_store_wrapper.clear()
+        total = len(texts)
+        start_time = time.time()
         for start_index in range(0, len(texts), self.batch_size):
             batch_texts = texts[start_index: start_index + self.batch_size]
             # Batch embedding for efficiency
@@ -770,13 +783,16 @@ class GraphRAGModel(QABaseModel):
             vector_store_wrapper.add(
                 np.asarray(embeddings), np.arange(start_index, start_index + actual_count).tolist()
             )
+            done = start_index + actual_count
+            batch_no = start_index // self.batch_size + 1
+            if batch_no == 1 or done == total or batch_no % 10 == 0:
+                elapsed = time.time() - start_time
+                logger.info(f"Embedded vectors progress: {done}/{total}, elapsed={elapsed:.1f}s")
         vector_store_wrapper.save()
 
-    def _build_node_database(self) -> None:
-        """
-        Builds or updates the node embedding database efficiently.
-        """
-        # Get all unique, non-empty node names as strings
+    def _collect_node_names(self) -> None:
+        if self.node_names:
+            return
         for node, data in self.graph.get_nodes():
             if not str(node).strip():
                 continue
@@ -784,37 +800,35 @@ class GraphRAGModel(QABaseModel):
                 self.chunks.add(str(node))
             self.node_names.append(str(node))
 
-        # ===============================================
-        # add triples to vector db
-        # ===============================================
-        # Only rebuild if counts mismatch
-        if self.vector_store.ntotal() != len(self.node_names):
-            logger.info("Building node embedding database...")
-            self._embed_to_vector_db(self.node_names, self.vector_store)
-        #===============================================
-        # add triples to vector db
-        # ===============================================
+    def _collect_triple_names(self) -> None:
+        if self.triple_names:
+            return
         self.edges = self.graph.get_edges()
-        self.triple_names =[]
-        self.head_nodes = []
-        self.tail_nodes = []
-        self.relations = []
-
-        triple_names_tmp = []
         for u, v, data in self.edges:
             if data['relation'] != 'text_conclude':
                 triples = str(u) + " " + str(data['relation']) + " " + str(v)
-                triple_names_tmp.append(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
                 self.triple_names.append(triples)
                 self.head_nodes.append(u)
                 self.tail_nodes.append(v)
                 self.relations.append(data['relation'])
 
-        with open("triple_names.txt", "w") as f:
-            for triple_name in triple_names_tmp:
-                f.write(triple_name + "\n")
+    def _build_node_database(self) -> None:
+        """
+        Builds or updates the node embedding database efficiently.
+        """
+        self._collect_node_names()
+        if self.vector_store.ntotal() != len(self.node_names):
+            logger.info("Building node embedding database...")
+            self._embed_to_vector_db(self.node_names, self.vector_store)
 
-        if self.triples_vector_store.ntotal() != len(self.triple_names):
+    def _build_triple_chunk_database(self) -> None:
+        """
+        Builds or updates the triple full-text database on demand.
+        """
+        self._collect_triple_names()
+        get_ntotal = getattr(self.triples_chunks_store, "get_ntotal", None)
+        total = get_ntotal() if callable(get_ntotal) else None
+        if total != len(self.triple_names):
             logger.info("Building triple chunk to database...")
 
             document_ids = self.triples_chunks_store.get_all_document_id()
@@ -822,11 +836,24 @@ class GraphRAGModel(QABaseModel):
                 self.triples_chunks_store.delete(document_id)
 
             self.triples_chunks_store.add(
-                [MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp],
+                [MxDocument(
+                    page_content=str(head_node) + "->&" + str(relation) + "->&" + str(tail_node),
+                    document_name="triple_name"
+                ) for head_node, relation, tail_node in zip(self.head_nodes, self.relations, self.tail_nodes)],
                 document_id=0)
 
+    def _build_triple_embedding_database(self) -> None:
+        """
+        Builds or updates the triple embedding database on demand.
+        """
+        if self._triple_database_initialized:
+            return
+
+        self._build_triple_chunk_database()
+        if self.triples_vector_store.ntotal() != len(self.triple_names):
             logger.info("Building triple embedding database...")
             self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
+        self._triple_database_initialized = True
 
     def _build_concept_database(self) -> None:
         """
