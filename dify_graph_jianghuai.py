@@ -3889,24 +3889,27 @@ async def retrieve(arg: RetrievalParam):
 
     prompts_cfg = _config_manager.load_prompts()
 
-    raw_text_nodes = pipeline.retrieve_graph(question=arg.query,
-                                            similarity_tail_threshold=score_threshold,
-                                            retrieval_top_k=top_k,
-                                            reranker_top_k=top_k,
-                                            subgraph_depth=subgraph_depth,
-                                            use_text=False,
-                                            entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
+
+    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
+                                                 similarity_tail_threshold=score_threshold,
+                                                 retrieval_top_k=top_k,
+                                                 reranker_top_k=top_k,
+                                                 subgraph_depth=subgraph_depth,
+                                                 use_text=False,
+                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
+
+    graph_chunks = [info['content'] for info in sub_graph['chunks']]
     reranker = get_reranker()
-    scores = reranker.rerank(arg.query, raw_text_nodes)
+    scores = reranker.rerank(arg.query, graph_chunks)
     final_contexts = []
     for idx, score in enumerate(scores):
         if score >= score_threshold:
-            final_contexts.append((raw_text_nodes[idx], score))
+            final_contexts.append((graph_chunks[idx], score))
 
     final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
     # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, raw_text_nodes, scores, "graph_query")
-    logger.info(f"---------------raw_chunks:{len(raw_text_nodes)}  reranker chunks:{len(final_contexts)}")
+    final_contexts = _fallback_contexts(final_contexts, graph_chunks, scores, "graph_query")
+    logger.info(f"---------------raw_chunks:{len(graph_chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
     # 使用可能自定义的 RAG Template
