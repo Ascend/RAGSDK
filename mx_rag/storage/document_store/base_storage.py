@@ -56,6 +56,10 @@ class Docstore(ABC):
         pass
 
     @abstractmethod
+    def delete_by_ids(self, chunk_ids: List[int]):
+        pass
+
+    @abstractmethod
     def add(self, documents, document_id):
         pass
 

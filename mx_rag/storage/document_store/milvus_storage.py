@@ -216,6 +216,18 @@ class MilvusDocstore(Docstore):
             logger.debug(f"MilvusDocstore get_collection_stats failed: {e}")
         return len(self.get_all_chunk_id())
 
+    @validate_params(
+        chunk_ids=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM and all(
+            isinstance(it, int) and it >= 0 for it in x),
+                       message=f"param must be List[int] and length range in (0, {MAX_CHUNKS_NUM}]")
+    )
+    def delete_by_ids(self, chunk_ids: List[int]):
+        """Delete chunks by their internal IDs."""
+        self.client.delete(self.collection_name, chunk_ids)
+        if self._auto_flush:
+            self.flush()
+        logger.info(f"Successfully deleted {len(chunk_ids)} chunks by ids.")
+
     def get_all_chunk_id(self):
         res = self.client.query(self.collection_name, filter="id == 0 or id != 0", output_fields=["id"])
         return [x.get("id") for x in res]

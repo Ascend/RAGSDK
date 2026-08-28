@@ -71,6 +71,14 @@ class SQLiteDocstore(Docstore):
         return self.doc_store.delete(document_id)
 
     @validate_params(
+        chunk_ids=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM and all(
+            isinstance(it, int) and it >= 0 for it in x),
+                       message=f"param must be List[int] and length range in (0, {MAX_CHUNKS_NUM}]")
+    )
+    def delete_by_ids(self, chunk_ids: List[int]):
+        self.doc_store.delete_by_ids(chunk_ids)
+
+    @validate_params(
         chunk_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0"))
     def search(self, chunk_id: int) -> Optional[MxDocument]:
         return self.doc_store.search(chunk_id)

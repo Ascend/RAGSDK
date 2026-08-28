@@ -134,6 +134,24 @@ class _DocStoreHelper(Docstore):
         except SQLAlchemyError as e:
             raise StorageError(f"Delete failed: {e}") from e
 
+    def delete_by_ids(self, chunk_ids: List[int]):
+        """按 chunk_id 列表删除文档块"""
+        if not 0 < len(chunk_ids) <= MAX_CHUNKS_NUM:
+            raise ValueError(f"chunk_ids count must be between 1 and {MAX_CHUNKS_NUM}")
+
+        def batch_delete(id_batch, session):
+            session.execute(
+                delete(ChunkModel)
+                .where(ChunkModel.chunk_id.in_(id_batch))
+            )
+
+        self._batch_operation(
+            iterable=chunk_ids,
+            operation=batch_delete,
+            desc="deleting chunks by ids"
+        )
+        logger.info("Deleted {} chunks by ids.", len(chunk_ids))
+
     def search(self, chunk_id: int) -> Optional[MxDocument]:
         """
         根据chunk_id检索文档

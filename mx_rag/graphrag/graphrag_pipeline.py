@@ -181,12 +181,18 @@ class GraphRAGPipeline:
         # delete edges
         all_edges = self.graph.get_edges()
         remove_list = []
+        removed_triple_names = set()
+        removed_triple_names_tmp = set()
 
         logger.info(f"edges count is {len(all_edges)} before delete")
         for edge in all_edges:
             if 'file_id' in edge[2] and file_name in edge[2]['file_id']:
                 if file_name == edge[2]['file_id']:
                     remove_list.append([edge[0], edge[1]])
+                    if edge[2].get('relation') != 'text_conclude':
+                        u, v, data = edge[0], edge[1], edge[2]
+                        removed_triple_names.add(str(u) + " " + str(data['relation']) + " " + str(v))
+                        removed_triple_names_tmp.add(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
                 else:
                     new_file_id_list = edge[2]['file_id'].split(',')
                     new_file_id_list = [file for file in new_file_id_list if file != file_name]
@@ -218,6 +224,58 @@ class GraphRAGPipeline:
             self.graph.save(self.graph_save_path)
 
         logger.info(f"node count is {len(list(self.graph.get_nodes()))} after delete")
+
+        # 维护 node manifest 和 node_vector_store，删除已移除节点的向量
+        if nodes_to_remove and os.path.exists(self.node_manifest_path):
+            node_manifest = self._load_manifest(self.node_manifest_path)
+            removed_node_ids = []
+            for node in nodes_to_remove:
+                node_str = str(node)
+                vid = node_manifest.pop(node_str, None)
+                if vid is not None:
+                    removed_node_ids.append(vid)
+            if removed_node_ids:
+                try:
+                    self.node_vector_store.delete(removed_node_ids)
+                    logger.info(f"Deleted {len(removed_node_ids)} node vectors.")
+                except Exception as e:
+                    logger.warning(f"Failed to delete node vectors: {e}")
+            self._save_manifest(self.node_manifest_path, node_manifest)
+
+        # 维护 triple manifests 和向量/文档库，删除已移除 triple 对应的数据
+        if removed_triple_names:
+            if os.path.exists(self.triples_manifest_path):
+                triples_manifest = self._load_manifest(self.triples_manifest_path)
+                removed_triple_ids = []
+                for t in removed_triple_names:
+                    vid = triples_manifest.pop(t, None)
+                    if vid is not None:
+                        removed_triple_ids.append(vid)
+                if removed_triple_ids:
+                    try:
+                        self.triples_vector_store.delete(removed_triple_ids)
+                        logger.info(f"Deleted {len(removed_triple_ids)} triple vectors.")
+                    except Exception as e:
+                        logger.warning(f"Failed to delete triple vectors: {e}")
+                self._save_manifest(self.triples_manifest_path, triples_manifest)
+
+            # triples_chunks_store: 通过 manifest 中记录的 chunk ID 直接调用 delete_by_ids 删除
+            if os.path.exists(self.triples_chunks_manifest_path):
+                chunks_manifest = self._load_manifest(self.triples_chunks_manifest_path)
+                removed_chunk_ids = []
+                for t in removed_triple_names_tmp:
+                    cid = chunks_manifest.pop(t, None)
+                    if cid is not None:
+                        removed_chunk_ids.append(cid)
+                if removed_chunk_ids:
+                    try:
+                        self.triples_chunks_store.delete_by_ids(removed_chunk_ids)
+                        logger.info(f"Deleted {len(removed_chunk_ids)} triple chunks by ids.")
+                    except Exception as e:
+                        logger.warning(f"Failed to delete triple chunks by ids: {e}")
+                self._save_manifest(self.triples_chunks_manifest_path, chunks_manifest)
+
+            logger.info(f"Removed {len(removed_triple_names)} triples from manifests and stores.")
 
     @validate_params(
         lang=dict(
@@ -323,31 +381,119 @@ class GraphRAGPipeline:
         safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
         return safe
 
-    def _init_vector_db(self, batch_size):
-        def embed_to_vector_db(texts, vector_store_wrapper):
-            vector_store_wrapper.clear()
-            for start_index in range(0, len(texts), batch_size):
-                batch_texts = texts[start_index: start_index + batch_size]
-                # Batch embedding for efficiency
-                embeddings = self.embedding_model.embed_documents(batch_texts, batch_size=batch_size)
-                actual_count = len(batch_texts)
-                vector_store_wrapper.add(
-                    np.asarray(embeddings), np.arange(start_index, start_index + actual_count).tolist()
-                )
-            vector_store_wrapper.save()
+    def _save_manifest(self, path, manifest):
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(manifest, f, ensure_ascii=False)
 
-        chunks = set()
-        node_names=[]
+    def _load_manifest(self, path):
+        if os.path.exists(path):
+            try:
+                with open(path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except (json.JSONDecodeError, IOError):
+                pass
+        return {}
+
+    def _disable_auto_save(self, vector_store):
+        try:
+            from mx_rag.storage.vectorstore.faiss_npu import MindFAISS
+            if isinstance(vector_store, MindFAISS):
+                vector_store.auto_save = False
+                return True
+        except ImportError:
+            pass
+        return False
+
+    def _enable_auto_save_and_flush(self, vector_store, was_disabled):
+        if was_disabled:
+            try:
+                from mx_rag.storage.vectorstore.faiss_npu import MindFAISS
+                if isinstance(vector_store, MindFAISS):
+                    vector_store.auto_save = True
+                    vector_store.save_local()
+                    return
+            except ImportError:
+                pass
+        try:
+            vector_store.save_local()
+        except (AttributeError, Exception):
+            pass
+
+    def _sync_vector_store_incremental(self, current_texts, vector_store, manifest_path, batch_size, store_name):
+        manifest = self._load_manifest(manifest_path)
+
+        # 只对清单中不存在的文本做增量向量化，避免全量重建和删除存量数据
+        new_texts = [t for t in current_texts if t not in manifest]
+        if not new_texts:
+            logger.info(f"{store_name}: no new texts to embed, skipping.")
+            return
+
+        was_disabled = self._disable_auto_save(vector_store)
+
+        max_existing_id = max(manifest.values()) if manifest else -1
+        new_ids = list(range(max_existing_id + 1, max_existing_id + 1 + len(new_texts)))
+        successful_texts = []
+        successful_ids = []
+        failed = False
+
+
+        for start_index in range(0, len(new_texts), batch_size):
+            batch_texts = new_texts[start_index: start_index + batch_size]
+            batch_ids = new_ids[start_index: start_index + batch_size]
+            embeddings = self.embedding_model.embed_documents(batch_texts, batch_size=batch_size)
+            try:
+                vector_store.add(batch_ids, np.asarray(embeddings))
+                successful_texts.extend(batch_texts)
+                successful_ids.extend(batch_ids)
+            except Exception as e:
+                logger.error(f"{store_name}: failed to add vectors for batch starting at {start_index}: {e}")
+                failed = True
+                break
+
+        for text, vid in zip(successful_texts, successful_ids):
+            manifest[text] = vid
+
+        self._enable_auto_save_and_flush(vector_store, was_disabled)
+        self._save_manifest(manifest_path, manifest)
+
+        if failed:
+            logger.error(f"{store_name}: embedding partially failed, saved {len(successful_texts)} successful entries, will retry remaining on next run.")
+        else:
+            logger.info(f"{store_name}: embedded {len(new_texts)} new texts.")
+
+    def _sync_triples_chunks_store_incremental(self, triple_names_tmp):
+        # 通过 manifest 跟踪已入库的 triple，只对库中不包含的元素做增量入库
+        manifest = self._load_manifest(self.triples_chunks_manifest_path)
+
+        new_texts = [t for t in triple_names_tmp if t not in manifest]
+        if not new_texts:
+            logger.info("Triple chunks store: no new elements to add, skipping.")
+            return
+
+        new_docs = [MxDocument(page_content=triple_name, document_name="triple_name")
+                    for triple_name in new_texts]
+        try:
+            inserted_ids = self.triples_chunks_store.add(new_docs, document_id=0)
+            logger.info(f"Triple chunks store: incrementally added {len(new_texts)} new documents.")
+        except Exception as e:
+            logger.error(f"Triple chunks store: failed to add documents: {e}")
+            return
+
+        for t, cid in zip(new_texts, inserted_ids):
+            manifest[t] = cid
+        self._save_manifest(self.triples_chunks_manifest_path, manifest)
+
+    def _init_vector_db(self, batch_size):
+        node_names = []
         for node, data in self.graph.get_nodes():
             if not str(node).strip():
                 continue
-            if "raw_text" in data["type"]:
-                chunks.add(str(node))
             node_names.append(str(node))
 
-        logger.info("Building node embedding database...")
-        node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
-        embed_to_vector_db(node_names, node_vector_store_wrapper)
+        logger.info("Building node embedding database (incremental)...")
+        self._sync_vector_store_incremental(
+            node_names, self.node_vector_store, self.node_manifest_path, batch_size, "Node embedding"
+        )
 
         edges = self.graph.get_edges()
         triple_names = []
@@ -357,11 +503,13 @@ class GraphRAGPipeline:
                 triple_names.append(str(u) + " " + str(data['relation']) + " " + str(v))
                 triple_names_tmp.append(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
 
-        logger.info(f"Building triple chunk to database...: {len(triple_names_tmp)}")
-        self.triples_chunks_store.add([MxDocument(page_content=triple_name, document_name="triple_name") for triple_name in triple_names_tmp], document_id=0)
-        logger.info("Building triple embedding database...")
-        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
-        embed_to_vector_db(triple_names, triples_vector_store_wrapper)
+        logger.info(f"Building triple chunk to database (incremental)...: {len(triple_names_tmp)}")
+        self._sync_triples_chunks_store_incremental(triple_names_tmp)
+
+        logger.info("Building triple embedding database (incremental)...")
+        self._sync_vector_store_incremental(
+            triple_names, self.triples_vector_store, self.triples_manifest_path, batch_size, "Triple embedding"
+        )
 
 
     def delete_graph(
@@ -377,6 +525,10 @@ class GraphRAGPipeline:
 
         if self.triples_vector_store is not None:
             self.triples_vector_store.drop_collection()
+
+        for manifest_path in (self.node_manifest_path, self.triples_manifest_path, self.triples_chunks_manifest_path):
+            if os.path.exists(manifest_path):
+                os.remove(manifest_path)
 
     @validate_params(
         question=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
@@ -437,125 +589,6 @@ class GraphRAGPipeline:
             all_raw_text_nodes.extend(get_node_raw_text_nodes(v))
 
         return list(set(all_raw_text_nodes))
-
-    def retrieve_graph_new(self, question: str, **kwargs):
-        if self.graph.number_of_nodes() == 0:
-            raise GraphRAGError("Empty graph, first build the graph")
-
-        use_text = kwargs.pop("use_text", True)
-        batch_size = kwargs.pop("batch_size", 4)
-        similarity_tail_threshold = kwargs.pop("similarity_tail_threshold", 0.0)
-        retrieval_top_k = kwargs.pop("retrieval_top_k", 40)
-        reranker_top_k = kwargs.pop("reranker_top_k", 20)
-        subgraph_depth = kwargs.pop("subgraph_depth", 2)
-        entity_extract_prompt = kwargs.pop("entity_extract_prompt", "")
-
-        node_vector_store_wrapper = VectorStoreWrapper(vector_store=self.node_vector_store)
-        if self.conceptualize:
-            concept_vector_store_wrapper = VectorStoreWrapper(vector_store=self.concept_vector_store)
-        else:
-            concept_vector_store_wrapper = None
-
-        triples_vector_store_wrapper = VectorStoreWrapper(vector_store=self.triples_vector_store)
-        chunks_vector_store_wrapper = VectorStoreWrapper(vector_store=self.chunks_vector_store)
-
-        rag_model = self._get_rag_model(
-            node_vector_store_wrapper,
-            triples_vector_store_wrapper,
-            concept_vector_store_wrapper,
-            use_text,
-            batch_size,
-            similarity_tail_threshold,
-            retrieval_top_k,
-            reranker_top_k,
-            subgraph_depth,
-            entity_extract_prompt,
-        )
-        rag_model.chunks_vector_store = chunks_vector_store_wrapper
-
-        entities_list, entity_to_nodes, triples = rag_model.generate_new([question])
-        links = []
-        nodes = []
-        raw_text_nodes = set()
-        nodes_index = {}
-        index = 0
-        for triple in triples:
-            u, r, v = triple
-
-            u_attributes = self.graph.get_node_attributes(u)
-            v_attributes = self.graph.get_node_attributes(v)
-            u_raw_text_nodes = []
-            v_raw_text_nodes =[]
-            if "raw_text" in u_attributes.get("type", []):
-                u_raw_text_nodes = [u]
-            else:
-                for _u, _v, _attributes in self.graph.get_node_edges(u):
-                    if 'text_conclude' in _attributes['relation']:
-                        u_raw_text_nodes.append(_v)
-
-            if "raw_text" in v_attributes.get("type", []):
-                v_raw_text_nodes = [v]
-            else:
-                for _u, _v, _attributes in self.graph.get_node_edges(v):
-                    if 'text_conclude' in _attributes['relation']:
-                        v_raw_text_nodes.append(_v)
-
-
-            link = {"source": u, "target": v, "relation": r, }
-            links.append(link)
-
-            for u_raw_text_node in u_raw_text_nodes:
-                if nodes_index.get(u, -1) == -1:
-                    nodes_index[u] = index
-                    index = index + 1
-                    nodes.append({"name": u, "attributes":u_attributes})
-
-                    raw_text_nodes.add(u_raw_text_node)
-                    link = {"source": u, "target": u_raw_text_node, "relation": "text_from"}
-                    links.append(link)
-
-            for v_raw_text_node in v_raw_text_nodes:
-                if nodes_index.get(v, -1) == -1:
-                    nodes_index[v] = index
-                    index = index + 1
-                    nodes.append({"name": v, "attributes": v_attributes})
-
-                raw_text_nodes.add(v_raw_text_node)
-                link = {"source": v, "target": v_raw_text_node, "relation": "text_from"}
-                links.append(link)
-
-
-        for entity in set(entities_list[0]):
-            nodes.append({"name": f"子问题：{entity}", "attributes": {"type": "sub_question"}})
-            # nodes_index[entity] = index
-            # index = index + 1
-
-            nodes_retrieved_by_entity = entity_to_nodes[entity]
-            for i, node in enumerate(nodes_retrieved_by_entity):
-                link = {"source": f"子问题：{entity}", "target": node, "relation": "direct_connect", }
-                links.append(link)
-
-                index = nodes_index.get(node, -1)
-                if index != -1:
-                    attributes = nodes[index]["attributes"]
-                    attributes = {**attributes, "number_id": i + 1}
-                    nodes[index] = {"name": node, "attributes": attributes}
-
-        for node in raw_text_nodes:
-            attributes = self.graph.get_node_attributes(node)
-            nodes.append({"name": node, "attributes": attributes})
-
-        tmp_node_names = set()
-        tmp_nodes = []
-        tmp_links = []
-        for node in nodes:
-            if node["name"] not in tmp_node_names:
-                tmp_nodes.append(node)
-                tmp_node_names.add(node["name"])
-        for link in links:
-            if link["source"] in tmp_node_names and link["target"] in tmp_node_names:
-                tmp_links.append(link)
-        return {"nodes": tmp_nodes, "links": tmp_links}
 
     def retrieve_graph_with_ppr(self, question: str, **kwargs):
         if self.graph.number_of_nodes() == 0:
@@ -741,6 +774,9 @@ class GraphRAGPipeline:
         self.synset_save_path = os.path.join(self.work_dir, f"{graph_name}_synset.json")
         self.node_vectors_path = os.path.join(self.work_dir, f"{graph_name}_node_vectors.index")
         self.concept_vectors_path = os.path.join(self.work_dir, f"{graph_name}_concept_vectors.index")
+        self.node_manifest_path = os.path.join(self.work_dir, f"{graph_name}_node_manifest.json")
+        self.triples_manifest_path = os.path.join(self.work_dir, f"{graph_name}_triples_manifest.json")
+        self.triples_chunks_manifest_path = os.path.join(self.work_dir, f"{graph_name}_triples_chunks_manifest.json")
 
     def _process_concepts_and_clusters(self, lang, top_k, threshold, max_workers, batch_size):
         if self.concept_embedding is None:
