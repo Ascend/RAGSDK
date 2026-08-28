@@ -563,6 +563,7 @@ class GraphRAGPipeline:
 
         use_text = kwargs.pop("use_text", True)
         batch_size = kwargs.pop("batch_size", 4)
+        use_semantic_triples = kwargs.pop("use_semantic_triples", True)
         similarity_tail_threshold = kwargs.pop("similarity_tail_threshold", 0.0)
         retrieval_top_k = kwargs.pop("retrieval_top_k", 40)
         reranker_top_k = kwargs.pop("reranker_top_k", 20)
