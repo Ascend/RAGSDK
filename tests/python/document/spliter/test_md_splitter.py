@@ -113,6 +113,20 @@ class MarkdownTextSplitterTestCase(unittest.TestCase):
         self.assertEqual(len(target_chunks), 1)
         self.assertIn("| 时间 | 里程碑事件 |", target_chunks[0])
 
+    def test_markdown_image_description_converted_to_plain_text(self):
+        """Test ![](description) is converted to searchable plain text."""
+        splitter = MarkdownTextSplitter(chunk_size=200, chunk_overlap=0)
+        chunks = splitter.split_text("![](这是测试图片描述)")
+
+        self.assertEqual(chunks, ["图片描述：这是测试图片描述"])
+
+    def test_markdown_image_reference_kept_as_image(self):
+        """Test real image references are not converted to descriptions."""
+        splitter = MarkdownTextSplitter(chunk_size=200, chunk_overlap=0)
+        chunks = splitter.split_text("![](images/test.png)")
+
+        self.assertEqual(chunks, ["![](images/test.png)"])
+
 
 if __name__ == '__main__':
     unittest.main()

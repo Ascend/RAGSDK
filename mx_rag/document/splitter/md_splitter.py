@@ -18,6 +18,8 @@ See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
 
+import re
+from pathlib import Path
 from typing import List
 
 from langchain.text_splitter import MarkdownHeaderTextSplitter
@@ -25,6 +27,35 @@ from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain_core.documents import Document
 
 from mx_rag.utils.common import validate_params, HEADER_MARK, MAX_SPLIT_SIZE
+
+
+IMAGE_DESCRIPTION_PREFIX = "图片描述："
+_MARKDOWN_IMAGE_LINE_PATTERN = re.compile(r"^\s*!\[[^\]]*\]\(([^\)]*)\)\s*$", re.MULTILINE)
+_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".svg"}
+
+
+def _looks_like_real_image_reference(value: str) -> bool:
+    normalized = value.strip().split("?", 1)[0].split("#", 1)[0]
+    suffix = Path(normalized).suffix.lower()
+    return (
+        normalized.lower().startswith(("http://", "https://", "data:image/"))
+        or suffix in _IMAGE_SUFFIXES
+        or "/" in normalized
+        or "\\" in normalized
+    )
+
+
+def _normalize_markdown_image_descriptions(text: str) -> str:
+    """Convert ![](description) placeholders to searchable plain text."""
+    def _replace(match):
+        target = match.group(1).strip()
+        if not target or _looks_like_real_image_reference(target):
+            return match.group(0)
+        if target.startswith(IMAGE_DESCRIPTION_PREFIX):
+            return target
+        return f"{IMAGE_DESCRIPTION_PREFIX}{target}"
+
+    return _MARKDOWN_IMAGE_LINE_PATTERN.sub(_replace, text)
 
 
 class ProtectedBlockExtractor:
@@ -384,6 +415,7 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
     )
     def split_text(self, text: str) -> List[str]:
         """Split the input text into chunks according to size and header structure."""
+        text = _normalize_markdown_image_descriptions(text)
         if len(text) <= self._chunk_size:
             return [text]
 

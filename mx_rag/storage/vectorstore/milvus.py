@@ -283,7 +283,6 @@ class MilvusDB(VectorStore):
         self.client.insert(collection_name=self._collection_name, data=data)
         if self._auto_flush:
             self.flush()
-        logger.info(f"success add {len(ids)} ids in MilvusDB.")
 
     @validate_params(
         ids=dict(validator=lambda x: all(isinstance(it, int) for it in x) and 0 <= len(x) < MAX_IDS_SIZE,

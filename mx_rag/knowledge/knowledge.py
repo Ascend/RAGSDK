@@ -128,7 +128,7 @@ class KnowledgeStore:
                     f"Database error while adding knowledge: '{knowledge_name}', document: '{doc_name}': {db_err}")
                 raise KnowledgeError(
                     f"Failed to add knowledge: '{knowledge_name}', document: '{doc_name}' "
-                    "due to a database error: {db_err}") from db_err
+                    f"due to a database error: {db_err}") from db_err
             except Exception as err:
                 session.rollback()
                 raise KnowledgeError(f"add chunk failed, {err}") from err
@@ -169,7 +169,7 @@ class KnowledgeStore:
                     f"Database error while deleting knowledge: '{knowledge_name}', document: '{doc_name}': {db_err}")
                 raise KnowledgeError(
                     f"Failed to delete knowledge: '{knowledge_name}', document: '{doc_name}' "
-                    "due to a database error: {db_err}") from db_err
+                    f"due to a database error: {db_err}") from db_err
             except Exception as err:
                 session.rollback()
                 raise KnowledgeError(f"delete chunk failed, {err}") from err
