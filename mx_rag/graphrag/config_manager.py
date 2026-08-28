@@ -116,17 +116,17 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
 # （pdf/pptx/docx/图片/音频转写稿）的切分参数；默认 chunk_size 200（原 50 过碎）
 DEFAULT_CHUNK_CONFIG: Dict[str, Dict[str, Any]] = {
     "通用文档": {  # .docx / .txt / .pdf / .pptx / 多模态转换 md
-        "chunk_size": 200,
+        "chunk_size": 600,
         "chunk_overlap": 0,
         "separator": r"(?<=[.?!。！？])\s*",
         "is_separator_regex": True,
     },
     "Markdown": {  # .md
-        "chunk_size": 200,
+        "chunk_size": 600,
         "chunk_overlap": 50,
     },
     "CSV": {  # .csv
-        "chunk_size": 500,
+        "chunk_size": 50,
         "chunk_overlap": 50,
         "separator": "\n",
         "is_separator_regex": False,
