@@ -30,6 +30,7 @@ from loguru import logger
 from unstructured.documents.elements import ElementType, Element
 
 from mx_rag.document.loader.base_loader import BaseLoader as mxBaseLoader
+from mx_rag.document.loader.html_table import SPAN_PLACEHOLDER, html_tables_to_markdown
 from mx_rag.llm import Img2TextLLM
 from mx_rag.utils.common import (
     validate_params,
@@ -40,13 +41,8 @@ from mx_rag.utils.common import (
 from mx_rag.utils.file_check import SecFileCheck
 
 
-# HTML 表格标签正则（模块级编译，避免每次调用重复编译）
-_TABLE_PATTERN = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
-_TABLE_ROW_PATTERN = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
-_TABLE_CELL_PATTERN = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
-_TABLE_SELF_CLOSING_PATTERN = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
-_TAG_STRIP_PATTERN = re.compile(r"<[^>]+>")
 IMAGE_DESCRIPTION_PREFIX = "图片描述："
+TABLE_BOUNDARY_COMMENT = "<!-- mx-rag-table-boundary -->"
 
 
 def _html_table_to_markdown(html: str) -> str:
@@ -56,38 +52,10 @@ def _html_table_to_markdown(html: str) -> str:
     element.metadata.text_as_html 中。此函数将其转回 Markdown 表格语法，
     避免 <table>/<tr>/<td> 等标签成为检索噪声。
 
-    支持自闭合标签 <td/> 和列数补齐。
+    支持 rowspan/colspan、自闭合标签 <td/> 和列数补齐。
     若转换失败（非表格 HTML），返回原始 HTML。
     """
-    def _convert_table(match):
-        inner = match.group(1)
-        rows = _TABLE_ROW_PATTERN.findall(inner)
-        if not rows:
-            return match.group(0)
-        md_rows = []
-        max_cols = 0
-        for row in rows:
-            # 自闭合标签 <td/> → <td></td>
-            row_normalized = _TABLE_SELF_CLOSING_PATTERN.sub(
-                lambda m: m.group(0).replace("/>", "></t" + m.group(0)[2] + ">"), row
-            )
-            cells = _TABLE_CELL_PATTERN.findall(row_normalized)
-            cells = [_TAG_STRIP_PATTERN.sub("", c).strip() for c in cells]
-            if cells:
-                md_rows.append(cells)
-                max_cols = max(max_cols, len(cells))
-        if not md_rows:
-            return match.group(0)
-        # 列数补齐
-        for cells in md_rows:
-            while len(cells) < max_cols:
-                cells.append("")
-        md_lines = ["| " + " | ".join(cells) + " |" for cells in md_rows]
-        separator = "| " + " | ".join(["---"] * max_cols) + " |"
-        md_lines.insert(1, separator)
-        return "\n".join(md_lines)
-
-    result = _TABLE_PATTERN.sub(_convert_table, html)
+    result = html_tables_to_markdown(html).replace(SPAN_PLACEHOLDER, "")
     # 若转换后仍含 <table，说明匹配失败，返回原始 HTML
     if "<table" in result.lower():
         logger.warning("HTML table to markdown conversion may have failed, returning original")
@@ -134,16 +102,31 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
         from unstructured.partition.md import partition_md
 
         self._is_document_valid()
-        elements = partition_md(filename=self.file_path)
+        # MinerU embeds tables as raw HTML in its Markdown output. Convert those
+        # tables before ``partition_md`` because unstructured rebuilds table HTML
+        # without preserving rowspan/colspan, making correct column recovery
+        # impossible later in ``_handle_table``.
+        with open(self.file_path, "r", encoding="utf-8") as markdown_file:
+            raw_markdown = markdown_file.read()
+        normalized_markdown = html_tables_to_markdown(raw_markdown)
+        elements = partition_md(text=normalized_markdown)
         logger.info(f"Total markdown elements count: {len(elements)}")
 
         content_parts = []
+        previous_was_table = False
         for element in elements:
             logger.debug(f"element category={element.category}, text_len={len(element.text or '')}")
             if element.category == ElementType.TABLE:
                 table_text = self._handle_table(element)
+                # MarkdownHeaderTextSplitter removes blank lines before the
+                # protected-block pass. Keep consecutive logical tables from
+                # being glued back together and sharing the first separator.
+                if previous_was_table:
+                    content_parts.append(TABLE_BOUNDARY_COMMENT)
                 content_parts.append(table_text)
+                previous_was_table = True
             elif element.category == ElementType.IMAGE:
+                previous_was_table = False
                 img_base64, image_text = self._handle_image(element)
                 if self.process_images_separately:
                     yield Document(
@@ -157,9 +140,11 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
                 else:
                     content_parts.append(image_text)
             elif element.category == ElementType.TITLE:
+                previous_was_table = False
                 header_level = HEADER_MARK * (element.metadata.category_depth + 1)
                 content_parts.append(f"{header_level} {element.text}")
             else:
+                previous_was_table = False
                 content_parts.append(element.text)
 
         full_content = "\n\n".join(content_parts) if content_parts else ""
