@@ -2552,7 +2552,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         # 注意：必须在此处（_do_ingest 定义之前）处理并赋值——若在闭包内
         # 执行 "texts, meta_data = ..." 赋值，Python 会将其判为闭包局部变量，
         # 赋值前读取即抛 UnboundLocalError（cannot access local variable 'texts'）。
-        texts, meta_data = _guard_embed_texts(texts, meta_data)
+        # texts, meta_data = _guard_embed_texts(texts, meta_data)
 
         def _do_ingest():
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
@@ -2581,6 +2581,13 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             )
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
             pipeline = get_pipeline(knowledge_name)
+            pipeline.docs = docs
+
+            for index, corp in enumerate(corps):
+                doc = Document(page_content=corps['text'], meta_data={"file_name": "xxx.json", "corp_id": index})
+
+                docs.append(doc)
+
             pipeline.docs = docs
 
             # 注入自定义图谱抽取 Prompt（若用户配置了）
