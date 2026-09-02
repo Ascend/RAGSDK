@@ -2,12 +2,13 @@ import streamlit as st
 import requests
 import json
 import math
+import os
 import re
 import time
 import threading
 import hashlib
 import uuid
-from typing import Optional
+from typing import List, Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
 # 全站统一设计规范：色彩、间距、圆角、阴影、字体层级
@@ -1165,7 +1166,7 @@ def _new_progress_id(prefix: str) -> str:
 def _get_task_progress(progress_id: str) -> Optional[dict]:
     """查询后端长任务进度；404/异常时返回 None，避免影响原长请求。"""
     try:
-        resp = get_session().get(f"{api_base()}/task_progress/{progress_id}", timeout=5)
+        resp = get_session().get(f"{api_base()}/task_progress/{progress_id}", timeout=2)
         if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
             resp.encoding = "utf-8"
         if resp.status_code < 300:
@@ -1197,7 +1198,7 @@ def _format_progress_text(progress: dict, fallback: str) -> str:
 
 
 def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_bar,
-                               status_container, fallback_stages) -> None:
+                               status_container, fallback_stages, stats_writer=None) -> None:
     """等待后台线程结束，并轮询后端真实进度更新前端状态栏。"""
     keepalive_next = time.time() + KEEPALIVE_INTERVAL
     stage_idx = 0
@@ -1208,6 +1209,10 @@ def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_b
         if progress:
             percent = min(max(float(progress.get("percent", 0.02) or 0.02), 0.0), 1.0)
             text = _format_progress_text(progress, "任务进行中...")
+            if stats_writer:
+                stats_text = stats_writer(status_container, progress)
+                if stats_text:
+                    text = stats_text
             progress_bar.progress(percent, text=text)
             try:
                 status_container.update(label=text)
@@ -1226,6 +1231,10 @@ def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_b
                 pass
         else:
             val, msg = fallback_stages[stage_idx % len(fallback_stages)]
+            if stats_writer:
+                stats_text = stats_writer(status_container, None)
+                if stats_text:
+                    msg = stats_text
             progress_bar.progress(val, text=msg)
             try:
                 status_container.update(label=msg)
@@ -1242,6 +1251,10 @@ def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_b
     progress = _get_task_progress(progress_id)
     if progress:
         text = _format_progress_text(progress, progress.get("message", "任务结束"))
+        if stats_writer:
+            stats_text = stats_writer(status_container, progress)
+            if stats_text:
+                text = stats_text
         progress_bar.progress(min(float(progress.get("percent", 1.0) or 1.0), 1.0), text=text)
         try:
             status = progress.get("status")
@@ -1251,6 +1264,396 @@ def _wait_thread_with_progress(t: threading.Thread, progress_id: str, progress_b
             pass
 
 
+def _get_active_ingest_jobs() -> dict:
+    """当前页面会话中的入库任务。任务请求在后台线程中跑，页面 rerun 后继续显示进度。"""
+    if "_active_ingest_jobs" not in st.session_state:
+        st.session_state["_active_ingest_jobs"] = {}
+    return st.session_state["_active_ingest_jobs"]
+
+
+def _normalize_pending_file_name(name: str) -> str:
+    """前后端对待入库文件名统一用 basename 比较。"""
+    return os.path.basename(str(name or "").strip())
+
+
+def _get_submitted_ingest_file_names() -> set:
+    """已经提交入库的 pending 文件名集合，用于抵抗轮询旧快照回灌。"""
+    if "_submitted_ingest_files" not in st.session_state:
+        st.session_state["_submitted_ingest_files"] = set()
+    return st.session_state["_submitted_ingest_files"]
+
+
+def _get_ingest_progress_records() -> list:
+    """当前页面会话中已经提交的入库批次，用于汇总跨批次入库进度。"""
+    if "_ingest_progress_records" not in st.session_state:
+        st.session_state["_ingest_progress_records"] = []
+    return st.session_state["_ingest_progress_records"]
+
+
+def _register_ingest_progress(progress_id: str, file_names: List[str]) -> None:
+    if not progress_id:
+        return
+    records = _get_ingest_progress_records()
+    if any(item.get("progress_id") == progress_id for item in records):
+        return
+    records.append({
+        "kind": "ingest",
+        "progress_id": progress_id,
+        "file_names": [_normalize_pending_file_name(name) for name in file_names if _normalize_pending_file_name(name)],
+        "status": "running",
+        "total_files": len(file_names),
+        "completed_files": 0,
+        "failed_files": 0,
+        "created_at": time.time(),
+    })
+
+
+def _store_ingest_progress_snapshot(progress_id: str, progress: Optional[dict],
+                                    status: str, details: List[dict]) -> None:
+    """把已结束的入库批次进度固化到前端，避免后端 progress 清理后总进度归零。"""
+    records = _get_ingest_progress_records()
+    for item in records:
+        if item.get("progress_id") != progress_id:
+            continue
+        file_names = item.get("file_names") or []
+        failed = len([d for d in details if d.get("error_info")])
+        progress_snapshot = progress or {
+            "progress_id": progress_id,
+            "status": status,
+            "stage": "完成" if status == "complete" else "失败",
+            "current_file": "",
+            "total_files": len(file_names),
+            "completed_files": len(file_names),
+            "failed_files": failed,
+            "percent": 1.0,
+            "message": f"入库完成：{len(file_names) - failed}/{len(file_names)} 个文件成功",
+            "details": [
+                {
+                    "file": d.get("file") or d.get("filename") or "",
+                    "success": d.get("error_info") is None,
+                    "message": d.get("error_info") or d.get("info") or "入库完成",
+                }
+                for d in details
+            ],
+        }
+        item["status"] = progress_snapshot.get("status") or status
+        item["total_files"] = int(progress_snapshot.get("total_files", len(file_names)) or 0)
+        item["completed_files"] = int(progress_snapshot.get("completed_files", len(file_names)) or 0)
+        item["failed_files"] = int(progress_snapshot.get("failed_files", failed) or 0)
+        item["last_progress"] = progress_snapshot
+        break
+
+
+def _is_ingest_detail(detail: dict, file_names: List[str]) -> bool:
+    """只保留第二阶段入库明细，避免解析阶段 details 混入入库进度面板。"""
+    filename = _normalize_pending_file_name(detail.get("file") or detail.get("filename"))
+    expected = {
+        _normalize_pending_file_name(name)
+        for name in (file_names or [])
+        if _normalize_pending_file_name(name)
+    }
+    if expected and filename not in expected:
+        return False
+    message = str(detail.get("message") or "")
+    if message.startswith("解析完成") or message.startswith("解析失败"):
+        return False
+    return bool(filename)
+
+
+def _summarize_ingest_progress_records(progress_by_id: Optional[dict] = None) -> dict:
+    records = [
+        item for item in _get_ingest_progress_records()
+        if item.get("kind") == "ingest" and str(item.get("progress_id", "")).startswith("confirm_ingest_")
+    ]
+    progress_by_id = progress_by_id or {}
+    total = 0
+    completed = 0
+    failed = 0
+    running = 0
+    current_messages = []
+    kept = []
+    for item in records:
+        progress_id = item.get("progress_id", "")
+        progress = progress_by_id.get(progress_id)
+        if progress_id not in progress_by_id:
+            progress = _get_task_progress(progress_id)
+        file_names = item.get("file_names") or []
+        fallback_total = len(file_names)
+        if progress:
+            item["last_progress"] = progress
+        else:
+            progress = item.get("last_progress") or {}
+
+        batch_total = int(progress.get("total_files", 0) or item.get("total_files", 0) or fallback_total)
+        batch_completed = int(progress.get("completed_files", 0) or item.get("completed_files", 0) or 0)
+        batch_failed = int(progress.get("failed_files", 0) or item.get("failed_files", 0) or 0)
+        status = progress.get("status") or item.get("status") or "running"
+        total += batch_total
+        completed += batch_completed
+        failed += batch_failed
+        current_file = _normalize_pending_file_name(progress.get("current_file"))
+        if status == "running" and current_file:
+            current_messages.append(progress.get("message") or f"{progress.get('stage') or '处理中'}：{current_file}")
+        if status == "running":
+            running += 1
+            kept.append(item)
+        else:
+            if batch_completed < batch_total and status in {"complete", "error"}:
+                completed += max(batch_total - batch_completed, 0)
+            kept.append(item)
+    st.session_state["_ingest_progress_records"] = kept
+    return {
+        "total": total,
+        "completed": completed,
+        "failed": failed,
+        "running_batches": running,
+        "current_messages": current_messages,
+    }
+
+
+def _render_parse_progress(progress_id: Optional[str], pending_data: Optional[dict]) -> None:
+    """渲染第一阶段解析进度，保留后端 progress 的阶段、当前文件和明细。"""
+    progress = _get_task_progress(progress_id) if progress_id else None
+    status = (pending_data or {}).get("status") or st.session_state.get("_pending_task_status", "")
+    total = int((pending_data or {}).get("total_files", 0) or (progress or {}).get("total_files", 0) or 0)
+    parsed = int((pending_data or {}).get("parsed_files", 0) or (progress or {}).get("completed_files", 0) or 0)
+    failed = int((pending_data or {}).get("failed_files", 0) or (progress or {}).get("failed_files", 0) or 0)
+    percent = float((progress or {}).get("percent", 0.0) or 0.0)
+    if not percent and total:
+        percent = parsed / max(total, 1)
+    percent = min(max(percent, 0.02 if status == "running" else 0.0), 1.0)
+
+    if progress:
+        text = _format_progress_text(progress, progress.get("message", "解析进行中"))
+        message = progress.get("message") or text
+        details = progress.get("details") or []
+    else:
+        state_text = "解析运行中" if status == "running" else "解析任务结束"
+        text = f"{state_text}（{parsed}/{total}，失败 {failed}）"
+        message = (pending_data or {}).get("message") or text
+        details = []
+
+    with st.container(border=True):
+        st.markdown("**第一阶段解析进度**")
+        st.progress(percent, text=text)
+        if message:
+            st.caption(message)
+        if details:
+            with st.expander("查看解析明细", expanded=True):
+                for detail in details[-20:]:
+                    marker = "完成" if detail.get("success") else "失败"
+                    st.write(f"{marker}：{detail.get('file', '')} - {detail.get('message', '')}")
+
+
+def _mark_pending_files_submitted(file_names: List[str]) -> None:
+    submitted = _get_submitted_ingest_file_names()
+    submitted.update(
+        _normalize_pending_file_name(name)
+        for name in file_names
+        if _normalize_pending_file_name(name)
+    )
+    hidden = st.session_state.setdefault("_hidden_pending_ingest_files", set())
+    hidden.update(submitted)
+
+
+def _filter_unsubmitted_pending_files(files_info: List[dict]) -> List[dict]:
+    submitted = set(_get_submitted_ingest_file_names())
+    submitted.update(st.session_state.get("_hidden_pending_ingest_files", set()))
+    submitted.update(_active_ingest_file_names())
+    return [
+        item for item in (files_info or [])
+        if _normalize_pending_file_name(item.get("filename")) not in submitted
+    ]
+
+
+def _active_ingest_file_names() -> set:
+    """已提交但尚未清除的入库文件名，避免重复点击提交。"""
+    names = set()
+    for job in _get_active_ingest_jobs().values():
+        names.update(
+            _normalize_pending_file_name(name)
+            for name in (job.get("file_names") or [])
+            if _normalize_pending_file_name(name)
+        )
+    return names
+
+
+def _has_other_running_ingest_job(current_job_id: str) -> bool:
+    """当前 job 之外是否还有前端已提交但尚未完成汇总的入库任务。"""
+    for job_id, job in _get_active_ingest_jobs().items():
+        if job_id == current_job_id:
+            continue
+        if job.get("status") == "running":
+            return True
+    return False
+
+
+def _summarize_confirm_response(resp, error: Optional[str]) -> tuple:
+    """把 /confirm_ingest 响应规整成前端任务结果。"""
+    if error:
+        return "error", f"入库请求失败：{error}", [], [], False
+    if resp is None:
+        return "error", "入库请求失败：连接失败", [], [], False
+    if resp.status_code >= 300:
+        err_msg = resp.text[:500]
+        try:
+            resp_json = resp.json()
+            err_msg = resp_json.get("error") or resp_json.get("error_info") or err_msg
+        except (ValueError, AttributeError):
+            pass
+        return "error", f"入库失败 (HTTP {resp.status_code})：{err_msg}", [], [], False
+    try:
+        data = resp.json()
+    except ValueError:
+        return "complete", f"入库完成：{resp.text[:200]}", [], [], False
+
+    details = data.get("details", [])
+    remaining = data.get("remaining_files", [])
+    task_running = data.get("task_status") == "running"
+    success_count = sum(1 for d in details if d.get("error_info") is None)
+    fail_details = [d for d in details if d.get("error_info")]
+    msg = f"入库完成：{success_count}/{len(details)} 个文件成功"
+    if fail_details:
+        msg += "；失败：" + "；".join(
+            f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
+        )
+    return "error" if fail_details else "complete", msg, details, remaining, task_running
+
+
+def _start_confirm_ingest_job(task_id: str, file_names: Optional[List[str]] = None) -> None:
+    """启动一个非阻塞入库任务；页面统一渲染第二阶段总进度。"""
+    file_names = list(file_names or [])
+    progress_id = _new_progress_id("confirm_ingest")
+    job_id = progress_id
+    target_text = f"{len(file_names)} 个选中文件" if file_names else "当前全部已解析文件"
+    result = {"resp": None, "error": None}
+    job = {
+        "job_id": job_id,
+        "task_id": task_id,
+        "file_names": file_names,
+        "label": target_text,
+        "progress_id": progress_id,
+        "result": result,
+        "status": "running",
+        "message": f"入库任务已提交：{target_text}",
+        "created_at": time.time(),
+        "finished_at": None,
+        "finalized": False,
+    }
+
+    def _do_post():
+        payload = {"task_id": task_id}
+        if file_names:
+            payload["file_names"] = file_names
+        result["resp"], result["error"] = _post_with_retry(
+            f"{api_base()}/confirm_ingest",
+            json=payload,
+            params={"progress_id": progress_id},
+            timeout=UPLOAD_TIMEOUT,
+        )
+
+    _register_ingest_progress(progress_id, file_names)
+    t = threading.Thread(target=_do_post, daemon=True)
+    job["thread"] = t
+    _get_active_ingest_jobs()[job_id] = job
+    t.start()
+
+
+def _render_active_ingest_jobs() -> None:
+    """渲染第二阶段总入库进度，多个点击批次合并成一条进度。"""
+    jobs = _get_active_ingest_jobs()
+    records = [
+        item for item in _get_ingest_progress_records()
+        if item.get("kind") == "ingest" and str(item.get("progress_id", "")).startswith("confirm_ingest_")
+    ]
+    if not jobs and not records:
+        return
+    progress_by_id = {}
+    for item in records:
+        progress_id = item.get("progress_id", "")
+        if progress_id:
+            progress_by_id[progress_id] = _get_task_progress(progress_id)
+
+    for job_id, job in list(jobs.items()):
+        thread = job.get("thread")
+        request_running = bool(thread and thread.is_alive())
+        running = job.get("status") == "running"
+        progress = progress_by_id.get(job.get("progress_id", ""))
+
+        if running and not request_running and not job.get("finalized"):
+            status, message, _details, remaining, task_running = _summarize_confirm_response(
+                job.get("result", {}).get("resp"),
+                job.get("result", {}).get("error"),
+            )
+            _store_ingest_progress_snapshot(job.get("progress_id", ""), progress, status, _details)
+            job["status"] = status
+            job["message"] = message
+            job["remaining_files"] = remaining
+            job["task_running"] = task_running
+            job["finished_at"] = time.time()
+            job["finalized"] = True
+            st.session_state["kb_list"] = []
+            if status == "complete" and not remaining and not task_running and not _has_other_running_ingest_job(job_id):
+                _finish_ingest_cleanup()
+            st.session_state["_ingest_result_msg"] = (
+                "success" if status == "complete" else "error",
+                message,
+            )
+            _delete_task_progress(job.get("progress_id", ""))
+            jobs.pop(job_id, None)
+            continue
+
+        if not running:
+            jobs.pop(job_id, None)
+            continue
+
+    summary = _summarize_ingest_progress_records(progress_by_id)
+    total = int(summary.get("total", 0) or 0)
+    completed = int(summary.get("completed", 0) or 0)
+    failed = int(summary.get("failed", 0) or 0)
+    running_batches = int(summary.get("running_batches", 0) or 0)
+    if not total:
+        return
+
+    percent = min(max(completed / max(total, 1), 0.02 if running_batches else 0.0), 1.0)
+    processing = max(total - completed, 0) if running_batches else 0
+    current_text = "；".join(summary.get("current_messages", [])[:2])
+    text = f"第二阶段入库进度：{completed}/{total} 已完成，处理中 {processing}，失败 {failed}"
+    if current_text:
+        text += f"；当前：{current_text}"
+
+    with st.container(border=True):
+        st.markdown("**第二阶段入库进度**")
+        st.progress(percent, text=text)
+        all_details = []
+        for item in records:
+            progress = progress_by_id.get(item.get("progress_id", "")) or item.get("last_progress") or {}
+            all_details.extend(
+                detail for detail in (progress.get("details") or [])
+                if _is_ingest_detail(detail, item.get("file_names") or [])
+            )
+        if all_details:
+            with st.expander("查看入库明细", expanded=False):
+                for detail in all_details[-20:]:
+                    marker = "完成" if detail.get("success") else "失败"
+                    st.write(f"{marker}：{detail.get('file', '')} - {detail.get('message', '')}")
+
+
+def _render_ingest_result_message() -> None:
+    """渲染导入流程的单次结果消息。"""
+    if "_ingest_result_msg" not in st.session_state:
+        return
+    _msg_type, _msg_text = st.session_state.pop("_ingest_result_msg")
+    if _msg_type == "success":
+        st.success(_msg_text)
+    elif _msg_type == "warning":
+        st.warning(_msg_text)
+    elif _msg_type == "info":
+        st.info(_msg_text)
+    else:
+        st.error(_msg_text)
+
+
 @st.cache_resource
 def get_session() -> requests.Session:
     return requests.Session()
@@ -1258,6 +1661,40 @@ def get_session() -> requests.Session:
 
 def api_base() -> str:
     return st.session_state.get("api_base", API_BASE_DEFAULT).rstrip("/")
+
+
+def _get_pending_task_from_url() -> str:
+    """从 URL 恢复 pending task，解决刷新页面后 session_state 丢失的问题。"""
+    try:
+        return str(st.query_params.get("pending_task_id", "") or "")
+    except Exception:
+        try:
+            params = st.experimental_get_query_params()
+            values = params.get("pending_task_id") or []
+            return values[0] if values else ""
+        except Exception:
+            return ""
+
+
+def _set_pending_task_in_url(task_id: str) -> None:
+    try:
+        st.query_params["pending_task_id"] = task_id
+    except Exception:
+        try:
+            st.experimental_set_query_params(pending_task_id=task_id)
+        except Exception:
+            pass
+
+
+def _clear_pending_task_from_url() -> None:
+    try:
+        if "pending_task_id" in st.query_params:
+            del st.query_params["pending_task_id"]
+    except Exception:
+        try:
+            st.experimental_set_query_params()
+        except Exception:
+            pass
 
 
 def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
@@ -3348,68 +3785,36 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
 
 def _do_upload_parse(files_to_upload, knowledge_name: str,
                      force_reprocess_set: Optional[set] = None):
-    """两阶段上传·阶段1：上传文件到后端并解析切分（不入库不抽取）。
-
-    调用 /upload_file?ingest_mode=manual，后端仅解析+切分并暂存，返回 task_id 与
-    各文件的切分片段，供用户在界面上审阅后决定「确认入库」或「取消入库」。
-
-    Args:
-        files_to_upload: 实际要上传的文件列表（streamlit UploadedFile）
-        knowledge_name: 知识库名
-        force_reprocess_set: 需要强制重处理的文件名集合（对应后端 force_reprocess 参数）
-
-    Returns:
-        (task_id, files_info, error) —— 成功时 error=None；失败时 task_id/files_info 为 None
-    """
+    """两阶段流水线·阶段1：启动后台解析会话，文件解析完成后可逐个确认入库。"""
     force_reprocess_set = force_reprocess_set or set()
 
     total = len(files_to_upload)
     total_size_mb = sum(f.size for f in files_to_upload) / 1024 / 1024
-    progress_bar = st.progress(0.05, text=f"准备上传 {total} 个文件（共 {total_size_mb:.2f} MB）...")
-    status_container = st.status("上传解析任务进行中...", expanded=True)
-    time.sleep(0.2)  # 让初始状态渲染
+    progress_bar = st.progress(0.05, text=f"正在启动解析任务：{total} 个文件（{total_size_mb:.2f} MB）...")
+    status_container = st.status("正在上传并创建解析会话...", expanded=True)
+    time.sleep(0.2)
 
-    # 构造多文件 payload，一次 POST 上传（后端仅解析切分，不入库）
     files_payload = [("files", (f.name, f.getvalue())) for f in files_to_upload]
-    params = {"knowledge_name": knowledge_name, "ingest_mode": "manual"}
+    params = {"knowledge_name": knowledge_name}
     if force_reprocess_set:
         params["force_reprocess"] = ",".join(sorted(force_reprocess_set))
-    progress_id = _new_progress_id("upload_parse")
+    progress_id = _new_progress_id("upload_session")
     params["progress_id"] = progress_id
 
-    # POST 是阻塞调用（包含上传+解析+切分全过程），用线程执行，主线程动画显示进度
-    upload_url = f"{api_base()}/upload_file"
-    upload_result = {"resp": None, "error": None}
-
-    def _do_upload_post():
-        # 连接类失败自动重试（VPN/网络瞬时中断），避免一次掉线导致整批上传失败
-        upload_result["resp"], upload_result["error"] = _post_with_retry(
-            upload_url, files=files_payload, params=params, timeout=UPLOAD_TIMEOUT,
-        )
-
-    # 启动上传线程
-    t = threading.Thread(target=_do_upload_post, daemon=True)
-    t.start()
-
-    # 主线程：循环动画显示进度，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    progress_stages = [
-        (0.18, "正在上传文件到服务器..."),
-        (0.30, "服务器已接收，正在多模态解析（MinerU/VLM）..."),
-        (0.42, "正在切分文档（表格按数据行切分）..."),
-        (0.48, "即将完成，请稍候..."),
-    ]
-    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
-
-    # 线程结束，获取结果
-    if upload_result["error"]:
-        st.error(f"上传失败：{upload_result['error']}\n\n"
+    resp, error = _post_with_retry(
+        f"{api_base()}/upload_file_session",
+        files=files_payload,
+        params=params,
+        timeout=UPLOAD_TIMEOUT,
+    )
+    if error:
+        st.error(f"上传失败：{error}\n\n"
                  "已自动重试，若仍失败通常是网络/VPN 连接中断。请检查 VPN 连接后重新上传；"
                  "已上传到服务器的文件会自动复用，不会重复写入。")
         progress_bar.empty()
         _delete_task_progress(progress_id)
         status_container.update(label="上传解析失败", state="error")
-        return None, None, upload_result["error"]
-    resp = upload_result.get("resp")
+        return None, None, error
 
     if resp is None or resp.status_code >= 300:
         err_msg = "连接失败"
@@ -3433,31 +3838,68 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
         return None, None, f"响应解析失败：{resp.text[:200]}"
 
     task_id = data.get("task_id")
-    files_info = data.get("files", [])
+    if not task_id:
+        progress_bar.empty()
+        _delete_task_progress(progress_id)
+        status_container.update(label="创建解析任务失败", state="error")
+        return None, None, f"响应缺少 task_id：{resp.text[:200]}"
 
-    progress_bar.progress(1.0, text=f"解析完成：{len(files_info)} 个文件待确认")
-    status_container.update(label=f"解析完成：{len(files_info)} 个文件待确认", state="complete")
+    st.session_state["_pending_progress_id"] = progress_id
+    _set_pending_task_in_url(task_id)
+    progress_bar.progress(0.2, text="解析任务已启动，文件完成后会自动出现在下方")
+    status_container.update(label="解析任务已启动", state="complete")
     time.sleep(0.3)
-    progress_bar.empty()
-    _delete_task_progress(progress_id)
-    return task_id, files_info, None
+    return task_id, [], None
 
 
-def _remove_pending_file(fname: str):
+def _get_pending_ingest(task_id: str) -> Optional[dict]:
+    """轮询后台解析会话，返回已解析可确认入库的文件。"""
+    try:
+        resp = get_session().get(f"{api_base()}/pending_ingest/{task_id}", timeout=3)
+        if resp.encoding is None or resp.encoding.lower() == "iso-8859-1":
+            resp.encoding = "utf-8"
+        if resp.status_code < 300:
+            return resp.json()
+        if resp.status_code == 404:
+            return {"_not_found": True}
+    except Exception:
+        return None
+    return None
+
+
+def _clear_ingest_tracking_state() -> None:
+    """清理第二阶段入库跟踪状态。"""
+    st.session_state.pop("_submitted_ingest_files", None)
+    st.session_state.pop("_hidden_pending_ingest_files", None)
+    st.session_state.pop("_ingest_progress_records", None)
+    st.session_state.pop("_active_ingest_jobs", None)
+
+
+def _clear_pending_task_state(clear_files: bool = True, clear_ingest_tracking: bool = False) -> None:
+    """清理前端 pending 解析任务状态；不影响已经提交的入库任务进度。"""
+    st.session_state.pop("_pending_task_id", None)
+    if clear_files:
+        st.session_state.pop("_pending_task_files", None)
+    st.session_state.pop("_pending_skipped", None)
+    st.session_state.pop("_pending_progress_id", None)
+    st.session_state.pop("_pending_task_status", None)
+    if clear_ingest_tracking:
+        _clear_ingest_tracking_state()
+    _clear_pending_task_from_url()
+
+
+def _remove_pending_file(fname: str, keep_task: bool = False):
     """从前端待处理列表中移除已确认/已取消的文件；列表清空则清理两阶段状态。"""
     files = st.session_state.get("_pending_task_files", [])
     files = [f for f in files if f.get("filename") != fname]
     st.session_state["_pending_task_files"] = files
-    if not files:
-        st.session_state.pop("_pending_task_id", None)
-        st.session_state.pop("_pending_skipped", None)
+    if not files and not keep_task:
+        _clear_pending_task_state(clear_files=True)
 
 
 def _finish_ingest_cleanup():
     """全部文件处理完毕：清理两阶段状态 + 失效缓存，使侧边栏文档数与下拉框立即更新。"""
-    st.session_state.pop("_pending_task_id", None)
-    st.session_state.pop("_pending_task_files", None)
-    st.session_state.pop("_pending_skipped", None)
+    _clear_pending_task_state(clear_files=True, clear_ingest_tracking=True)
     st.session_state["kb_list"] = []
     for _k in list(st.session_state.keys()):
         if (_k.startswith("_files_cache__") or _k.startswith("_chunks_")
@@ -3466,17 +3908,18 @@ def _finish_ingest_cleanup():
 
 
 def _render_parse_preview(files_info, skipped_files=None, task_id=None):
-    """渲染切分片段预览（未入库）：每文件展开其全部切分片段，供用户判断切分是否合理。
+    """渲染切分片段预览（未入库）：默认折叠，用户按需展开查看具体片段。
 
     每个文件下方提供独立的「确认入库」/「取消入库」按钮（task_id 非空时），
     可单独处理单个文件；其余文件继续保留待处理。
     """
     skipped_files = skipped_files or []
+    files_info = _filter_unsubmitted_pending_files(files_info)
     st.markdown(f'#### {icon("file-text", 16, THEME["primary"])} 切分片段预览（未入库）',
                 unsafe_allow_html=True)
     st.caption("以下为文档切分后的原始片段（尚未抽取实体、尚未入库）。"
-               "每个文件可单独「确认入库」或「取消入库」；处理完的文件将从列表中移除，"
-               "全部处理完后自动结束。")
+               "勾选需要入库的文件后点击下方按钮；处理完的文件将从列表中移除。")
+    selected_files = []
 
     # 先展示被跳过的重复文件
     for fname in skipped_files:
@@ -3490,29 +3933,34 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
         if f.get("skipped"):
             st.info(f"`{fname}`：{f.get('info', '文件已在知识库中存在，已跳过')}")
             continue
+        if task_id:
+            selected = st.checkbox(
+                "入库",
+                value=True,
+                key=f"pending_select_{task_id}_{_idx}_{fname}",
+                help="勾选后点击下方“入库选中文件”。",
+            )
+            if selected:
+                selected_files.append(fname)
         chunks = f.get("chunks", [])
-        with st.expander(f"{fname}（{len(chunks)} 个片段）", expanded=True):
+        with st.expander(f"{fname}（{len(chunks)} 个片段）", expanded=False):
             if not chunks:
                 st.warning("该文件未产生有效切分片段")
             else:
                 for i, ch in enumerate(chunks, start=1):
-                    with st.expander(f"片段 {i}"):
+                    with st.expander(f"片段 {i}", expanded=False):
                         st.write(ch.get("page_content", ""))
                         if ch.get("metadata"):
                             st.caption("metadata")
                             st.json(ch.get("metadata"))
-            # 每文件独立确认/取消入库按钮
             # key 带序号保证唯一：压缩包内同名/乱码文件并存时避免 StreamlitDuplicateElementKey
             if task_id:
-                _c1, _c2 = st.columns(2)
-                with _c1:
-                    if st.button("确认入库", type="primary", use_container_width=True,
-                                 key=f"confirm_{_idx}_{fname}"):
-                        _do_confirm_single(task_id, fname)
+                _c1, _c2 = st.columns([1, 1])
                 with _c2:
                     if st.button("取消入库", use_container_width=True,
                                  key=f"cancel_{_idx}_{fname}"):
                         _do_cancel_single(task_id, fname)
+    return selected_files
 
 
 def _do_confirm_single(task_id: str, fname: str):
@@ -3554,11 +4002,13 @@ def _do_confirm_single(task_id: str, fname: str):
     resp = result.get("resp")
 
     remaining = []
+    task_running = False
     if resp is not None and resp.status_code < 300:
         try:
             data = resp.json()
             details = data.get("details", [])
             remaining = data.get("remaining_files", [])
+            task_running = data.get("task_status") == "running"
             success_count = sum(1 for d in details if d.get("error_info") is None)
             fail_details = [d for d in details if d.get("error_info")]
             msg = f"「{fname}」入库完成"
@@ -3592,8 +4042,8 @@ def _do_confirm_single(task_id: str, fname: str):
         pass
 
     # 从前端列表移除已处理文件；后端任务全部处理完则清理状态与缓存
-    _remove_pending_file(fname)
-    if not remaining:
+    _remove_pending_file(fname, keep_task=task_running)
+    if not remaining and not task_running:
         _finish_ingest_cleanup()
     st.rerun()
 
@@ -3609,102 +4059,38 @@ def _do_cancel_single(task_id: str, fname: str):
         else:
             data = resp.json()
             remaining = data.get("remaining_files", [])
+            task_running = data.get("task_status") == "running"
             st.session_state["_ingest_result_msg"] = (
                 "info",
                 f"「{fname}」已取消入库（未抽取、未入库）。其余文件可继续确认；"
                 "若需重新处理可在左侧「文档切分」面板重新配置参数后重新上传。",
             )
-            _remove_pending_file(fname)
-            if not remaining:
+            _remove_pending_file(fname, keep_task=task_running)
+            if not remaining and not task_running:
                 _finish_ingest_cleanup()
     except Exception as e:
         st.session_state["_ingest_result_msg"] = ("error", f"「{fname}」取消失败：{e}")
     st.rerun()
 
 
-def _do_confirm_ingest(task_id: str):
-    """两阶段上传·阶段2：确认入库（抽取实体关系 + 构建图谱 + 向量化）。"""
-    progress_bar = st.progress(0.1, text="开始入库（抽取实体关系 + 构建知识图谱）...")
-    status_container = st.status("入库任务进行中...", expanded=True)
-    time.sleep(0.2)
-
-    result = {"resp": None, "error": None}
-    progress_id = _new_progress_id("confirm_all")
-
-    def _do_post():
-        # 连接类失败自动重试（VPN/网络瞬时中断）
-        result["resp"], result["error"] = _post_with_retry(
-            f"{api_base()}/confirm_ingest", json={"task_id": task_id},
-            params={"progress_id": progress_id},
-            timeout=UPLOAD_TIMEOUT,
-        )
-
-    t = threading.Thread(target=_do_post, daemon=True)
-    t.start()
-
-    progress_stages = [
-        (0.2, "正在抽取实体与关系..."),
-        (0.4, "正在构建子知识图谱..."),
-        (0.6, "正在合并图谱与构建向量索引..."),
-        (0.8, "即将完成，请稍候..."),
-    ]
-    # 等待线程结束，期间每 20s 发送保活请求防止 VPN 空闲掉线
-    _wait_thread_with_progress(t, progress_id, progress_bar, status_container, progress_stages)
-
-    try:
-        progress_bar.progress(0.95, text="服务器处理完成，正在汇总结果...")
-        status_container.update(label="服务器处理完成，正在汇总结果")
-    except Exception:
-        pass
-
-    if result["error"]:
-        st.error(f"入库失败：{result['error']}\n\n"
-                 "已自动重试，若仍失败通常是网络/VPN 连接中断，请检查 VPN 连接后重试。")
-        progress_bar.empty()
-        _delete_task_progress(progress_id)
-        status_container.update(label="入库失败", state="error")
-        return
-    resp = result.get("resp")
-
-    if resp is not None and resp.status_code < 300:
-        try:
-            data = resp.json()
-            details = data.get("details", [])
-            success_count = sum(1 for d in details if d.get("error_info") is None)
-            fail_details = [d for d in details if d.get("error_info")]
-            msg = f"入库完成：{success_count}/{len(details)} 个文件成功"
-            if fail_details:
-                msg += "；失败：" + "；".join(
-                    f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
-                )
-            st.session_state["_ingest_result_msg"] = (
-                "success" if not fail_details else "warning", msg
-            )
-        except ValueError:
-            st.session_state["_ingest_result_msg"] = ("success", f"入库完成：{resp.text[:200]}")
+def _do_confirm_ingest(task_id: str, file_names: Optional[List[str]] = None):
+    """两阶段上传·阶段2：提交选中文件入库，页面统一展示第二阶段总进度。"""
+    selected_files = list(file_names or [])
+    _mark_pending_files_submitted(selected_files)
+    if selected_files:
+        selected_set = {
+            _normalize_pending_file_name(name)
+            for name in selected_files
+            if _normalize_pending_file_name(name)
+        }
+        st.session_state["_pending_task_files"] = [
+            item for item in st.session_state.get("_pending_task_files", [])
+            if _normalize_pending_file_name(item.get("filename")) not in selected_set
+        ]
     else:
-        err_msg = "连接失败"
-        if resp is not None:
-            try:
-                resp_json = resp.json()
-                err_msg = resp_json.get("error") or resp_json.get("error_info") or resp.text
-            except (ValueError, AttributeError):
-                err_msg = resp.text
-        st.session_state["_ingest_result_msg"] = (
-            "error", f"入库失败 (HTTP {resp.status_code if resp else 'N/A'}): {err_msg}"
-        )
+        st.session_state["_pending_task_files"] = []
 
-    progress_bar.progress(1.0, text="入库任务结束")
-    try:
-        status_container.update(label="入库任务结束", state="complete")
-        time.sleep(0.3)
-        progress_bar.empty()
-        _delete_task_progress(progress_id)
-    except Exception:
-        pass
-
-    # 入库完成：清理两阶段状态 + 失效缓存，使侧边栏文档数与「子图谱浏览」下拉框立即更新
-    _finish_ingest_cleanup()
+    _start_confirm_ingest_job(task_id, selected_files)
     st.rerun()
 
 
@@ -3723,13 +4109,28 @@ def _do_cancel_ingest(task_id: str):
             )
     except Exception as e:
         st.session_state["_ingest_result_msg"] = ("error", f"取消失败：{e}")
-    st.session_state.pop("_pending_task_id", None)
-    st.session_state.pop("_pending_task_files", None)
-    st.session_state.pop("_pending_skipped", None)
+    _clear_pending_task_state(clear_files=True)
     st.rerun()
 
 
 with tab_upload:
+    if not st.session_state.get("_pending_task_id"):
+        _url_task_id = _get_pending_task_from_url()
+        if _url_task_id:
+            _url_pending_data = _get_pending_ingest(_url_task_id)
+            if _url_pending_data and not _url_pending_data.get("_not_found"):
+                st.session_state["_pending_task_id"] = _url_task_id
+                st.session_state["_pending_task_files"] = _filter_unsubmitted_pending_files(
+                    _url_pending_data.get("files", [])
+                )
+                st.session_state["_pending_task_status"] = _url_pending_data.get("status", "")
+                st.session_state["_pending_skipped"] = []
+            else:
+                _clear_pending_task_from_url()
+
+    _has_pending_task = bool(st.session_state.get("_pending_task_id"))
+    _workflow_running = _has_pending_task
+
     # —— 数据导入卡片（布局严格对齐骨架 app.py 文件上传界面）——
     with st.container(border=True):
         st.markdown("##### 数据导入")
@@ -3741,12 +4142,16 @@ with tab_upload:
             "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。音频经 ASR 转写后按文档流程切分入库。"
         )
 
-        uploaded_files = st.file_uploader(
-            "拖拽或选择文件",
-            type=list(SUPPORTED_EXTS),
-            accept_multiple_files=True,
-            label_visibility="collapsed",
-        )
+        if _workflow_running:
+            uploaded_files = []
+            st.info("当前已有导入任务运行中。解析完成的文件会出现在下方，可立即选择进入入库抽图。")
+        else:
+            uploaded_files = st.file_uploader(
+                "拖拽或选择文件",
+                type=list(SUPPORTED_EXTS),
+                accept_multiple_files=True,
+                label_visibility="collapsed",
+            )
 
         # 注：原「构建子图谱」按钮为无逻辑的空按钮（未绑定任何上传动作），
         # 实际上传由下方「上传并解析」按钮触发，此处已删除该按钮布局。
@@ -3754,35 +4159,75 @@ with tab_upload:
         st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
     # —— 两阶段上传：结果消息 + 切分片段预览（待确认入库）——
-    if "_ingest_result_msg" in st.session_state:
-        _msg_type, _msg_text = st.session_state.pop("_ingest_result_msg")
-        if _msg_type == "success":
-            st.success(_msg_text)
-        elif _msg_type == "warning":
-            st.warning(_msg_text)
-        elif _msg_type == "info":
-            st.info(_msg_text)
-        else:
-            st.error(_msg_text)
+    _render_ingest_result_message()
+    _ingest_progress_slot = st.empty()
+    with _ingest_progress_slot.container():
+        _render_active_ingest_jobs()
 
     if st.session_state.get("_pending_task_id"):
         _task_id = st.session_state["_pending_task_id"]
+        _pending_data = _get_pending_ingest(_task_id)
+        if _pending_data and _pending_data.get("_not_found"):
+            _clear_pending_task_state(clear_files=True)
+            st.rerun()
+        elif _pending_data:
+            st.session_state["_pending_task_files"] = _filter_unsubmitted_pending_files(
+                _pending_data.get("files", [])
+            )
+            st.session_state["_pending_task_status"] = _pending_data.get("status", "")
         _files_info = st.session_state.get("_pending_task_files", [])
         _skipped = st.session_state.get("_pending_skipped", [])
-        # 展示各文件切分片段（未入库），每文件提供独立「确认入库」/「取消入库」按钮
-        _render_parse_preview(_files_info, _skipped, _task_id)
+        _status = st.session_state.get("_pending_task_status", "")
+        _pending_progress_id = st.session_state.get("_pending_progress_id")
+        if _status and _status != "running":
+            _pending_progress_id = st.session_state.pop("_pending_progress_id", None)
+            if _pending_progress_id:
+                _delete_task_progress(_pending_progress_id)
+            if not _files_info:
+                _finish_ingest_cleanup()
+                st.rerun()
+        elif _status == "running":
+            _render_parse_progress(_pending_progress_id, _pending_data)
+
+        _active_files = _active_ingest_file_names()
+        _preview_files = [
+            f for f in _files_info
+            if _normalize_pending_file_name(f.get("filename")) not in _active_files
+        ]
+        _actionable_files = [
+            f.get("filename", "")
+            for f in _preview_files
+            if f.get("filename")
+            and not f.get("error_info")
+            and not f.get("skipped")
+        ]
+        _selected_files = _render_parse_preview(_preview_files, _skipped, _task_id) if _preview_files else []
         # 全部确认 / 全部取消入库（批量快捷操作）
-        _col_ok, _col_no = st.columns(2)
-        with _col_ok:
-            if st.button("全部确认入库", type="primary", use_container_width=True,
-                         key="confirm_ingest_btn"):
-                _do_confirm_ingest(_task_id)
-        with _col_no:
-            if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
-                _do_cancel_ingest(_task_id)
+        if _actionable_files:
+            if _selected_files:
+                _col_ok, _col_no = st.columns(2)
+                with _col_ok:
+                    if st.button("入库选中文件", type="primary", use_container_width=True,
+                                 key="confirm_ingest_btn"):
+                        _do_confirm_ingest(_task_id, _selected_files)
+                with _col_no:
+                    if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
+                        _do_cancel_ingest(_task_id)
+            else:
+                if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
+                    _do_cancel_ingest(_task_id)
+
+    _parse_polling = (
+        st.session_state.get("_pending_task_id")
+        and st.session_state.get("_pending_task_status") == "running"
+    )
+    _ingest_polling = bool(_get_active_ingest_jobs())
+    if _parse_polling or _ingest_polling:
+        time.sleep(2 if _parse_polling else 4)
+        st.rerun()
 
     # —— 文件清单与重复校验（无重复时由「上传并解析」按钮触发上传）——
-    if uploaded_files:
+    if uploaded_files and not st.session_state.get("_pending_task_id"):
         supported_files, skipped_files = _filter_supported_files(uploaded_files)
 
         if skipped_files:

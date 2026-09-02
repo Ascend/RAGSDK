@@ -1340,6 +1340,7 @@ _ingest_lock = asyncio.Lock()
 # 键为 task_id(uuid)；确认/取消后即删除；每次 manual 上传顺带清理超过 1 小时的陈旧暂存。
 _PENDING_INGEST: Dict[str, dict] = {}
 _PENDING_INGEST_TTL_SECONDS = 3600
+_PENDING_INGEST_LOCK = threading.RLock()
 
 # ==================== 长任务进度暂存区 ====================
 # 前端上传/入库请求仍保持阻塞返回；progress_id 用于另一路轮询真实阶段与当前文件。
@@ -1449,11 +1450,87 @@ def _progress_finish(progress_id: Optional[str], *, success: bool, message: str)
 def _cleanup_stale_pending_ingest() -> None:
     """清理超过 TTL 的陈旧暂存（防止长期未确认导致内存泄漏）。"""
     now = time.time()
-    stale = [tid for tid, rec in _PENDING_INGEST.items()
-             if now - rec.get("created_at", 0) > _PENDING_INGEST_TTL_SECONDS]
-    for tid in stale:
-        _PENDING_INGEST.pop(tid, None)
-        logger.info(f"[_PENDING_INGEST] cleaned stale task: {tid}")
+    with _PENDING_INGEST_LOCK:
+        stale = [tid for tid, rec in _PENDING_INGEST.items()
+                 if now - rec.get("created_at", 0) > _PENDING_INGEST_TTL_SECONDS]
+        for tid in stale:
+            _PENDING_INGEST.pop(tid, None)
+            logger.info(f"[_PENDING_INGEST] cleaned stale task: {tid}")
+
+
+def _preview_parse_result(parse_result: dict) -> dict:
+    """把内部 parse_result 转成前端可安全轮询展示的轻量结构。"""
+    item = {
+        "filename": parse_result.get("filename"),
+        "info": parse_result.get("info"),
+        "error_info": parse_result.get("error_info"),
+        "skipped": parse_result.get("skipped", False),
+    }
+    if not item["error_info"] and not item["skipped"] and parse_result.get("docs"):
+        item["chunks"] = [
+            {"page_content": d.page_content, "metadata": d.metadata}
+            for d in parse_result["docs"]
+        ]
+    return item
+
+
+def _pending_snapshot(task_id: str) -> Optional[dict]:
+    """返回 pending 任务快照，files 按上传顺序排序。"""
+    with _PENDING_INGEST_LOCK:
+        record = _PENDING_INGEST.get(task_id)
+        if not record:
+            return None
+        snapshot = {
+            "task_id": task_id,
+            "knowledge_name": record.get("knowledge_name"),
+            "status": record.get("status", "complete"),
+            "total_files": int(record.get("total_files", len(record.get("files", []))) or 0),
+            "parsed_files": int(record.get("parsed_files", len(record.get("files", []))) or 0),
+            "failed_files": int(record.get("failed_files", 0) or 0),
+            "message": record.get("message", ""),
+            "created_at": record.get("created_at"),
+            "updated_at": record.get("updated_at", record.get("created_at")),
+        }
+        files = deepcopy(record.get("files", []))
+        files.sort(key=lambda item: item.get("_upload_index", 10 ** 9))
+        for item in files:
+            item.pop("_upload_index", None)
+        snapshot["files"] = files
+        snapshot["ready_files"] = [
+            item.get("filename") for item in files
+            if item.get("filename") and not item.get("error_info") and not item.get("skipped")
+        ]
+        return snapshot
+
+
+def _pending_add_parse_result(task_id: str, parse_result: dict) -> None:
+    """追加一个已解析文件到 pending 任务，供前端立即确认入库。"""
+    preview = _preview_parse_result(parse_result)
+    upload_index = parse_result.get("_upload_index", 10 ** 9)
+    preview["_upload_index"] = upload_index
+    now = time.time()
+    with _PENDING_INGEST_LOCK:
+        record = _PENDING_INGEST.get(task_id)
+        if not record:
+            return
+        record.setdefault("results", []).append(parse_result)
+        record.setdefault("files", []).append(preview)
+        record["parsed_files"] = int(record.get("parsed_files", 0) or 0) + 1
+        if parse_result.get("error_info"):
+            record["failed_files"] = int(record.get("failed_files", 0) or 0) + 1
+        record["updated_at"] = now
+        record["message"] = parse_result.get("error_info") or f"解析完成：{parse_result.get('filename', '')}"
+
+
+def _pending_finish(task_id: str, status: str, message: str) -> None:
+    """标记 pending 解析任务结束。"""
+    with _PENDING_INGEST_LOCK:
+        record = _PENDING_INGEST.get(task_id)
+        if not record:
+            return
+        record["status"] = status
+        record["message"] = message
+        record["updated_at"] = time.time()
 
 
 def _parse_duration(value: Any) -> float:
@@ -2360,7 +2437,12 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
             用于用户在前端确认对重复文件重新执行构建流程的场景。
     """
     filename = original_name or os.path.basename(file_path)
-    result = {"filename": filename, "error_info": None, "skipped": False}
+    result = {
+        "filename": filename,
+        "error_info": None,
+        "skipped": False,
+        "force_reprocess": force_reprocess,
+    }
     try:
         _progress_step(
             progress_id,
@@ -2558,6 +2640,24 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
+            doc_exists = knowledge_db.check_document_exist(file_obj.name)
+            if doc_exists:
+                if parse_result.get("force_reprocess"):
+                    logger.warning(
+                        f"force_reprocess=True, delete existing document before re-ingest: "
+                        f"knowledge={knowledge_name}, document={file_obj.name}"
+                    )
+                    knowledge_db.delete_file(file_obj.name)
+                else:
+                    logger.warning(
+                        f"document already exists before ingest, skip duplicate add_file: "
+                        f"knowledge={knowledge_name}, document={file_obj.name}"
+                    )
+                    return {
+                        "embedding_seconds": 0.0,
+                        "skipped": True,
+                        "info": "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）",
+                    }
             embedding_seconds = 0.0
             # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
             # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
@@ -2620,6 +2720,21 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
 
         try:
             metrics = await asyncio.to_thread(_do_ingest)
+            if metrics and metrics.get("skipped"):
+                info = metrics.get("info") or f"文件已跳过：{filename}"
+                _progress_file_done(
+                    progress_id,
+                    filename=filename,
+                    success=True,
+                    message=info,
+                )
+                return {
+                    "file": filename,
+                    "info": info,
+                    "error_info": None,
+                    "skipped": True,
+                    "metrics": metrics,
+                }
             logger.info(f"ingest file {filename} to knowledge successfully")
             _progress_file_done(
                 progress_id,
@@ -3367,26 +3482,23 @@ async def upload_file(files: List[UploadFile]= File(...),
         import uuid as _uuid
         task_id = _uuid.uuid4().hex
         all_parse_results = list(normal_parse_results) + list(archive_pending_results)
-        _PENDING_INGEST[task_id] = {
-            "knowledge_name": knowledge_name,
-            "results": all_parse_results,
-            "created_at": time.time(),
-        }
         # 组装前端预览：每文件的切分片段（docs 已切分）
         files_info = []
         for pr in all_parse_results:
-            item = {
-                "filename": pr.get("filename"),
-                "info": pr.get("info"),
-                "error_info": pr.get("error_info"),
-                "skipped": pr.get("skipped", False),
+            files_info.append(_preview_parse_result(pr))
+        with _PENDING_INGEST_LOCK:
+            _PENDING_INGEST[task_id] = {
+                "knowledge_name": knowledge_name,
+                "status": "complete",
+                "total_files": len(all_parse_results),
+                "parsed_files": len(all_parse_results),
+                "failed_files": sum(1 for pr in all_parse_results if pr.get("error_info")),
+                "results": all_parse_results,
+                "files": deepcopy(files_info),
+                "message": f"解析完成：{len(all_parse_results)} 个文件待确认",
+                "created_at": time.time(),
+                "updated_at": time.time(),
             }
-            if not pr.get("error_info") and not pr.get("skipped") and pr.get("docs"):
-                item["chunks"] = [
-                    {"page_content": d.page_content, "metadata": d.metadata}
-                    for d in pr["docs"]
-                ]
-            files_info.append(item)
         # 压缩包展示信息：头部/汇总条目键名为 "file"（非 "filename"），直接追加进
         # files_info 会导致前端取 filename 为空、渲染出"（0 个片段）"假条目，
         # 因此仅把压缩包摘要并入 info 文本，不追加进逐文件预览列表
@@ -3428,6 +3540,248 @@ async def upload_file(files: List[UploadFile]= File(...),
     })
 
 
+async def _run_upload_file_session(task_id: str, candidates: List[dict],
+                                   knowledge_name: str, force_reprocess_set: set,
+                                   progress_id: Optional[str] = None) -> None:
+    """后台解析会话：每完成一个文件就放入 pending，供前端确认入库。"""
+    result_queue = asyncio.Queue()
+    parse_tasks = []
+
+    async def _parse_candidate(candidate: dict, preprocessed_md: Optional[str] = None) -> dict:
+        filename = candidate["filename"]
+        try:
+            async with _parse_semaphore:
+                force = os.path.basename(filename) in force_reprocess_set
+                logger.info(
+                    f"[/upload_file_session] enter parse stage: file={filename}, "
+                    f"force_reprocess={force}, preprocessed_md={preprocessed_md}"
+                )
+                result = await _parse_file_from_disk(
+                    candidate["file_path"], candidate["file_size"], knowledge_name, filename,
+                    force_reprocess=force, progress_id=progress_id,
+                    preprocessed_md=preprocessed_md,
+                )
+                result["_upload_index"] = candidate.get("index", 10 ** 9)
+                _progress_file_done(
+                    progress_id,
+                    filename=filename,
+                    success=result.get("error_info") is None,
+                    message=result.get("error_info") or f"解析完成：{filename}",
+                )
+                return result
+        except Exception as e:
+            logger.exception(f"pipeline parse stage failed for {filename}: {e}")
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=f"解析失败: {e}",
+            )
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e}",
+            }
+
+    async def _run_and_queue(candidate: dict, preprocessed_md: Optional[str] = None) -> None:
+        await result_queue.put(await _parse_candidate(candidate, preprocessed_md))
+
+    async def _scheduler() -> None:
+        scheduled_paths = set()
+        try:
+            mm_cfg = _config_manager.get_multimodal_config()
+            mineru_enabled = bool(mm_cfg.get("enabled", False))
+            mineru_candidates = [
+                item for item in candidates
+                if mineru_enabled and _is_mineru_batch_candidate(item["file_path"])
+            ]
+            mineru_candidate_paths = {item["file_path"] for item in mineru_candidates}
+
+            for item in candidates:
+                if item["file_path"] not in mineru_candidate_paths:
+                    task = asyncio.create_task(_run_and_queue(item))
+                    parse_tasks.append(task)
+                    scheduled_paths.add(item["file_path"])
+
+            async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+                candidate = mineru_item["candidate"]
+                md_path = mineru_item.get("md_path")
+                logger.info(
+                    f"pipeline scheduling parse after MinerU: file={candidate['filename']}, "
+                    f"md={md_path}, server={mineru_item.get('server')}, error={mineru_item.get('error')}"
+                )
+                task = asyncio.create_task(_run_and_queue(candidate, md_path if md_path else None))
+                parse_tasks.append(task)
+                scheduled_paths.add(candidate["file_path"])
+
+        except Exception as e:
+            logger.exception(f"[/upload_file_session] scheduler failed: {e}")
+            for candidate in candidates:
+                if candidate["file_path"] in scheduled_paths:
+                    continue
+                await result_queue.put({
+                    "filename": candidate["filename"],
+                    "_upload_index": candidate.get("index", 10 ** 9),
+                    "error_info": f"解析失败: {e}",
+                })
+        finally:
+            if parse_tasks:
+                await asyncio.gather(*parse_tasks, return_exceptions=True)
+            await result_queue.put(None)
+
+    scheduler_task = asyncio.create_task(_scheduler())
+    try:
+        while True:
+            parse_result = await result_queue.get()
+            if parse_result is None:
+                break
+            _pending_add_parse_result(task_id, parse_result)
+        await scheduler_task
+        snapshot = _pending_snapshot(task_id) or {}
+        parsed = snapshot.get("parsed_files", 0)
+        failed = snapshot.get("failed_files", 0)
+        status = "error" if failed and failed == parsed else "complete"
+        message = f"解析完成：{parsed - failed}/{parsed} 个文件可入库"
+        _pending_finish(task_id, status, message)
+        _progress_finish(progress_id, success=status == "complete", message=message)
+        logger.info(f"[/upload_file_session] finished task={task_id}, {message}")
+    except Exception as e:
+        logger.exception(f"[/upload_file_session] task failed: task={task_id}, error={e}")
+        _pending_finish(task_id, "error", f"解析任务失败: {e}")
+        _progress_finish(progress_id, success=False, message=f"解析任务失败: {e}")
+
+
+@app.post("/upload_file_session")
+async def upload_file_session(files: List[UploadFile] = File(...),
+                              knowledge_name: str = "test",
+                              force_reprocess: Optional[str] = None,
+                              progress_id: Optional[str] = None):
+    """启动批量解析会话，立即返回 task_id；文件解析完成后可逐个确认入库。"""
+    if not files:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error_info": "No files provided"},
+        )
+
+    _cleanup_stale_pending_ingest()
+    import uuid as _uuid
+    task_id = _uuid.uuid4().hex
+    force_reprocess_set = {
+        os.path.basename(name.strip())
+        for name in (force_reprocess or "").split(",")
+        if name.strip()
+    }
+    _progress_init(
+        progress_id,
+        total_files=len(files),
+        message=f"准备流水线解析 {len(files)} 个文件",
+    )
+
+    now = time.time()
+    with _PENDING_INGEST_LOCK:
+        _PENDING_INGEST[task_id] = {
+            "knowledge_name": knowledge_name,
+            "status": "running",
+            "total_files": len(files),
+            "parsed_files": 0,
+            "failed_files": 0,
+            "results": [],
+            "files": [],
+            "message": f"已创建解析任务：{len(files)} 个文件",
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    candidates = []
+    for idx, file in enumerate(files):
+        file.filename = _repair_filename_encoding(file.filename)
+        filename = file.filename
+        try:
+            if _is_archive_file(filename):
+                raise UploadError(HTTPStatus.BAD_REQUEST, "流水线解析暂不支持压缩包，请使用普通上传流程")
+            file_ext = _validate_upload_extension(filename)
+            _progress_step(
+                progress_id,
+                stage="保存文件",
+                current_file=filename,
+                message=f"正在保存文件：{filename}",
+            )
+            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+            upload_dir_abs = os.path.abspath(upload_file_dir)
+            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
+            if disk_exists and disk_size_match:
+                logger.info(f"[/upload_file_session] reuse existing disk file: {disk_path}")
+                file_path, file_size = disk_path, os.path.getsize(disk_path)
+                file.file.close()
+            else:
+                try:
+                    file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+                finally:
+                    file.file.close()
+            candidates.append({
+                "index": idx,
+                "filename": filename,
+                "file_path": file_path,
+                "file_size": file_size,
+            })
+        except UploadError as e:
+            parse_result = {
+                "filename": filename,
+                "_upload_index": idx,
+                "error_info": f"解析失败: {e.error_info}",
+            }
+            _pending_add_parse_result(task_id, parse_result)
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=parse_result["error_info"],
+            )
+        except Exception as e:
+            logger.exception(f"[/upload_file_session] save failed for {filename}: {e}")
+            parse_result = {
+                "filename": filename,
+                "_upload_index": idx,
+                "error_info": f"解析失败: {e}",
+            }
+            _pending_add_parse_result(task_id, parse_result)
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=parse_result["error_info"],
+            )
+
+    if candidates:
+        asyncio.create_task(_run_upload_file_session(
+            task_id, candidates, knowledge_name, force_reprocess_set, progress_id
+        ))
+    else:
+        snapshot = _pending_snapshot(task_id) or {}
+        failed = snapshot.get("failed_files", 0)
+        _pending_finish(task_id, "error", f"解析任务失败：{failed} 个文件保存失败")
+        _progress_finish(progress_id, success=False, message=f"解析任务失败：{failed} 个文件保存失败")
+
+    return JSONResponse(content={
+        "task_id": task_id,
+        "message": "解析任务已启动",
+    })
+
+
+@app.get("/pending_ingest/{task_id}")
+async def get_pending_ingest(task_id: str):
+    """查询解析会话中已完成、可确认入库的文件。"""
+    _cleanup_stale_pending_ingest()
+    snapshot = _pending_snapshot(task_id)
+    if not snapshot:
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"任务不存在或已过期，请重新上传: {task_id}"},
+        )
+    return JSONResponse(content=snapshot)
+
+
 # ==================== 两阶段上传：确认/取消入库接口 ====================
 
 class ConfirmIngestParam(BaseModel):
@@ -3444,26 +3798,42 @@ async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] =
     _ingest_file（_ingest_lock 保护）。返回 details 与 remaining_files（剩余待处理文件）。
     """
     task_id = param.task_id.strip()
-    record = _PENDING_INGEST.get(task_id)
-    if not record:
-        return JSONResponse(
-            status_code=HTTPStatus.NOT_FOUND,
-            content={"error": f"任务不存在或已过期，请重新上传: {task_id}"},
-        )
-    knowledge_name = record["knowledge_name"]
-    all_results = record["results"]
+    with _PENDING_INGEST_LOCK:
+        record = _PENDING_INGEST.get(task_id)
+        if not record:
+            return JSONResponse(
+                status_code=HTTPStatus.NOT_FOUND,
+                content={"error": f"任务不存在或已过期，请重新上传: {task_id}"},
+            )
+        knowledge_name = record["knowledge_name"]
+        all_results = list(record.get("results", []))
+        all_files = list(record.get("files", []))
+        is_running = record.get("status") == "running"
 
-    if param.file_names:
-        target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
-        selected = [pr for pr in all_results
-                    if os.path.basename(pr.get("filename", "")) in target_set]
-        remaining = [pr for pr in all_results
-                     if os.path.basename(pr.get("filename", "")) not in target_set]
-        logger.info(f"[/confirm_ingest] task={task_id}, 指定文件 {len(selected)} 个入库, "
-                    f"剩余 {len(remaining)} 个保留待处理")
-    else:
-        selected = all_results
-        remaining = []
+        if param.file_names:
+            target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
+            selected = [pr for pr in all_results
+                        if os.path.basename(pr.get("filename", "")) in target_set]
+            remaining = [pr for pr in all_results
+                         if os.path.basename(pr.get("filename", "")) not in target_set]
+            remaining_files_preview = [
+                item for item in all_files
+                if os.path.basename(item.get("filename", "")) not in target_set
+            ]
+            logger.info(f"[/confirm_ingest] task={task_id}, 指定文件 {len(selected)} 个入库, "
+                        f"剩余 {len(remaining)} 个保留待处理, running={is_running}")
+        else:
+            selected = all_results
+            remaining = []
+            remaining_files_preview = []
+
+        record["results"] = remaining
+        record["files"] = remaining_files_preview
+        record["updated_at"] = time.time()
+        if remaining or is_running:
+            _PENDING_INGEST[task_id] = record
+        else:
+            _PENDING_INGEST.pop(task_id, None)
 
     _progress_init(
         progress_id,
@@ -3477,13 +3847,6 @@ async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] =
         ingest_result = await _ingest_file(parse_result, knowledge_name, progress_id=progress_id)
         results.append(ingest_result)
 
-    # 更新暂存：剩余文件保留（逐文件确认场景），全部处理完则删除任务
-    if remaining:
-        record["results"] = remaining
-        _PENDING_INGEST[task_id] = record
-    else:
-        _PENDING_INGEST.pop(task_id, None)
-
     success_count = sum(1 for r in results if r.get("error_info") is None)
     logger.info(f"confirm ingest finished: {success_count}/{len(results)} succeeded (task={task_id})")
     _progress_finish(
@@ -3495,6 +3858,7 @@ async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] =
         "info": f"batch ingest finished: {success_count}/{len(results)} succeeded",
         "details": results,
         "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining],
+        "task_status": "running" if is_running else "complete",
     })
 
 
@@ -3511,35 +3875,47 @@ async def cancel_ingest(param: CancelIngestParam):
     不传则丢弃全部。原始上传文件保留在磁盘，可在控制台重新配置切分参数后重新上传。
     """
     task_id = param.task_id.strip()
-    record = _PENDING_INGEST.get(task_id)
-    if not record:
-        logger.info(f"[/cancel_ingest] task={task_id} not found (already processed)")
-        return JSONResponse(content={"message": "ok", "cancelled": False,
-                                     "remaining_files": []})
+    with _PENDING_INGEST_LOCK:
+        record = _PENDING_INGEST.get(task_id)
+        if not record:
+            logger.info(f"[/cancel_ingest] task={task_id} not found (already processed)")
+            return JSONResponse(content={"message": "ok", "cancelled": False,
+                                         "remaining_files": []})
 
-    all_results = record["results"]
-    if param.file_names:
-        target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
-        dropped = [pr for pr in all_results
-                   if os.path.basename(pr.get("filename", "")) in target_set]
-        remaining = [pr for pr in all_results
-                     if os.path.basename(pr.get("filename", "")) not in target_set]
-        logger.info(f"[/cancel_ingest] task={task_id}, 丢弃 {len(dropped)} 个文件, "
-                    f"剩余 {len(remaining)} 个保留")
-    else:
-        dropped = all_results
-        remaining = []
-        logger.info(f"[/cancel_ingest] task={task_id} cancelled, dropped "
-                    f"{len(dropped)} parsed file(s)")
+        all_results = list(record.get("results", []))
+        all_files = list(record.get("files", []))
+        is_running = record.get("status") == "running"
+        if param.file_names:
+            target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
+            dropped = [pr for pr in all_results
+                       if os.path.basename(pr.get("filename", "")) in target_set]
+            remaining = [pr for pr in all_results
+                         if os.path.basename(pr.get("filename", "")) not in target_set]
+            remaining_files_preview = [
+                item for item in all_files
+                if os.path.basename(item.get("filename", "")) not in target_set
+            ]
+            logger.info(f"[/cancel_ingest] task={task_id}, 丢弃 {len(dropped)} 个文件, "
+                        f"剩余 {len(remaining)} 个保留, running={is_running}")
+        else:
+            dropped = all_results
+            remaining = []
+            remaining_files_preview = []
+            is_running = False
+            logger.info(f"[/cancel_ingest] task={task_id} cancelled, dropped "
+                        f"{len(dropped)} parsed file(s)")
 
-    if remaining:
-        record["results"] = remaining
-        _PENDING_INGEST[task_id] = record
-    else:
-        _PENDING_INGEST.pop(task_id, None)
+        if param.file_names and (remaining or is_running):
+            record["results"] = remaining
+            record["files"] = remaining_files_preview
+            record["updated_at"] = time.time()
+            _PENDING_INGEST[task_id] = record
+        else:
+            _PENDING_INGEST.pop(task_id, None)
 
     return JSONResponse(content={"message": "ok", "cancelled": True,
-                                 "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining]})
+                                 "remaining_files": [os.path.basename(r.get("filename", "")) for r in remaining],
+                                 "task_status": "running" if is_running else "complete"})
 
 
 class RetrievalParam(BaseModel):
