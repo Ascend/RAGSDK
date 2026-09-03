@@ -319,19 +319,26 @@ class MultiTEIReranker:
         return result
 
 
+def _resolve_tei_instances(config: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """按现有优先级解析并筛选 TEI 服务实例配置。"""
+    # 优先使用非空实例列表，否则依次使用地址列表或单个地址。
+    instances = config.get("instances") or [{
+        "url": url,
+        "model_name": config.get("model_name", ""),
+        "token": config.get("token", ""),
+    } for url in (config.get("urls") or ([config.get("url")] if config.get("url") else []))]
+    # 仅筛选，不补写实例模型名；筛选为空时也不再回退到其他地址配置。
+    return [
+        item for item in instances
+        if item.get("url") and (item.get("model_name") or config.get("model_name"))
+    ]
+
+
 # 获取向量模型对象
 def get_embedding():
     # 初始化embedding客户端对象
     emb_cfg = _config_manager.get_embedding_config()
-    instances = emb_cfg.get("instances") or [{
-        "url": url,
-        "model_name": emb_cfg.get("model_name", ""),
-        "token": emb_cfg.get("token", ""),
-    } for url in (emb_cfg.get("urls") or ([emb_cfg.get("url")] if emb_cfg.get("url") else []))]
-    instances = [
-        item for item in instances
-        if item.get("url") and (item.get("model_name") or emb_cfg.get("model_name"))
-    ]
+    instances = _resolve_tei_instances(emb_cfg)
     _log_config_if_changed("Embedding 配置生效",
                            {"instances": [
                                {"url": item.get("url"), "model_name": item.get("model_name")}
@@ -364,15 +371,7 @@ def get_embedding_dim():
 def get_reranker():
     # 初始化embedding客户端对象
     rerank_cfg = _config_manager.get_reranker_config()
-    instances = rerank_cfg.get("instances") or [{
-        "url": url,
-        "model_name": rerank_cfg.get("model_name", ""),
-        "token": rerank_cfg.get("token", ""),
-    } for url in (rerank_cfg.get("urls") or ([rerank_cfg.get("url")] if rerank_cfg.get("url") else []))]
-    instances = [
-        item for item in instances
-        if item.get("url") and (item.get("model_name") or rerank_cfg.get("model_name"))
-    ]
+    instances = _resolve_tei_instances(rerank_cfg)
     _log_config_if_changed("Reranker 配置生效",
                            {"instances": [
                                {"url": item.get("url"), "model_name": item.get("model_name")}
@@ -4020,37 +4019,33 @@ async def test_query_llm(param: TestQueryLLMParam):
     """
     try:
         if not param.service_url or not param.model_name:
-            return JSONResponse(content={
-                "success": False,
-                "message": "请先填写服务URL与模型名称",
-            })
+            return _test_response(False, "请先填写服务URL与模型名称")
         service_url = normalize_service_url(param.service_url, "/v1/chat/completions")
         logger.info(f"[test_query_llm] request service_url={service_url}, model={param.model_name}")
-        llm = Text2TextLLM(
-            base_url=service_url,
-            model_name=param.model_name,
-            token=param.token or _get_global_token(),
-            client_param=ClientParam(timeout=15, use_http=True),
-            llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
-        )
-        resp = llm.chat("ping", llm_config=llm.llm_config)
-        if resp:
-            return JSONResponse(content={
-                "success": True,
-                "message": f"连接成功，模型已响应（{len(resp)} 字符）",
-            })
-        return JSONResponse(content={
-            "success": False,
-            "message": "服务可达但模型无响应，请检查模型名称、token 与接口路径",
-        })
+        return _test_llm_connection(service_url, param.model_name, param.token)
     except Exception as e:
         logger.error(f"test query llm failed: {e}")
-        return JSONResponse(content={"success": False, "message": f"连接失败: {str(e)[:200]}"})
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
 
 
 def _test_response(success: bool, message: str) -> JSONResponse:
     """测试连接接口的统一响应包装：{"success": bool, "message": str}。"""
     return JSONResponse(content={"success": success, "message": message})
+
+
+def _test_llm_connection(url: str, model_name: str, token: Optional[str]) -> JSONResponse:
+    """使用已规范化的地址发送最小模型请求，异常交由调用接口处理。"""
+    llm = Text2TextLLM(
+        base_url=url,
+        model_name=model_name,
+        token=token or _get_global_token(),
+        client_param=ClientParam(timeout=15, use_http=True),
+        llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
+    )
+    resp = llm.chat("ping", llm_config=llm.llm_config)
+    if resp:
+        return _test_response(True, f"连接成功，模型已响应（{len(resp)} 字符）")
+    return _test_response(False, "服务可达但模型无响应，请检查模型名称、token 与接口路径")
 
 
 class TestLlmParam(BaseModel):
@@ -4068,17 +4063,7 @@ async def test_llm(param: TestLlmParam):
             return _test_response(False, "请先填写服务URL与模型名称")
         base_url = normalize_service_url(param.base_url, "/v1/chat/completions")
         logger.info(f"[test_llm] request base_url={base_url}, model={param.model_name}")
-        llm = Text2TextLLM(
-            base_url=base_url,
-            model_name=param.model_name,
-            token=param.token or _get_global_token(),
-            client_param=ClientParam(timeout=15, use_http=True),
-            llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
-        )
-        resp = llm.chat("ping", llm_config=llm.llm_config)
-        if resp:
-            return _test_response(True, f"连接成功，模型已响应（{len(resp)} 字符）")
-        return _test_response(False, "服务可达但模型无响应，请检查模型名称、token 与接口路径")
+        return _test_llm_connection(base_url, param.model_name, param.token)
     except Exception as e:
         logger.error(f"test llm failed: {e}")
         return _test_response(False, f"连接失败: {str(e)[:200]}")
