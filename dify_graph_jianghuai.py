@@ -845,11 +845,11 @@ def _get_multimodal_config():
 
 
 def _check_multimodal_needed(file_path):
-    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片、音频及视频格式）。
+    """判断文件是否需要多模态解析（支持 PDF、PPTX、DOCX、XLS、XLSX、图片、音频及视频）。
 
-    注意：.xls / .xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
-    改由 get_loader_mng 的 XlsLoader/XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
-    数据行切分（每片为合法子表格），再走后续入库流程。
+    .xls / .xlsx 与 PDF 等文档共用 MinerU → MarkdownLoader → MarkdownTextSplitter
+    链路，保留表格行和表头。未启用多模态或解析失败时仍可回退本地 Excel Loader；
+    .csv 继续使用 CsvLoader + MarkdownTableSplitter。
 
     音频文件不受 multimodal.enabled 总开关约束：是否解析由音频解析配置
     （audio.enabled）单独控制，未启用时在音频分支给出明确错误提示。
@@ -860,7 +860,7 @@ def _check_multimodal_needed(file_path):
     if not mm_cfg.get("enabled", False):
         return False
     multimodal_exts = {
-        ".pdf", ".pptx", ".docx",
+        ".pdf", ".pptx", ".docx", ".xls", ".xlsx",
         ".jpg", ".jpeg", ".png",
         ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     }
@@ -880,13 +880,13 @@ VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm"}
 AUDIO_EXTENSIONS = {".aac", ".acc", ".mp3", ".wav"}
 
 # 多模态解析后入库文档名变为 {stem}.md 的文件类型（与 _process_multimodal_upload
-# 的转换规则一致：pdf/pptx/docx 走 MinerU、图片走 md 路径、音频走 ASR 转写稿）。
-# 图片还可能在解析失败时降级为 ImageLoader（按原文件名入库），因此图片查重需双候选。
-MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".jpg", ".jpeg", ".png",
+# 的转换规则一致：pdf/pptx/docx/xls/xlsx 走 MinerU、图片走 md 路径、音频走 ASR 转写稿）。
+# 图片和 Excel 还可能按原文件名入库，查重时需兼容原文件名与 md 文件名。
+MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".xls", ".xlsx", ".jpg", ".jpeg", ".png",
                         ".aac", ".acc", ".mp3", ".wav"}
 
-# 可合并进入一次 MinerU batch 的文档类型。图片、音频、视频和表格仍走原链路。
-MINERU_BATCH_EXTENSIONS = {".pdf", ".pptx", ".docx"}
+# 可合并进入一次 MinerU batch 的文档类型。图片、音频、视频和 CSV 仍走原链路。
+MINERU_BATCH_EXTENSIONS = {".pdf", ".pptx", ".docx", ".xls", ".xlsx"}
 
 
 def _is_audio_file(file_path):
@@ -2459,7 +2459,7 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         else:
             file_path, docs = await _process_multimodal_upload(file_path, file_size)
         file_obj = Path(file_path)
-        # 判断是否为多模态转换生成的 md（pdf/pptx/docx/图片/音频 → {stem}.md）：
+        # 判断是否为多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频 → {stem}.md）：
         # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
         converted_md = (
             Path(file_path).suffix.lower() == ".md"
@@ -3131,7 +3131,7 @@ def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
     """根据文件类型加载并切分文档，返回 Document 列表。
 
     Args:
-        converted_md: True 表示该 .md 由多模态解析转换生成（pdf/pptx/docx/图片/音频
+        converted_md: True 表示该 .md 由多模态解析转换生成（pdf/pptx/docx/xls/xlsx/图片/音频
             经 MinerU/ASR 转写而来）。这类文件使用「通用文档」组的切分参数（与界面
             默认分组一致），避免用户配置「通用文档」chunk_size 后对 PDF 等不生效；
             直接上传的 .md 仍使用「Markdown」组参数。
@@ -3150,7 +3150,7 @@ def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
                 f"converted_md={converted_md}")
     loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
     if converted_md:
-        # 多模态转换生成的 md（pdf/pptx/docx/图片/音频）：切分参数取自「通用文档」组，
+        # 多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频）：切分参数取自「通用文档」组，
         # 与界面默认分组对齐（MarkdownTextSplitter 保留标题结构，参数受通用文档组控制）
         general_cfg = _config_manager.load_chunk_config().get("通用文档", {})
         _conv_chunk_size = int(general_cfg.get("chunk_size", 200))
@@ -4470,13 +4470,13 @@ async def check_files_exist(param: CheckFilesExistParam):
             disk_size_actual = os.path.getsize(disk_path)
             disk_size_match = (disk_size_actual == item.size)
 
-        # 入库文档名可能与原始文件名不同：多模态解析后为 {stem}.md（pdf/pptx/docx/音频），
-        # 图片可能走 md 路径或 ImageLoader 降级（原文件名），txt/md/csv/xlsx/视频为原文件名。
+        # 入库文档名可能与原始文件名不同：多模态解析后为 {stem}.md（pdf/pptx/docx/xls/xlsx/音频），
+        # 图片和 Excel 兼容本地 Loader 入库的原文件名（含历史记录）；txt/md/csv/视频为原文件名。
         # 按类型推断候选名逐一查询知识库，避免 db 维度判定失效。
         ext = Path(filename).suffix.lower()
         if ext in MD_INGEST_EXTENSIONS:
             md_candidate = Path(filename).stem + ".md"
-            if ext in IMAGE_EXTENSIONS:
+            if ext in IMAGE_EXTENSIONS or ext in {".xls", ".xlsx"}:
                 ingest_candidates = [filename, md_candidate]
             else:
                 ingest_candidates = [md_candidate]

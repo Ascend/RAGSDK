@@ -67,10 +67,10 @@
 
 | 环节 | 现状实现 | 关键代码/机制 |
 | --- | --- | --- |
-| 入口判定 | `_check_multimodal_needed()` 判定文件是否走多模态：`.pdf/.pptx/.docx/图片/视频` 受 `multimodal.enabled` 总开关控制；`xlsx/csv` 显式剔除（走表格切分）；音频走 `audio.enabled` 独立开关 | `_check_multimodal_needed`、`AUDIO_EXTENSIONS`、`MD_INGEST_EXTENSIONS` |
+| 入口判定 | `_check_multimodal_needed()` 判定文件是否走多模态：`.pdf/.pptx/.docx/.xls/.xlsx/图片/视频` 受 `multimodal.enabled` 总开关控制；XLS/XLSX 纳入 MinerU 单文件及批量解析，CSV 保持本地表格切分；音频走 `audio.enabled` 独立开关 | `_check_multimodal_needed`、`AUDIO_EXTENSIONS`、`MD_INGEST_EXTENSIONS`、`MINERU_BATCH_EXTENSIONS` |
 | 多模态解析 | `_process_multimodal_upload()` 按类型分流：视频→`_process_video_to_documents()`（信号量限流并发）；音频→ASR 转写落盘 `{stem}.md`；图片→`image_parser` 配置分流（默认 mineru，失败降级 VLM，再降级 ImageLoader base64）；文档→`MultimodalPrepare.extract()`（`asyncio.to_thread` 异步化，per-file 临时目录隔离，按文件名匹配输出 .md） | `_process_multimodal_upload`、`_process_image_to_md`、`_process_image_via_mineru`、`_process_audio_to_documents` |
 | 后处理清洗 | VLM 输出清洗：HTML 表格转 Markdown、剥离思维链过程文字 | `_html_table_to_markdown`、`_strip_chain_of_thought` |
-| 切分 | `_load_and_split_documents(converted_md)`：转换 .md 走「通用文档」组参数（`MarkdownTextSplitter`）；直传 .md 走「Markdown」组；csv/xlsx 走「CSV」组 | `_parse_file_from_disk` 的 converted_md 判定 |
+| 切分 | `_load_and_split_documents(converted_md)`：转换 .md（含 XLS/XLSX）走「通用文档」组参数（`MarkdownTextSplitter`，完整表格行切分并重复表头）；直传 .md 走「Markdown」组；CSV 及回退本地 Loader 的 XLS/XLSX 走「CSV」组 | `_parse_file_from_disk` 的 converted_md 判定 |
 | 入库 | `_ingest_file()`：embedding 分 8 文本/批（规避响应超限）→ `knowledge_db.add_file()` 单次调用 → `pipeline.build_graph(triple_instructions=...)` 抽取三元组并入图 | `_do_ingest`、`init_global_pipeline`、`get_pipeline` |
 | 检索回答 | `/graph_query`、`/normal_query`、`/fusion_query` 三路检索，Reranker 不可达时回退全部召回片段，回答模型可独立配置 | `_fallback_contexts`、`_query_llm_answer` |
 | 测试连通 | `/test_vlm`、`/test_mineru`、`/test_audio`、`/test_llm`、`/test_embedding`、`/test_reranker`、`/test_query_llm` 七类连接测试 | OpenAI 兼容 `/v1/models` 探测、`/openapi.json` 探测 |
@@ -206,11 +206,11 @@ __all__ = [
 stateDiagram-v2
     [*] --> 上传落盘: /upload_file（白名单/SecDirCheck/压缩包递归解压）
     上传落盘 --> 类型判定: _check_multimodal_needed
-    类型判定 --> 文档分支: pdf/pptx/docx 且 multimodal.enabled
+    类型判定 --> 文档分支: pdf/pptx/docx/xls/xlsx 且 multimodal.enabled
     类型判定 --> 图片分支: jpg/jpeg/png 且 multimodal.enabled
     类型判定 --> 音频分支: mp3/wav/aac/acc 且 audio.enabled
     类型判定 --> 视频分支: mp4/avi/mov/mkv/flv/wmv/webm
-    类型判定 --> 常规分支: txt/md/csv/xlsx 等
+    类型判定 --> 常规分支: txt/md/csv 等
 
     文档分支 --> 解析: MultimodalPrepare.extract，per-file 临时目录
     图片分支 --> 解析: MinerU 优先，失败降级 VLM
@@ -231,7 +231,7 @@ stateDiagram-v2
 
 | 分支 | 编排要点 | 容错与降级 |
 | --- | --- | --- |
-| **文档**（pdf/pptx/docx） | 每次上传使用独享临时目录 `output_folder/parse_{uuid8}` 隔离并发；`extract()` 内完成解析→Caption→校验→合并；按 `{stem}.md` 文件名匹配输出（未命中按 mtime 取最新）；产物拷回持久目录后清理临时目录 | 解析异常或无产物降级常规 Loader 路径；`finally` 保证临时目录清理，防 `SecDirCheck` 文件数超限 |
+| **文档**（pdf/pptx/docx/xls/xlsx） | 每次上传使用独享临时目录 `output_folder/parse_{uuid8}` 隔离并发；`extract()` 内完成解析→Caption→校验→合并；按 `{stem}.md` 文件名匹配输出（未命中按 mtime 取最新）；产物拷回持久目录后清理临时目录 | 解析异常或无产物降级常规 Loader 路径；`finally` 保证临时目录清理，防 `SecDirCheck` 文件数超限 |
 | **图片** | 走 `image_parser` 配置分流：MinerU 直出 md；VLM 多轮（init_prompt → fine_prompt）描述经清洗（HTML 表格转 Markdown、剥离思维链）后写 `{stem}.md` | MinerU 失败降级 VLM，VLM 失败降级 `ImageLoader` base64 入库，三级降级保证不丢文件 |
 | **音频** | `AudioLoader + AudioTextLLM` ASR 转写，每批 `chat()` 后立即清洗标签污染，落盘 `{stem}.md` 复用常规切分入库 | 转写为空或超限返回 400 明确报错，提示检查音频服务配置 |
 | **视频** | 视频服务并发信号量限流（默认上限拒绝新任务并提示稍后重试），分段抽帧后产出多模态 Document 列表直出（跳过后端 Loader） | 服务超时返回 502 提示重试；无有效内容返回 400 |
@@ -240,7 +240,7 @@ stateDiagram-v2
 
 - 切分后的片段经 `_ingest_file()` 批量嵌入（**8 文本/批**，规避 embedding 响应体积超限）后 `knowledge_db.add_file()` 单次入库（文档索引、向量、元数据一次写入）。
 - 图谱侧 `pipeline.build_graph(triple_instructions=...)` 执行实体/事件三元组抽取（指令由自定义 Prompt 面板驱动，`applied_prompts` 为空时回退 SDK 默认模板），结果入 `GraphStore`（NetworkX / OpenGauss）。
-- 多模态产物以 **`{stem}.md` 入库名** 统一记录（`MD_INGEST_EXTENSIONS` 覆盖 pdf/pptx/docx/图片/音频），文件查重以入库记录为准。
+- 多模态产物以 **`{stem}.md` 入库名** 统一记录（`MD_INGEST_EXTENSIONS` 覆盖 pdf/pptx/docx/xls/xlsx/图片/音频），文件查重以入库记录为准；Excel 同时查询原文件名，兼容历史及本地 Loader 降级入库记录。
 
 ### 3.4 Demo 前后端交互流程（前端侧）
 
@@ -410,7 +410,7 @@ sequenceDiagram
 | **多模态模块** | `mx_rag/graphrag/multimodal/`，提供文档解析、图片描述生成、描述质量校验、VLM 推理的 SDK 组件集合 |
 | **MultimodalPrepare** | 多模态抽取器，对外编排入口，`extract(file_list)` 串起解析→Caption→校验→合并全流程 |
 | **MultimodalConfig** | 多模态配置数据类，承载 MinerU/VLM/校验/输出目录等全部配置字段 |
-| **MinerU** | 文档解析引擎（服务化，需用户配置服务地址），PDF/Word/PPTX → Markdown + 图片 |
+| **MinerU** | 文档解析引擎（服务化，需用户配置服务地址），PDF/Word/PPTX/XLS/XLSX → Markdown + 图片 |
 | **VLM** | 视觉语言模型（如 qwen3-vl-8b），图片语义描述生成；服务模式走 OpenAI 兼容 `/v1/chat/completions` |
 | **Caption** | 图片语义描述文本，由 VLM 生成、经校验过滤后合并进 Markdown |
 | **ASR** | 自动语音识别（Qwen3-ASR-1.7B 等），音频文件转写为文本 |

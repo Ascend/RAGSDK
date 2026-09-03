@@ -2408,7 +2408,7 @@ with st.sidebar:
 
         mm = st.session_state.get("mm_config", {})
         st.caption("多模态解析默认启用；服务未配置或解析失败时自动 fallback 到普通解析。")
-        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/图片的统一解析，输出为 Markdown")
+        st.caption("文档解析（MinerU）— 负责 PDF/Word/PPTX/XLS/XLSX/图片的统一解析，输出为 Markdown")
         normalized_parser_servers = _render_url_instances(
             label="MinerU",
             urls_key="mm_parser_servers",
@@ -2661,8 +2661,9 @@ with st.sidebar:
 
         cc = st.session_state.get("chunk_config", {})
         # 分组归属提示：各文件类型的切分参数实际由对应分组控制（修改前先确认所选分组）
-        st.caption("文件类型分组：通用文档（txt / PDF / PPTX / DOCX / 音频转写稿）、"
-                   "Markdown（直接上传的 md）、CSV（csv/xls/xlsx，表格按行聚合切分）")
+        st.caption("文件类型分组：通用文档（txt / PDF / PPTX / DOCX / XLS / XLSX / 音频转写稿）、"
+                   "Markdown（直接上传的 md）、CSV（csv，表格按行聚合切分）。"
+                   "XLS/XLSX 经 MinerU 解析后使用通用文档参数；回退本地解析时使用 CSV 参数。")
         file_type = st.selectbox("文件类型", ["通用文档", "Markdown", "CSV"], key=f"chunk_ft_{_cfg_ver}")
         group = cc.get(file_type, {})
         # key 带分组后缀：切换分组时输入框跟随显示该组配置（Streamlit widget state
