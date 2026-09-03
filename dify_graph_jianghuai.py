@@ -534,8 +534,9 @@ def get_all_vector_store(knowledge_name: str):
     get_graph_node_vector_store(knowledge_name)
     get_graph_concept_vector_store(knowledge_name)
 
-# 获取文档加载器，和切分器
+# 获取文档加载器和切分器
 def get_loader_mng():
+    """按文件类型注册加载器，并使用当前配置注册三组文档切分器。"""
     # 初始化文档加载切分管理器
     loader_mng = LoaderMng()
     # 从配置管理器加载用户自定义切分参数
@@ -543,50 +544,57 @@ def get_loader_mng():
     # 打印实际生效的文档切分参数（变化时打印一次），便于测试时确认「文档切分」面板已生效
     _log_config_if_changed("文档切分配置生效", chunk_config)
 
-    # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
-    # 接口类自定义实现文档解析功能
-    loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
-    loader_mng.register_loader(loader_class=MarkdownLoader, file_types=[".md"])
-    loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
-    loader_mng.register_loader(loader_class=XlsLoader, file_types=[".xls"])
-    loader_mng.register_loader(loader_class=XlsxLoader, file_types=[".xlsx"])
-    loader_mng.register_loader(loader_class=CsvLoader, file_types=[".csv"])
-    loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
-    loader_mng.register_loader(loader_class=PowerPointLoader, file_types=[".pptx"])
+    # 按原顺序注册，集中维护文件类型与加载器的对应关系。
+    loader_registrations = (
+        (TextLoader, [".txt"]),
+        (MarkdownLoader, [".md"]),
+        (DocxLoader, [".docx"]),
+        (XlsLoader, [".xls"]),
+        (XlsxLoader, [".xlsx"]),
+        (CsvLoader, [".csv"]),
+        (PdfLoader, [".pdf"]),
+        (PowerPointLoader, [".pptx"]),
+        # 图片解析失败时，以原图的 base64 内容降级入库，不注册切分器。
+        (ImageLoader, [".jpg", ".jpeg", ".png"]),
+    )
+    for loader_class, file_types in loader_registrations:
+        loader_mng.register_loader(loader_class=loader_class, file_types=file_types)
 
-    # 图片 Loader（VLM 解析失败时的降级路径，以 base64 形式存储原图）
-    loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
-
-    # 注册文档切分器，可自定义实现langchain_text_splitters.base.TextSplitter基类对文档进行切分
-    # 通用文档切分器
+    # 通用文档：保留句子分隔规则和按字符计算长度的方式。
     general_cfg = chunk_config.get("通用文档", {})
-    loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
-                                 file_types=[".docx", ".txt", ".pdf",  ".pptx"],
-                                 splitter_params={"separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
-                                                    "chunk_size": general_cfg.get("chunk_size", 50),
-                                                    "chunk_overlap": general_cfg.get("chunk_overlap", 0),
-                                                    "length_function": len,
-                                                    "is_separator_regex": general_cfg.get("is_separator_regex", True)
-                                                  }
-                                 )
-    # Markdown 切分器
+    loader_mng.register_splitter(
+        splitter_class=CharacterTextSplitter,
+        file_types=[".docx", ".txt", ".pdf", ".pptx"],
+        splitter_params={
+            "separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
+            "chunk_size": general_cfg.get("chunk_size", 50),
+            "chunk_overlap": general_cfg.get("chunk_overlap", 0),
+            "length_function": len,
+            "is_separator_regex": general_cfg.get("is_separator_regex", True),
+        },
+    )
+
+    # Markdown：使用独立配置，保留文档标题和结构。
     md_cfg = chunk_config.get("Markdown", {})
-    loader_mng.register_splitter(splitter_class=MarkdownTextSplitter,
-                                 file_types=[".md"],
-                                 splitter_params={
-                                                    "chunk_size": md_cfg.get("chunk_size", 200),
-                                                    "chunk_overlap": md_cfg.get("chunk_overlap", 50),
-                                                  }
-                                 )
-    # CSV XLS XLSX 切分器
+    loader_mng.register_splitter(
+        splitter_class=MarkdownTextSplitter,
+        file_types=[".md"],
+        splitter_params={
+            "chunk_size": md_cfg.get("chunk_size", 200),
+            "chunk_overlap": md_cfg.get("chunk_overlap", 50),
+        },
+    )
+
+    # 表格：CSV、XLS、XLSX 共用 CSV 配置和表格切分器。
     csv_cfg = chunk_config.get("CSV", {})
-    loader_mng.register_splitter(splitter_class=MarkdownTableSplitter,
-                                 file_types=[".csv", ".xls", ".xlsx"],
-                                 splitter_params={
-                                                    "chunk_size": csv_cfg.get("chunk_size", 500),
-                                                    "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
-                                                  }
-                                 )
+    loader_mng.register_splitter(
+        splitter_class=MarkdownTableSplitter,
+        file_types=[".csv", ".xls", ".xlsx"],
+        splitter_params={
+            "chunk_size": csv_cfg.get("chunk_size", 500),
+            "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
+        },
+    )
     return loader_mng
 
 
