@@ -3791,6 +3791,33 @@ async def get_pending_ingest(task_id: str):
 
 # ==================== 两阶段上传：确认/取消入库接口 ====================
 
+
+def _partition_pending_files(
+        all_results: List[dict],
+        all_files: List[dict],
+        file_names: List[str],
+) -> tuple:
+    """按文件名划分选中的解析结果、剩余结果和剩余文件预览。"""
+    target_set = {
+        os.path.basename(name.strip())
+        for name in file_names
+        if name.strip()
+    }
+    selected = [
+        result for result in all_results
+        if os.path.basename(result.get("filename", "")) in target_set
+    ]
+    remaining = [
+        result for result in all_results
+        if os.path.basename(result.get("filename", "")) not in target_set
+    ]
+    remaining_files_preview = [
+        item for item in all_files
+        if os.path.basename(item.get("filename", "")) not in target_set
+    ]
+    return selected, remaining, remaining_files_preview
+
+
 class ConfirmIngestParam(BaseModel):
     task_id: str
     file_names: Optional[List[str]] = None
@@ -3818,15 +3845,9 @@ async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] =
         is_running = record.get("status") == "running"
 
         if param.file_names:
-            target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
-            selected = [pr for pr in all_results
-                        if os.path.basename(pr.get("filename", "")) in target_set]
-            remaining = [pr for pr in all_results
-                         if os.path.basename(pr.get("filename", "")) not in target_set]
-            remaining_files_preview = [
-                item for item in all_files
-                if os.path.basename(item.get("filename", "")) not in target_set
-            ]
+            selected, remaining, remaining_files_preview = _partition_pending_files(
+                all_results, all_files, param.file_names
+            )
             logger.info(f"[/confirm_ingest] task={task_id}, 指定文件 {len(selected)} 个入库, "
                         f"剩余 {len(remaining)} 个保留待处理, running={is_running}")
         else:
@@ -3893,15 +3914,9 @@ async def cancel_ingest(param: CancelIngestParam):
         all_files = list(record.get("files", []))
         is_running = record.get("status") == "running"
         if param.file_names:
-            target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
-            dropped = [pr for pr in all_results
-                       if os.path.basename(pr.get("filename", "")) in target_set]
-            remaining = [pr for pr in all_results
-                         if os.path.basename(pr.get("filename", "")) not in target_set]
-            remaining_files_preview = [
-                item for item in all_files
-                if os.path.basename(item.get("filename", "")) not in target_set
-            ]
+            dropped, remaining, remaining_files_preview = _partition_pending_files(
+                all_results, all_files, param.file_names
+            )
             logger.info(f"[/cancel_ingest] task={task_id}, 丢弃 {len(dropped)} 个文件, "
                         f"剩余 {len(remaining)} 个保留, running={is_running}")
         else:
@@ -4246,6 +4261,21 @@ def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str
     return [(c, 0.0) for c in raw_chunks]
 
 
+def _rerank_contexts(query: str, chunks: List[str], top_k: int,
+                     score_threshold: float, mode: str) -> list:
+    """重排召回片段并按阈值筛选；空分数时沿用全部片段回退规则。"""
+    reranker = get_reranker()
+    scores = reranker.rerank(query, chunks)
+    final_contexts = []
+    for idx, score in enumerate(scores):
+        if score >= score_threshold:
+            final_contexts.append((chunks[idx], score))
+
+    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
+    # 回退在截取之后执行：空分数保留全部召回片段，不受 top_k 限制。
+    return _fallback_contexts(final_contexts, chunks, scores, mode)
+
+
 @app.post("/graph_query")
 async def retrieve(arg: RetrievalParam):
     logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
@@ -4269,16 +4299,7 @@ async def retrieve(arg: RetrievalParam):
                                                  entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     graph_chunks = [info['content'] for info in sub_graph['chunks']]
-    reranker = get_reranker()
-    scores = reranker.rerank(arg.query, graph_chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((graph_chunks[idx], score))
-
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, graph_chunks, scores, "graph_query")
+    final_contexts = _rerank_contexts(arg.query, graph_chunks, top_k, score_threshold, "graph_query")
     logger.info(f"---------------raw_chunks:{len(graph_chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -4306,15 +4327,7 @@ async def retrieve(arg: RetrievalParam):
     chunks = [doc.page_content for doc in q_docs]
     chunks = list(set(chunks))
 
-    reranker = get_reranker()
-    scores = reranker.rerank(arg.query, chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((chunks[idx], score))
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, chunks, scores, "normal_query")
+    final_contexts = _rerank_contexts(arg.query, chunks, top_k, score_threshold, "normal_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -4363,16 +4376,7 @@ async def retrieve(arg: RetrievalParam):
     chunks = graph_chunks + [doc.page_content for doc in q_docs]
     chunks = list(set(chunks))
 
-    reranker = get_reranker()
-    scores = reranker.rerank(arg.query, chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((chunks[idx], score))
-
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, chunks, scores, "fusion_query")
+    final_contexts = _rerank_contexts(arg.query, chunks, top_k, score_threshold, "fusion_query")
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
