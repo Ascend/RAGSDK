@@ -10,7 +10,6 @@ import threading
 import queue
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from collections import defaultdict
 from dataclasses import dataclass, field
 
 from paddle.base import libpaddle
@@ -26,18 +25,15 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 from pymilvus import MilvusClient, DataType
 
-from mx_rag.document.splitter import MarkdownTextSplitter, MarkdownTableSplitter
 from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
 from mx_rag.retrievers import FullTextRetriever, Retriever
 from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
 from sqlalchemy import URL, create_engine
 
 from mx_rag.embedding.service import TEIEmbedding
-from langchain_community.document_loaders import TextLoader
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
-from mx_rag.document import LoaderMng
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from mx_rag.reranker.service import TEIReranker
 from mx_rag.utils import ClientParam
 from mx_rag.llm import LLMParameterConfig, Text2TextLLM, AudioTextLLM
@@ -46,12 +42,18 @@ from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file, MB
-from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
-    XlsLoader, XlsxLoader, PdfLoader, AudioLoader
+from mx_rag.document.loader import AudioLoader
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB
-from mx_rag.graphrag.config_manager import ConfigManager, normalize_service_url, \
+from mx_rag.graphrag.config_manager import normalize_service_url, \
     QUERY_ENTITY_EXACT_PROMPT_DEFAULT, TEXT_RAG_TEMPLATE_DEFAULT
+
+from jianghuai_app.ingest import _partition_pending_files
+from jianghuai_app.model_clients import _resolve_tei_instances
+from jianghuai_app.subgraphs import (
+    _load_subgraphs_from_directory,
+    _collect_subgraphs_from_main_graph,
+)
 
 import sys
 
@@ -82,24 +84,20 @@ logger.success("start to run the server")
 
 # --------------------------- 配置 ---------------------------
 # --------------------------- 配置管理器（热更新支持） ---------------------------
-WORK_DIR = os.environ.get("RAGSDK_WORK_DIR", "./data")
-_config_manager = ConfigManager(work_dir=WORK_DIR)
-
-
-def _get_app_config() -> Dict[str, Any]:
-    return _config_manager.get_app_config()
-
-
-def _get_global_token() -> str:
-    return _get_app_config().get("token", "")
-
-
-def _get_opengauss_config() -> Dict[str, str]:
-    return _get_app_config().get("opengauss", {})
-
-
-def _get_milvus_url() -> str:
-    return _get_app_config().get("milvus", {}).get("url", "./data/milvus.db")
+# 此导入会创建共享配置管理器，必须放在日志配置之后、应用创建之前。
+from jianghuai_app.runtime import (
+    WORK_DIR,
+    _config_manager,
+    _get_app_config,
+    _get_global_token,
+    _get_opengauss_config,
+    _get_milvus_url,
+    _last_logged_config,
+    _log_config_if_changed,
+)
+# 连接测试依赖共享配置，须在 runtime 初始化之后导入。
+from jianghuai_app.model_checks import _test_response, _test_llm_connection
+from jianghuai_app.documents import get_loader_mng, _load_and_split_documents
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -111,17 +109,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-# 配置生效日志：仅在配置值变化时打印一次（避免高频调用（如每次检索构建 embedding/reranker）刷屏）
-_last_logged_config: Dict[str, Any] = {}
-
-
-def _log_config_if_changed(tag: str, cfg_dict: Any) -> None:
-    """配置值变化时打印一次生效日志，便于测试时确认控制台修改已真正生效。"""
-    if _last_logged_config.get(tag) != cfg_dict:
-        _last_logged_config[tag] = cfg_dict
-        logger.info(f"[{tag}] {json.dumps(cfg_dict, ensure_ascii=False)}")
 
 
 @app.get("/task_progress/{progress_id}")
@@ -317,21 +304,6 @@ class MultiTEIReranker:
             logger.error(f"multi reranker failed, fallback to empty scores: {e}")
             return []
         return result
-
-
-def _resolve_tei_instances(config: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """按现有优先级解析并筛选 TEI 服务实例配置。"""
-    # 优先使用非空实例列表，否则依次使用地址列表或单个地址。
-    instances = config.get("instances") or [{
-        "url": url,
-        "model_name": config.get("model_name", ""),
-        "token": config.get("token", ""),
-    } for url in (config.get("urls") or ([config.get("url")] if config.get("url") else []))]
-    # 仅筛选，不补写实例模型名；筛选为空时也不再回退到其他地址配置。
-    return [
-        item for item in instances
-        if item.get("url") and (item.get("model_name") or config.get("model_name"))
-    ]
 
 
 # 获取向量模型对象
@@ -532,70 +504,6 @@ def get_all_vector_store(knowledge_name: str):
     get_graph_chunk_vector_store(knowledge_name)
     get_graph_node_vector_store(knowledge_name)
     get_graph_concept_vector_store(knowledge_name)
-
-# 获取文档加载器和切分器
-def get_loader_mng():
-    """按文件类型注册加载器，并使用当前配置注册三组文档切分器。"""
-    # 初始化文档加载切分管理器
-    loader_mng = LoaderMng()
-    # 从配置管理器加载用户自定义切分参数
-    chunk_config = _config_manager.load_chunk_config()
-    # 打印实际生效的文档切分参数（变化时打印一次），便于测试时确认「文档切分」面板已生效
-    _log_config_if_changed("文档切分配置生效", chunk_config)
-
-    # 按原顺序注册，集中维护文件类型与加载器的对应关系。
-    loader_registrations = (
-        (TextLoader, [".txt"]),
-        (MarkdownLoader, [".md"]),
-        (DocxLoader, [".docx"]),
-        (XlsLoader, [".xls"]),
-        (XlsxLoader, [".xlsx"]),
-        (CsvLoader, [".csv"]),
-        (PdfLoader, [".pdf"]),
-        (PowerPointLoader, [".pptx"]),
-        # 图片解析失败时，以原图的 base64 内容降级入库，不注册切分器。
-        (ImageLoader, [".jpg", ".jpeg", ".png"]),
-    )
-    for loader_class, file_types in loader_registrations:
-        loader_mng.register_loader(loader_class=loader_class, file_types=file_types)
-
-    # 通用文档：保留句子分隔规则和按字符计算长度的方式。
-    general_cfg = chunk_config.get("通用文档", {})
-    loader_mng.register_splitter(
-        splitter_class=CharacterTextSplitter,
-        file_types=[".docx", ".txt", ".pdf", ".pptx"],
-        splitter_params={
-            "separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
-            "chunk_size": general_cfg.get("chunk_size", 50),
-            "chunk_overlap": general_cfg.get("chunk_overlap", 0),
-            "length_function": len,
-            "is_separator_regex": general_cfg.get("is_separator_regex", True),
-        },
-    )
-
-    # Markdown：使用独立配置，保留文档标题和结构。
-    md_cfg = chunk_config.get("Markdown", {})
-    loader_mng.register_splitter(
-        splitter_class=MarkdownTextSplitter,
-        file_types=[".md"],
-        splitter_params={
-            "chunk_size": md_cfg.get("chunk_size", 200),
-            "chunk_overlap": md_cfg.get("chunk_overlap", 50),
-        },
-    )
-
-    # 表格：CSV、XLS、XLSX 共用 CSV 配置和表格切分器。
-    csv_cfg = chunk_config.get("CSV", {})
-    loader_mng.register_splitter(
-        splitter_class=MarkdownTableSplitter,
-        file_types=[".csv", ".xls", ".xlsx"],
-        splitter_params={
-            "chunk_size": csv_cfg.get("chunk_size", 500),
-            "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
-        },
-    )
-    return loader_mng
-
 
 # 获取知识库对象
 def get_knowledge_db(knowledge_name: str):
@@ -2641,7 +2549,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         # 注意：必须在此处（_do_ingest 定义之前）处理并赋值——若在闭包内
         # 执行 "texts, meta_data = ..." 赋值，Python 会将其判为闭包局部变量，
         # 赋值前读取即抛 UnboundLocalError（cannot access local variable 'texts'）。
-        texts, meta_data = _guard_embed_texts(texts, meta_data)
+        # texts, meta_data = _guard_embed_texts(texts, meta_data)
 
         def _do_ingest():
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
@@ -3132,54 +3040,6 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
         yield item
     await producer_task
     logger.info(f"batch MinerU matched markdown: {matched}/{produced}")
-
-
-def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
-    """根据文件类型加载并切分文档，返回 Document 列表。
-
-    Args:
-        converted_md: True 表示该 .md 由多模态解析转换生成（pdf/pptx/docx/xls/xlsx/图片/音频
-            经 MinerU/ASR 转写而来）。这类文件使用「通用文档」组的切分参数（与界面
-            默认分组一致），避免用户配置「通用文档」chunk_size 后对 PDF 等不生效；
-            直接上传的 .md 仍使用「Markdown」组参数。
-    """
-    loader_mng = get_loader_mng()
-    loader_info = loader_mng.get_loader(file_obj.suffix)
-    # 图片文件无注册 splitter（降级路径），其余文件正常获取
-    try:
-        splitter_info = loader_mng.get_splitter(file_obj.suffix)
-    except KeyError:
-        splitter_info = None
-    # 打印实际生效的加载器与切分参数，便于测试时确认「文档切分」面板配置已生效
-    logger.info(f"[切分参数生效] file={os.path.basename(str(file_obj))}, "
-                f"loader={loader_info.loader_class.__name__}, "
-                f"loader_params={loader_info.loader_params}, "
-                f"converted_md={converted_md}")
-    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-    if converted_md:
-        # 多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频）：切分参数取自「通用文档」组，
-        # 与界面默认分组对齐（MarkdownTextSplitter 保留标题结构，参数受通用文档组控制）
-        general_cfg = _config_manager.load_chunk_config().get("通用文档", {})
-        _conv_chunk_size = int(general_cfg.get("chunk_size", 200))
-        _conv_chunk_overlap = int(general_cfg.get("chunk_overlap", 50))
-        splitter = MarkdownTextSplitter(
-            chunk_size=_conv_chunk_size,
-            chunk_overlap=_conv_chunk_overlap,
-        )
-        # 注：MarkdownTextSplitter 无公开 chunk_size 属性（私有 _chunk_size），
-        # 日志直接打印配置值，避免 AttributeError
-        logger.info(f"[切分参数生效] converted_md 使用通用文档组: "
-                    f"splitter=MarkdownTextSplitter, "
-                    f"splitter_params={{'chunk_size': {_conv_chunk_size}, "
-                    f"'chunk_overlap': {_conv_chunk_overlap}}}")
-        return loader.load_and_split(splitter)
-    if splitter_info:
-        logger.info(f"[切分参数生效] splitter={splitter_info.splitter_class.__name__}, "
-                    f"splitter_params={splitter_info.splitter_params}")
-        splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
-        return loader.load_and_split(splitter)
-    # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
-    return loader.load()
 
 
 def _log_split_chunks(docs: list):
@@ -3792,32 +3652,6 @@ async def get_pending_ingest(task_id: str):
 # ==================== 两阶段上传：确认/取消入库接口 ====================
 
 
-def _partition_pending_files(
-        all_results: List[dict],
-        all_files: List[dict],
-        file_names: List[str],
-) -> tuple:
-    """按文件名划分选中的解析结果、剩余结果和剩余文件预览。"""
-    target_set = {
-        os.path.basename(name.strip())
-        for name in file_names
-        if name.strip()
-    }
-    selected = [
-        result for result in all_results
-        if os.path.basename(result.get("filename", "")) in target_set
-    ]
-    remaining = [
-        result for result in all_results
-        if os.path.basename(result.get("filename", "")) not in target_set
-    ]
-    remaining_files_preview = [
-        item for item in all_files
-        if os.path.basename(item.get("filename", "")) not in target_set
-    ]
-    return selected, remaining, remaining_files_preview
-
-
 class ConfirmIngestParam(BaseModel):
     task_id: str
     file_names: Optional[List[str]] = None
@@ -4041,26 +3875,6 @@ async def test_query_llm(param: TestQueryLLMParam):
     except Exception as e:
         logger.error(f"test query llm failed: {e}")
         return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-def _test_response(success: bool, message: str) -> JSONResponse:
-    """测试连接接口的统一响应包装：{"success": bool, "message": str}。"""
-    return JSONResponse(content={"success": success, "message": message})
-
-
-def _test_llm_connection(url: str, model_name: str, token: Optional[str]) -> JSONResponse:
-    """使用已规范化的地址发送最小模型请求，异常交由调用接口处理。"""
-    llm = Text2TextLLM(
-        base_url=url,
-        model_name=model_name,
-        token=token or _get_global_token(),
-        client_param=ClientParam(timeout=15, use_http=True),
-        llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
-    )
-    resp = llm.chat("ping", llm_config=llm.llm_config)
-    if resp:
-        return _test_response(True, f"连接成功，模型已响应（{len(resp)} 字符）")
-    return _test_response(False, "服务可达但模型无响应，请检查模型名称、token 与接口路径")
 
 
 class TestLlmParam(BaseModel):
@@ -4802,75 +4616,10 @@ async def list_subgraphs(param: ListFileParam):
     pipeline = get_pipeline(param.knowledge_name)
     subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
 
-    subgraphs = []
-    # 方案A：从子图谱目录读取
-    if os.path.isdir(subgraph_dir):
-        for fname in sorted(os.listdir(subgraph_dir)):
-            if not fname.endswith("_subgraph.json"):
-                continue
-            orig_name = fname.replace("_subgraph.json", "")
-            fpath = os.path.join(subgraph_dir, fname)
-            try:
-                data = read_graph_file(fpath)
-                node_count = len(data.get("nodes", []))
-                edge_count = len(data.get("links", []))
-            except Exception:
-                node_count = 0
-                edge_count = 0
-            subgraphs.append({
-                "file_name": orig_name,
-                "node_count": node_count,
-                "edge_count": edge_count,
-            })
-
-    # 方案B（回退）：从主图中按 file_id 属性统计各文件的节点/边数
+    subgraphs = _load_subgraphs_from_directory(subgraph_dir)
     if not subgraphs:
         logger.info("subgraph dir empty, extracting file list from main graph")
-        try:
-            try:
-                pipeline._setup_graph()
-            except Exception:
-                pass
-
-            all_nodes = pipeline.graph.get_nodes()
-            all_edges = pipeline.graph.get_edges()
-
-            # 按文件名分组统计节点
-            file_node_count = defaultdict(int)
-            file_edge_count = defaultdict(int)
-            file_to_nodes = defaultdict(set)
-
-            for node_name, node_data in all_nodes:
-                file_id_val = str(node_data.get("file_id", ""))
-                if not file_id_val:
-                    continue
-                # file_id 可能是逗号拼接的多个来源
-                for fid in file_id_val.split(","):
-                    fid = fid.strip()
-                    if fid:
-                        basename = os.path.basename(fid)
-                        file_node_count[basename] += 1
-                        file_to_nodes[basename].add(str(node_name))
-
-            # 统计各文件的边数（两端节点 file_id 包含该文件的边）
-            for u, v, edge_data in all_edges:
-                u_data = pipeline.graph.get_node_attributes(str(u))
-                v_data = pipeline.graph.get_node_attributes(str(v))
-                u_files = str(u_data.get("file_id", "")).split(",")
-                v_files = str(v_data.get("file_id", "")).split(",")
-                all_files = set(f.strip() for f in u_files + v_files if f.strip())
-                for fid in all_files:
-                    basename = os.path.basename(fid)
-                    file_edge_count[basename] += 1
-
-            for fname in sorted(file_node_count.keys()):
-                subgraphs.append({
-                    "file_name": fname,
-                    "node_count": file_node_count[fname],
-                    "edge_count": file_edge_count.get(fname, 0),
-                })
-        except Exception as e:
-            logger.error(f"从主图提取子图谱列表失败: {e}")
+        subgraphs = _collect_subgraphs_from_main_graph(pipeline)
 
     logger.info(f"found {len(subgraphs)} subgraphs for {param.knowledge_name}")
     return JSONResponse(content={"subgraphs": subgraphs})
