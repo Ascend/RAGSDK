@@ -7,8 +7,6 @@ import asyncio
 import zipfile
 import tarfile
 import threading
-import queue
-from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -25,31 +23,23 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 from pymilvus import MilvusClient, DataType
 
-from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
 from mx_rag.retrievers import FullTextRetriever, Retriever
-from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
-from sqlalchemy import URL, create_engine
+from mx_rag.storage.vectorstore import SearchMode
 
-from mx_rag.embedding.service import TEIEmbedding
 from langchain_core.documents import Document
-from langchain_core.embeddings import Embeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from mx_rag.reranker.service import TEIReranker
 from mx_rag.utils import ClientParam
-from mx_rag.llm import LLMParameterConfig, Text2TextLLM, AudioTextLLM
+from mx_rag.llm import LLMParameterConfig, AudioTextLLM
 from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
-from mx_rag.utils.common import read_graph_file, MB
+from mx_rag.utils.common import read_graph_file
 from mx_rag.document.loader import AudioLoader
-from mx_rag.storage.document_store import MilvusDocstore
-from mx_rag.storage.vectorstore import MilvusDB
-from mx_rag.graphrag.config_manager import normalize_service_url, \
+from mx_rag.graphrag.config_manager import \
     QUERY_ENTITY_EXACT_PROMPT_DEFAULT, TEXT_RAG_TEMPLATE_DEFAULT
 
 from jianghuai_app.ingest import _partition_pending_files
-from jianghuai_app.model_clients import _resolve_tei_instances
 from jianghuai_app.subgraphs import (
     _load_subgraphs_from_directory,
     _collect_subgraphs_from_main_graph,
@@ -95,9 +85,32 @@ from jianghuai_app.runtime import (
     _last_logged_config,
     _log_config_if_changed,
 )
-# 连接测试依赖共享配置，须在 runtime 初始化之后导入。
-from jianghuai_app.model_checks import _test_response, _test_llm_connection
+# 模型客户端依赖共享配置，须在 runtime 初始化之后导入。
+from jianghuai_app.model_clients import (
+    get_embedding,
+    get_embedding_dim,
+    get_reranker,
+    get_llms,
+    _query_llm_answer,
+)
+from jianghuai_app.resources import (
+    get_opengauss_vector,
+    get_milvus_vector,
+    get_chunk_store,
+    get_chunk_vector_store,
+    get_graph_triples_chunks_store,
+    get_graph_triple_vector_store,
+    get_graph_chunk_vector_store,
+    get_graph_node_vector_store,
+    get_graph_concept_vector_store,
+    get_all_vector_store,
+    get_knowledge_db,
+    get_knowledge_store,
+)
 from jianghuai_app.documents import get_loader_mng, _load_and_split_documents
+from jianghuai_app.retrieval import _fallback_contexts, _rerank_contexts
+# 模型服务路由依赖共享配置，须在 runtime 初始化之后导入。
+from jianghuai_app.routes.model_services import router as model_services_router
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -131,412 +144,6 @@ async def delete_task_progress(progress_id: str):
     with _TASK_PROGRESS_LOCK:
         _TASK_PROGRESS.pop(progress_id, None)
     return JSONResponse(content={"message": "ok"})
-
-
-class MultiTEIEmbedding(Embeddings):
-    """多个 TEI embedding 服务的轻量负载均衡包装，保持 Embeddings 常用接口。"""
-
-    def __init__(self, instances: List[Dict[str, str]], default_token: str):
-        self.instances = [
-            {
-                "url": item["url"].rstrip("/"),
-                "model_name": item.get("model_name", ""),
-                "token": item.get("token") or default_token,
-            }
-            for item in instances
-            if item.get("url")
-        ]
-        self._clients = [
-            TEIEmbedding(
-                url=item["url"],
-                client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                token=item["token"],
-                model_name=item["model_name"],
-            )
-            for item in self.instances
-        ]
-        self._rr_index = 0
-        self._rr_lock = threading.Lock()
-
-    def _next_client(self):
-        with self._rr_lock:
-            client = self._clients[self._rr_index % len(self._clients)]
-            self._rr_index += 1
-            return client
-
-    def embed_query(self, text: str) -> List[float]:
-        return self._next_client().embed_query(text)
-
-    def embed_documents(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
-        if not texts:
-            return []
-        batches = [
-            (start, texts[start:start + batch_size])
-            for start in range(0, len(texts), batch_size)
-        ]
-        result = [None] * len(texts)
-        task_queue = queue.Queue()
-        for batch_info in batches:
-            task_queue.put(batch_info)
-
-        def _run_client(client_idx: int):
-            client = self._clients[client_idx]
-            while True:
-                try:
-                    start, batch = task_queue.get_nowait()
-                except queue.Empty:
-                    return
-                logger.info(
-                    "Embedding batch submitted: server={}, model={}, start={}, size={}",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                )
-                batch_start = time.time()
-                vectors = client.embed_documents(batch, batch_size=batch_size)
-                if len(vectors) != len(batch):
-                    raise ValueError(
-                        f"embedding server {self.instances[client_idx]['url']} returned {len(vectors)} "
-                        f"vectors for {len(batch)} texts"
-                    )
-                result[start:start + len(batch)] = vectors
-                logger.info(
-                    "Embedding batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                    time.time() - batch_start,
-                )
-                task_queue.task_done()
-
-        workers = min(len(self._clients), len(batches))
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(_run_client, idx) for idx in range(workers)]
-            for future in futures:
-                future.result()
-        return result
-
-
-class MultiTEIReranker:
-    """多个 TEI reranker 服务的轻量负载均衡包装，失败时沿用空分数降级语义。"""
-
-    def __init__(self, instances: List[Dict[str, str]], default_token: str):
-        self.instances = [
-            {
-                "url": item["url"].rstrip("/"),
-                "model_name": item.get("model_name", ""),
-                "token": item.get("token") or default_token,
-            }
-            for item in instances
-            if item.get("url")
-        ]
-        self._clients = [
-            TEIReranker(
-                url=item["url"],
-                client_param=ClientParam(timeout=10, retries=0, use_http=True),
-                token=item["token"],
-                model_name=item["model_name"],
-            )
-            for item in self.instances
-        ]
-        self._rr_index = 0
-        self._rr_lock = threading.Lock()
-
-    def _next_client(self):
-        with self._rr_lock:
-            client = self._clients[self._rr_index % len(self._clients)]
-            self._rr_index += 1
-            return client
-
-    def rerank(self, query: str, texts: List[str], batch_size: int = 32):
-        if not texts:
-            return []
-        batches = [
-            (start, texts[start:start + batch_size])
-            for start in range(0, len(texts), batch_size)
-        ]
-        result = [0.0] * len(texts)
-        task_queue = queue.Queue()
-        for batch_info in batches:
-            task_queue.put(batch_info)
-
-        def _run_client(client_idx: int):
-            client = self._clients[client_idx]
-            while True:
-                try:
-                    start, batch = task_queue.get_nowait()
-                except queue.Empty:
-                    return
-                logger.info(
-                    "Reranker batch submitted: server={}, model={}, start={}, size={}",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                )
-                batch_start = time.time()
-                scores = client.rerank(query, batch, batch_size=batch_size)
-                if len(scores) != len(batch):
-                    raise ValueError(
-                        f"reranker server {self.instances[client_idx]['url']} returned {len(scores)} "
-                        f"scores for {len(batch)} texts"
-                    )
-                result[start:start + len(batch)] = [float(score) for score in scores]
-                logger.info(
-                    "Reranker batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                    time.time() - batch_start,
-                )
-                task_queue.task_done()
-
-        workers = min(len(self._clients), len(batches))
-        try:
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = [executor.submit(_run_client, idx) for idx in range(workers)]
-                for future in futures:
-                    future.result()
-        except Exception as e:
-            logger.error(f"multi reranker failed, fallback to empty scores: {e}")
-            return []
-        return result
-
-
-# 获取向量模型对象
-def get_embedding():
-    # 初始化embedding客户端对象
-    emb_cfg = _config_manager.get_embedding_config()
-    instances = _resolve_tei_instances(emb_cfg)
-    _log_config_if_changed("Embedding 配置生效",
-                           {"instances": [
-                               {"url": item.get("url"), "model_name": item.get("model_name")}
-                               for item in instances
-                           ]})
-    if not instances:
-        raise ValueError("Embedding 服务未配置，请先在服务配置中填写 Embedding 服务URL和模型名称并保存")
-    # response_limit_size 放大到上限 10MB：TEIEmbedding.embed_documents 默认 32 文本/批，
-    # 高维 embedding 模型（如 Qwen3-VL-Embedding-2B，2048+ 维）单批响应 JSON 可达 1MB+，
-    # 超过 ClientParam 默认 1MB 会触发 RequestUtils.post "content length exceed limit"，
-    # 导致入库 embedding 失败（tei get response failed）。
-    # 实测 32×2048 维 ≈ 1.3MB、32×8192 维 ≈ 5.2MB，10MB 上限可覆盖主流模型；
-    # 检索场景 embed_query 单文本不受影响。
-    default_token = emb_cfg.get("token") or _get_global_token()
-    if len(instances) > 1:
-        return MultiTEIEmbedding(instances=instances, default_token=default_token)
-    instance = instances[0]
-    return TEIEmbedding(url=instance["url"],
-                        client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                        token=instance.get("token") or default_token,
-                        model_name=instance.get("model_name") or emb_cfg["model_name"])
-
-# 获取向量模型对象
-def get_embedding_dim():
-    # 初始化embedding客户端对象
-    emb = get_embedding()
-    return len(emb.embed_query("The capital of China is Beijing."))
-
-# 获取排序模型对象
-def get_reranker():
-    # 初始化embedding客户端对象
-    rerank_cfg = _config_manager.get_reranker_config()
-    instances = _resolve_tei_instances(rerank_cfg)
-    _log_config_if_changed("Reranker 配置生效",
-                           {"instances": [
-                               {"url": item.get("url"), "model_name": item.get("model_name")}
-                               for item in instances
-                           ]})
-    default_token = rerank_cfg.get("token") or _get_global_token()
-    if not instances:
-        raise ValueError("Reranker 服务未配置，请先在服务配置中填写 Reranker 服务URL和模型名称并保存")
-    if len(instances) > 1:
-        return MultiTEIReranker(instances=instances, default_token=default_token)
-    instance = instances[0]
-    return TEIReranker(url=instance["url"], client_param=ClientParam(timeout=10, retries=0, use_http=True),
-                        token=instance.get("token") or default_token,
-                        model_name=instance.get("model_name") or rerank_cfg["model_name"])
-
-def get_llms():
-    """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
-    llms = []
-    llm_configs = [
-        cfg for cfg in _config_manager.get_llm_configs()
-        if cfg.get("base_url") and cfg.get("model_name")
-    ]
-    # 打印实际生效的 LLM 配置，便于测试时确认「LLM 模型配置」面板已生效
-    _log_config_if_changed("LLM 配置生效", [
-        {"base_url": c.get("base_url"), "model_name": c.get("model_name"),
-         "max_tokens": c.get("max_tokens"), "temperature": c.get("temperature"),
-         "top_p": c.get("top_p"), "timeout": c.get("timeout")} for c in llm_configs
-    ])
-    if not llm_configs:
-        raise ValueError("LLM 服务未配置，请先在服务配置中填写 LLM 服务URL和模型名称并保存")
-    for llm_config in llm_configs:
-        llm = Text2TextLLM(
-            base_url=llm_config["base_url"],
-            model_name=llm_config["model_name"],
-            llm_config=LLMParameterConfig(
-                max_tokens=llm_config["max_tokens"],
-                temperature=llm_config["temperature"],
-                top_p=llm_config["top_p"]
-            ),
-            client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
-            token=llm_config.get("token") or _get_global_token()
-        )
-        llms.append(llm)
-    return llms
-
-
-def _get_query_llm() -> Optional[Text2TextLLM]:
-    """获取检索问答专用 LLM（graph_query/normal_query/fusion_query 的回答生成）。
-
-    配置了检索问答模型（query_llm.enabled=True 且 service_url/model_name 完整）时返回
-    对应实例；未配置/参数不完整时返回 None，调用方回退到 pipeline.primary_llm，
-    完全不影响原有流程。
-    """
-    qcfg = _config_manager.get_query_llm_config()
-    # 打印实际生效的检索问答模型配置（变化时打印一次），便于测试时确认面板已生效
-    _log_config_if_changed("检索问答模型配置生效", qcfg)
-    if not qcfg.get("enabled", False):
-        return None
-    service_url = qcfg.get("service_url", "")
-    model_name = qcfg.get("model_name", "")
-    if not service_url or not model_name:
-        logger.warning("检索问答模型已启用但 service_url/model_name 不完整，回退到默认 LLM")
-        return None
-    return Text2TextLLM(
-        base_url=service_url,
-        model_name=model_name,
-        token=qcfg.get("token", "") or _get_global_token(),
-        llm_config=LLMParameterConfig(
-            max_tokens=int(qcfg.get("max_tokens", 8192)),
-            temperature=float(qcfg.get("temperature", 0.01)),
-        ),
-        client_param=ClientParam(timeout=int(qcfg.get("timeout", 180)), use_http=True),
-    )
-
-
-def _query_llm_answer(prompt: str, fallback_llm: Text2TextLLM, max_retries: int = 3) -> str:
-    """使用检索问答专用 LLM 生成回答；未配置时回退到默认 LLM（原流程）。
-
-    两个 LLM 均可能返回空串（服务失败），按原逻辑重试。
-    """
-    query_llm = _get_query_llm()
-    response = ""
-    for attempt in range(1, max_retries + 1):
-        if query_llm is not None:
-            response = query_llm.chat(prompt)
-        else:
-            response = fallback_llm.chat(prompt)
-        if response.strip():
-            break
-        logger.warning(f"Failed to get response, retry {attempt}")
-    if response == "":
-        logger.warning(f'No response from LLM after {max_retries} attempts.')
-    return response
-
-def get_opengauss_vector(collection_name):
-    opengauss_cfg = _get_opengauss_config()
-    required = ["username", "password", "host", "port", "database"]
-    if not all(opengauss_cfg.get(field) for field in required):
-        raise ValueError("OpenGauss 配置不完整，请先配置 username/password/host/port/database")
-    dim = get_embedding_dim()
-    url = URL.create(
-        "opengauss+psycopg2",
-        **opengauss_cfg
-    )
-    engine = create_engine(url)
-    vector_store = OpenGaussDB.create(
-        engine=engine,
-        dense_dim=dim,
-        collection_name=collection_name
-    )
-    return vector_store
-
-# 获取向量数据库对象
-def get_milvus_vector(collection_name):
-    milvus_client = MilvusClient(_get_milvus_url())
-    dim = get_embedding_dim()
-    vector_store = MilvusDB.create(
-        client=milvus_client,
-        x_dim=dim,
-        collection_name=collection_name
-    )
-    return vector_store
-
-
-def get_chunk_store(knowledge_name: str):
-    milvus_client = MilvusClient(_get_milvus_url())
-    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
-
-def get_chunk_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_chunk_vector")
-
-def get_graph_triples_chunks_store(knowledge_name: str):
-    milvus_client = MilvusClient(_get_milvus_url())
-    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_triples_chunk")
-
-# 获取向量数据库对象
-def get_graph_triple_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_triple_vector")
-
-# 获取向量数据库对象
-def get_graph_chunk_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_chunk_vector")
-
-# 获取向量数据库对象
-def get_graph_node_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_node_vector")
-
-# 获取向量数据库对象
-def get_graph_concept_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_concept_vector")
-
-def get_all_vector_store(knowledge_name: str):
-    get_chunk_store(knowledge_name)
-    get_chunk_vector_store(knowledge_name)
-
-    get_graph_triples_chunks_store(knowledge_name)
-    get_graph_triple_vector_store(knowledge_name)
-    get_graph_chunk_vector_store(knowledge_name)
-    get_graph_node_vector_store(knowledge_name)
-    get_graph_concept_vector_store(knowledge_name)
-
-# 获取知识库对象
-def get_knowledge_db(knowledge_name: str):
-    chunk_store = get_chunk_store(knowledge_name)
-    vector_store = get_chunk_vector_store(knowledge_name)
-    knowledge_store = KnowledgeStore(db_path=os.path.join(WORK_DIR,"knowledge_store_sql.db"))
-    knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
-
-    # 初始化知识库管理
-    knowledge_db = KnowledgeDB(
-        knowledge_store=knowledge_store,
-        chunk_store=chunk_store,
-        vector_store=vector_store,
-        knowledge_name=knowledge_name,
-        white_paths=["/home"],
-        user_id="knowledge_demo",
-    )
-
-    return knowledge_db
-
-
-# --------------------------- 知识库元数据管理（多知识库支持） ---------------------------
-_knowledge_store_cache: Optional[KnowledgeStore] = None
-
-
-def get_knowledge_store() -> KnowledgeStore:
-    """返回单例 KnowledgeStore（SQLite 元数据管理器），用于多知识库的创建/列表/删除。"""
-    global _knowledge_store_cache
-    if _knowledge_store_cache is None:
-        db_path = os.path.join(WORK_DIR, "knowledge_store_sql.db")
-        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-        _knowledge_store_cache = KnowledgeStore(db_path)
-    return _knowledge_store_cache
 
 
 # --------------------------- Pipeline 工厂（按知识库缓存） ---------------------------
@@ -3780,314 +3387,7 @@ class RetrievalParam(BaseModel):
     retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
 
 
-class TestQueryLLMParam(BaseModel):
-    """检索问答模型连通性测试参数（前端传当前输入框值，未保存也可测试）。"""
-    service_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-class FetchModelsParam(BaseModel):
-    """模型列表拉取参数。通过后端代理请求，确保与后端真实网络路径一致。"""
-    service_url: str
-    token: Optional[str] = ""
-
-
-def _resolve_models_url(service_url: str) -> str:
-    """从 OpenAI 兼容推理地址推导 /v1/models 地址。"""
-    url = normalize_service_url(service_url, "")
-    if not url:
-        return ""
-    url = url.rstrip("/")
-    if url.endswith("/v1/models"):
-        return url
-    for seg in ("/chat/completions", "/embeddings", "/rerank", "/completions"):
-        idx = url.find(seg)
-        if idx != -1 and url[:idx].endswith("/v1"):
-            return url[:idx] + "/models"
-    if url.endswith("/v1"):
-        return url + "/models"
-    if "/v1/" in url:
-        return url.split("/v1/", 1)[0] + "/v1/models"
-    return url + "/v1/models"
-
-
-@app.post("/fetch_models")
-async def fetch_models(param: FetchModelsParam):
-    """从后端侧拉取 OpenAI 兼容服务模型列表，避免前端机器网络不可达造成误判。"""
-    models_url = _resolve_models_url(param.service_url)
-    if not models_url:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
-                            content={"success": False, "message": "请先填写服务URL", "models": []})
-    headers = {}
-    if param.token:
-        headers["Authorization"] = f"Bearer {param.token}"
-    try:
-        logger.info(f"[fetch_models] request models_url={models_url}")
-        resp = await asyncio.to_thread(httpx.get, models_url, headers=headers, timeout=8)
-        if resp.status_code >= 300:
-            return JSONResponse(content={
-                "success": False,
-                "message": f"模型列表拉取失败（HTTP {resp.status_code}）：{resp.text[:200]}",
-                "models": [],
-                "models_url": models_url,
-            })
-        data = resp.json()
-        items = data.get("data", []) if isinstance(data, dict) else data
-        names = []
-        for item in items:
-            if isinstance(item, dict):
-                name = item.get("id") or item.get("model") or item.get("name")
-                if name:
-                    names.append(str(name))
-            elif isinstance(item, str):
-                names.append(item)
-        return JSONResponse(content={
-            "success": bool(names),
-            "message": f"拉取成功，共 {len(names)} 个模型" if names else "服务可达但未返回模型名称",
-            "models": names,
-            "models_url": models_url,
-        })
-    except httpx.TimeoutException:
-        return JSONResponse(content={"success": False, "message": f"连接超时：{models_url}",
-                                     "models": [], "models_url": models_url})
-    except Exception as e:
-        logger.error(f"fetch models failed: {e}")
-        return JSONResponse(content={"success": False, "message": f"模型列表拉取失败: {str(e)[:200]}",
-                                     "models": [], "models_url": models_url})
-
-
-@app.post("/test_query_llm")
-async def test_query_llm(param: TestQueryLLMParam):
-    """测试检索问答模型服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求。
-
-    与「测试后端连接」按钮定位一致：仅供前端在配置面板即时验证服务可达性，
-    不影响任何入库/检索流程。成功返回 {"success": true}，失败返回 {"success": false, message}。
-    注意：前端传当前输入框值（可能只填 ip:port），必须先规范化再发起请求，
-    否则 RequestUtils 的 URL 校验（is_url_valid 要求 http(s):// 前缀）会直接失败。
-    """
-    try:
-        if not param.service_url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        service_url = normalize_service_url(param.service_url, "/v1/chat/completions")
-        logger.info(f"[test_query_llm] request service_url={service_url}, model={param.model_name}")
-        return _test_llm_connection(service_url, param.model_name, param.token)
-    except Exception as e:
-        logger.error(f"test query llm failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestLlmParam(BaseModel):
-    """LLM 服务连通性测试参数（前端传当前输入框值，未保存也可测试）。"""
-    base_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_llm")
-async def test_llm(param: TestLlmParam):
-    """测试 LLM 服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求（同 /test_query_llm 模式）。"""
-    try:
-        if not param.base_url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        base_url = normalize_service_url(param.base_url, "/v1/chat/completions")
-        logger.info(f"[test_llm] request base_url={base_url}, model={param.model_name}")
-        return _test_llm_connection(base_url, param.model_name, param.token)
-    except Exception as e:
-        logger.error(f"test llm failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestRerankerParam(BaseModel):
-    """Reranker 服务连通性测试参数。"""
-    url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_reranker")
-async def test_reranker(param: TestRerankerParam):
-    """测试 Reranker 服务连通性：最小 rerank 调用验证。"""
-    try:
-        if not param.url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        url = normalize_service_url(param.url, "/v1/rerank")
-        logger.info(f"[test_reranker] request url={url}, model={param.model_name}")
-        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=3, retries=0, use_http=True),
-                               token=param.token or _get_global_token(), model_name=param.model_name,
-                               allow_legacy_fallback=False)
-        scores = reranker.rerank("ping", ["ping"], batch_size=1)
-        if len(scores) > 0:
-            return _test_response(True, "连接成功，Reranker 服务正常（已重排 1 个文本）")
-        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
-    except Exception as e:
-        logger.error(f"test reranker failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestEmbeddingParam(BaseModel):
-    """Embedding 服务连通性测试参数。"""
-    url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_embedding")
-async def test_embedding(param: TestEmbeddingParam):
-    """测试 Embedding 服务连通性：最小 embed_query 调用验证。"""
-    try:
-        if not param.url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        url = normalize_service_url(param.url, "/v1/embeddings")
-        logger.info(f"[test_embedding] request url={url}, model={param.model_name}")
-        emb = TEIEmbedding(url=url, client_param=ClientParam(timeout=15, use_http=True,
-                                                             response_limit_size=10 * MB),
-                           token=param.token or _get_global_token(), model_name=param.model_name)
-        vec = emb.embed_query("ping")
-        if vec:
-            return _test_response(True, f"连接成功，Embedding 服务正常（向量维度 {len(vec)}）")
-        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
-    except Exception as e:
-        logger.error(f"test embedding failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-async def _probe_openai_compatible(base_url: str, token: str, service_name: str) -> JSONResponse:
-    """探测 OpenAI 兼容服务（GET /v1/models）：VLM / 音频 ASR 共用。
-
-    vLLM 等 OpenAI 兼容服务均支持 /v1/models；无法携带音频/图片内容做最小真实调用，
-    因此以模型列表探测验证「服务可达 + 模型列表可返回」，失败时给出具体原因。
-    """
-    url = normalize_service_url(base_url, "/v1/chat/completions")
-    base = url.rsplit("/v1", 1)[0] if "/v1" in url else url
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        resp = await asyncio.to_thread(httpx.get, f"{base}/v1/models", headers=headers, timeout=15)
-        if resp.status_code < 300:
-            data = resp.json()
-            items = data.get("data", []) if isinstance(data, dict) else []
-            names = []
-            for it in items:
-                if isinstance(it, dict):
-                    n = it.get("id") or it.get("model") or it.get("name")
-                    if n:
-                        names.append(str(n))
-            names_str = ", ".join(names[:5]) if names else "未返回模型列表"
-            return _test_response(True, f"连接成功，{service_name} 服务可用"
-                                        f"（HTTP {resp.status_code}，模型：{names_str}）")
-        return _test_response(False, f"服务可达但返回错误（HTTP {resp.status_code}）：{resp.text[:200]}")
-    except httpx.ConnectError:
-        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
-    except httpx.TimeoutException:
-        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
-    except Exception as e:
-        logger.error(f"probe openai compatible service failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestVlmParam(BaseModel):
-    """VLM 服务连通性测试参数。"""
-    service_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_vlm")
-async def test_vlm(param: TestVlmParam):
-    """测试 VLM 服务连通性：GET /v1/models 探测（vLLM OpenAI 兼容服务）。"""
-    if not param.service_url or not param.model_name:
-        return _test_response(False, "请先填写服务URL与模型名称")
-    return await _probe_openai_compatible(param.service_url, param.token, "VLM")
-
-
-class TestAudioParam(BaseModel):
-    """音频解析（ASR）服务连通性测试参数。"""
-    service_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_audio")
-async def test_audio(param: TestAudioParam):
-    """测试音频解析（ASR）服务连通性：GET /v1/models 探测。"""
-    if not param.service_url or not param.model_name:
-        return _test_response(False, "请先填写服务URL与模型名称")
-    return await _probe_openai_compatible(param.service_url, param.token, "音频解析")
-
-
-class TestMineruParam(BaseModel):
-    """MinerU 解析服务连通性测试参数。"""
-    service_url: str
-
-
-@app.post("/test_mineru")
-async def test_mineru(param: TestMineruParam):
-    """测试 MinerU 服务连通性：优先探测 GET /openapi.json，失败降级 GET /tasks。
-
-    MinerU 为 FastAPI 服务：/openapi.json 是 FastAPI 标准端点（默认挂载，返回 200），
-    是最干净的存活判定；仅当服务显式关闭了 openapi（404）时降级探测 /tasks
-    （任务接口仅支持 POST，GET 返回 405 也说明服务进程存活），响应码 <500 即判定可达。
-    """
-    try:
-        if not param.service_url:
-            return _test_response(False, "请先填写服务URL")
-        url = normalize_service_url(param.service_url, "")
-        base = url.rstrip("/")
-        resp = await asyncio.to_thread(httpx.get, f"{base}/openapi.json", timeout=15)
-        if resp.status_code == 200:
-            return _test_response(True, "连接成功，MinerU 服务可用（HTTP 200）")
-        # 降级：openapi 未暴露，探测任务接口（405 也说明 FastAPI 服务存活）
-        resp2 = await asyncio.to_thread(httpx.get, f"{base}/tasks", timeout=15)
-        if resp2.status_code < 500:
-            return _test_response(True, f"连接成功，MinerU 服务可达（HTTP {resp2.status_code}）")
-        return _test_response(False, f"服务返回错误（HTTP {resp2.status_code}）：{resp2.text[:200]}")
-    except httpx.ConnectError:
-        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
-    except httpx.TimeoutException:
-        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
-    except Exception as e:
-        logger.error(f"test mineru failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str) -> list:
-    """Reranker 服务不可达（返回空分数数组）时回退使用全部召回片段（降级容错）。
-
-    仅当 `scores` 为空数组（服务失败特征：连接被拒/超时等）时回退，避免回答上下文为空。
-    注意与「分数全部低于 score_threshold」区分：后者 scores 非空（服务正常），
-    过滤后为空是用户的阈值语义，必须保持为空（不塞回低相关片段）。
-    回退的片段无真实分数，统一标记 score=0.0（前端展示为"未评分"）。
-    """
-    if len(scores) > 0 or not raw_chunks:
-        return final_contexts
-    # 诊断增强：打印 Reranker 配置与排查指引，便于定位服务不可达原因
-    try:
-        _rcfg = _config_manager.get_reranker_config()
-        _rerank_hint = f"url={_rcfg.get('url')}, model_name={_rcfg.get('model_name')}"
-    except Exception:
-        _rerank_hint = "url 读取失败"
-    logger.warning(f"[{mode}] Reranker 未返回有效分数（服务不可达），"
-                   f"回退使用全部 {len(raw_chunks)} 个召回片段（score=0.0，未评分）。"
-                   f"Reranker 配置: {_rerank_hint}；"
-                   f"请确认 Reranker 服务已启动且地址正确（可用面板「测试后端连接」验证）")
-    return [(c, 0.0) for c in raw_chunks]
-
-
-def _rerank_contexts(query: str, chunks: List[str], top_k: int,
-                     score_threshold: float, mode: str) -> list:
-    """重排召回片段并按阈值筛选；空分数时沿用全部片段回退规则。"""
-    reranker = get_reranker()
-    scores = reranker.rerank(query, chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((chunks[idx], score))
-
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # 回退在截取之后执行：空分数保留全部召回片段，不受 top_k 限制。
-    return _fallback_contexts(final_contexts, chunks, scores, mode)
+app.include_router(model_services_router)
 
 
 @app.post("/graph_query")
@@ -4113,7 +3413,10 @@ async def retrieve(arg: RetrievalParam):
                                                  entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
 
     graph_chunks = [info['content'] for info in sub_graph['chunks']]
-    final_contexts = _rerank_contexts(arg.query, graph_chunks, top_k, score_threshold, "graph_query")
+    final_contexts = _rerank_contexts(
+        arg.query, graph_chunks, top_k, score_threshold, "graph_query",
+        reranker=get_reranker(),
+    )
     logger.info(f"---------------raw_chunks:{len(graph_chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -4141,7 +3444,10 @@ async def retrieve(arg: RetrievalParam):
     chunks = [doc.page_content for doc in q_docs]
     chunks = list(set(chunks))
 
-    final_contexts = _rerank_contexts(arg.query, chunks, top_k, score_threshold, "normal_query")
+    final_contexts = _rerank_contexts(
+        arg.query, chunks, top_k, score_threshold, "normal_query",
+        reranker=get_reranker(),
+    )
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([context[0] for context in final_contexts])
 
@@ -4190,7 +3496,10 @@ async def retrieve(arg: RetrievalParam):
     chunks = graph_chunks + [doc.page_content for doc in q_docs]
     chunks = list(set(chunks))
 
-    final_contexts = _rerank_contexts(arg.query, chunks, top_k, score_threshold, "fusion_query")
+    final_contexts = _rerank_contexts(
+        arg.query, chunks, top_k, score_threshold, "fusion_query",
+        reranker=get_reranker(),
+    )
     logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
     knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
 
