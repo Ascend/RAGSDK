@@ -1,12 +1,71 @@
 """子图谱列表的目录读取与主图统计。"""
 
 import os
+import re
 from collections import defaultdict
 from typing import List
 
 from loguru import logger
 
 from mx_rag.utils.common import read_graph_file
+
+
+def _safe_filename(file_id: str) -> str:
+    """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。"""
+    base = os.path.basename(file_id)
+    name, ext = os.path.splitext(base)
+    safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
+    return safe
+
+
+def _match_file_in_relations(file_name: str, file_id: str) -> bool:
+    """判断子图谱文件名是否匹配 relations 中的 file_id。
+
+    由于 _safe_filename 会将 '.md' 转为 '_md' 等变换，子图谱列表返回的文件名（如
+    '人形机器人_md'）与 relations 中原始的 file_id（如 '人形机器人.md'）存在差异。
+    此函数同时尝试多种匹配策略：
+      1. 精确 basename 匹配
+      2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
+      3. 对 file_name 做反向猜测（_ → .）后匹配
+      4. file_name 作为子串包含在 file_id 中
+      5. 同时做 safe 变换后比较（双向标准化兜底）
+    """
+    file_basename = os.path.basename(file_id)
+    fn_safe = _safe_filename(file_name)
+    fid_safe = _safe_filename(file_id)
+    # 策略1：精确匹配
+    if file_name == file_basename:
+        return True
+    # 策略2：file_id basename 的 safe 版本与 file_name 匹配
+    if fid_safe == file_name:
+        return True
+    # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
+    if "_" in file_name:
+        parts = file_name.rsplit("_", 1)
+        restored = parts[0] + "." + parts[1]
+        if restored == file_basename:
+            return True
+    # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
+    if file_name in file_id or file_basename.replace(".", "_") == file_name:
+        return True
+    # 策略5：双方都做 safe 变换后比较（处理中文编码/特殊字符差异）
+    if fn_safe == fid_safe:
+        return True
+    return False
+
+
+def _match_file_in_graph(file_name: str, file_id_val: str) -> bool:
+    """判断文件名是否匹配图谱节点中的 file_id 属性值。
+
+    file_id_val 可能是逗号分隔的多个来源路径，逐个拆分后调用 _match_file_in_relations。
+    """
+    for fid in file_id_val.split(","):
+        fid = fid.strip()
+        if not fid:
+            continue
+        if _match_file_in_relations(file_name, fid):
+            return True
+    return False
 
 
 def _load_subgraphs_from_directory(subgraph_dir: str) -> List[dict]:

@@ -15,34 +15,28 @@ import uvicorn
 import httpx
 from http import HTTPStatus
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
-from pymilvus import MilvusClient, DataType
-
-from mx_rag.retrievers import FullTextRetriever, Retriever
 from mx_rag.storage.vectorstore import SearchMode
 
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from mx_rag.utils import ClientParam
 from mx_rag.llm import LLMParameterConfig, AudioTextLLM
-from mx_rag.graphrag import GraphRAGPipeline
 from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file
 from mx_rag.document.loader import AudioLoader
-from mx_rag.graphrag.config_manager import \
-    QUERY_ENTITY_EXACT_PROMPT_DEFAULT, TEXT_RAG_TEMPLATE_DEFAULT
-
 from jianghuai_app.ingest import _partition_pending_files
 from jianghuai_app.subgraphs import (
-    _load_subgraphs_from_directory,
-    _collect_subgraphs_from_main_graph,
+    _safe_filename,
+    _match_file_in_relations,
+    _match_file_in_graph,
 )
 
 import sys
@@ -81,36 +75,38 @@ from jianghuai_app.runtime import (
     _get_app_config,
     _get_global_token,
     _get_opengauss_config,
-    _get_milvus_url,
     _last_logged_config,
     _log_config_if_changed,
 )
 # 模型客户端依赖共享配置，须在 runtime 初始化之后导入。
 from jianghuai_app.model_clients import (
     get_embedding,
-    get_embedding_dim,
-    get_reranker,
-    get_llms,
-    _query_llm_answer,
 )
 from jianghuai_app.resources import (
     get_opengauss_vector,
     get_milvus_vector,
     get_chunk_store,
     get_chunk_vector_store,
-    get_graph_triples_chunks_store,
-    get_graph_triple_vector_store,
     get_graph_chunk_vector_store,
-    get_graph_node_vector_store,
-    get_graph_concept_vector_store,
     get_all_vector_store,
     get_knowledge_db,
     get_knowledge_store,
 )
+from jianghuai_app.pipelines import (
+    init_global_pipeline,
+    get_pipeline,
+    remove_pipeline_cache,
+)
 from jianghuai_app.documents import get_loader_mng, _load_and_split_documents
-from jianghuai_app.retrieval import _fallback_contexts, _rerank_contexts
 # 模型服务路由依赖共享配置，须在 runtime 初始化之后导入。
 from jianghuai_app.routes.model_services import router as model_services_router
+from jianghuai_app.routes.retrieval import router as retrieval_router
+from jianghuai_app.routes.configuration import router as configuration_router
+from jianghuai_app.routes.browsing import (
+    file_router as file_browsing_router,
+    knowledge_router as knowledge_browsing_router,
+    subgraph_router as subgraph_browsing_router,
+)
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -144,167 +140,6 @@ async def delete_task_progress(progress_id: str):
     with _TASK_PROGRESS_LOCK:
         _TASK_PROGRESS.pop(progress_id, None)
     return JSONResponse(content={"message": "ok"})
-
-
-# --------------------------- Pipeline 工厂（按知识库缓存） ---------------------------
-# 缓存：knowledge_name -> GraphRAGPipeline 实例
-_pipeline_cache: Dict[str, "GraphRAGPipeline"] = {}
-
-
-def init_global_pipeline(knowledge_name: str):
-    llms = get_llms()
-    # 模型
-    # rerank_model = get_reranker()
-    embedding_model = get_embedding()
-    if not os.path.lexists(WORK_DIR):
-        os.makedirs(WORK_DIR)
-    # Pipeline：使用知识库专属 graph_name，确保不同知识库的图谱文件相互隔离
-    safe_kb = re.sub(r'\W', '_', knowledge_name)
-    graph_name = f"dify_graph_{safe_kb}"
-    pipeline = GraphRAGPipeline(
-        os.path.abspath(WORK_DIR), llms, embedding_model, get_embedding_dim(),
-        # rerank_model=rerank_model,
-        graph_name=graph_name,
-        node_vector_store=get_graph_node_vector_store(knowledge_name),
-        triples_vector_store=get_graph_triple_vector_store(knowledge_name),
-        triples_chunks_store=get_graph_triples_chunks_store(knowledge_name),
-        concept_vector_store=get_graph_concept_vector_store(knowledge_name),
-    )
-    return pipeline
-
-
-def get_pipeline(knowledge_name: str):
-    """按 knowledge_name 获取（必要时创建并缓存）GraphRAGPipeline 实例。"""
-    if knowledge_name not in _pipeline_cache:
-        _pipeline_cache[knowledge_name] = init_global_pipeline(knowledge_name)
-    return _pipeline_cache[knowledge_name]
-
-
-# 根据问题从数据库中检索相似片段
-def _get_collection_dim(milvus_client, collection_name: str) -> Optional[int]:
-    """读取 Milvus 集合的向量维度（首个 FLOAT/BINARY_VECTOR 字段的 dim）；读取失败返回 None。
-
-    兼容 pymilvus 各版本 describe_collection 返回形态：
-    CollectionSchema 对象（FieldSchema.dtype/.params）或 dict（fields[].dtype|type/.params）。
-    """
-    try:
-        schema = milvus_client.describe_collection(collection_name)
-    except Exception as e:
-        logger.warning(f"describe_collection failed for {collection_name}: {e}")
-        return None
-    fields = getattr(schema, "fields", None)
-    if not fields and isinstance(schema, dict):
-        fields = schema.get("fields")
-    if not fields:
-        return None
-    for f in fields:
-        dtype = getattr(f, "dtype", None)
-        if dtype is None and isinstance(f, dict):
-            dtype = f.get("dtype") or f.get("type")  # 不同版本键名可能为 dtype/type
-        try:
-            dtype_val = int(dtype) if dtype is not None else None
-        except (TypeError, ValueError):
-            dtype_val = None
-        if dtype_val in (int(DataType.FLOAT_VECTOR), int(DataType.BINARY_VECTOR)):
-            params = getattr(f, "params", None)
-            if params is None and isinstance(f, dict):
-                params = f.get("params")
-            dim = (params or {}).get("dim")
-            if dim:
-                return int(dim)
-    return None
-
-
-def _milvus_dim_error_message(e: Exception) -> Optional[str]:
-    """将 Milvus 向量维度不匹配异常转换为中文提示；非维度问题返回 None（继续原异常）。"""
-    msg = str(e)
-    if "dimension mismatch" in msg or "dimension is not equal" in msg:
-        return ("知识库向量集合维度与当前 Embedding 模型维度不一致，检索无法执行。"
-                "请恢复原来的 Embedding 模型配置，或删除知识库后重新上传文档构建。"
-                f"（Milvus: {msg[:120]}）")
-    return None
-
-
-def _check_vector_dim_mismatch(knowledge_name: str) -> Optional[str]:
-    """检查知识库主向量集合维度与当前 Embedding 模型维度是否一致。
-
-    背景：Milvus 集合维度在首次创建时固定（create_collection 对已存在集合直接跳过），
-    若用户修改了 Embedding 模型配置（模型输出维度变化），检索时查询向量维度
-    与集合维度不一致会抛 "vector dimension mismatch"（500 内部错误）。
-
-    本检查在检索前执行：维度一致返回 None（正常流程零影响）；
-    不一致返回中文提示（含两个集合的实际维度与处理建议）。
-    """
-    try:
-        collection_name = f"{knowledge_name}_chunk_vector"
-        milvus_client = MilvusClient(_get_milvus_url())
-        if not milvus_client.has_collection(collection_name):
-            return None  # 集合不存在（未入库），首次检索会按当前维度创建
-        col_dim = _get_collection_dim(milvus_client, collection_name)
-        if col_dim is None:
-            logger.warning(f"[向量维度检查] 无法读取集合 {collection_name} 的维度，跳过预检查")
-            return None  # 读取失败不阻塞检索（由 invoke 层的 MilvusException 兜底转换）
-        cur_dim = get_embedding_dim()
-        if col_dim != cur_dim:
-            logger.warning(f"[向量维度不匹配] knowledge={knowledge_name}, collection={collection_name}, "
-                           f"collection_dim={col_dim}, embedding_dim={cur_dim}")
-            return (f"知识库向量集合维度（{col_dim}）与当前 Embedding 模型维度（{cur_dim}）不一致，"
-                    f"检索无法执行。请恢复原来的 Embedding 模型配置，"
-                    f"或删除知识库「{knowledge_name}」后重新上传文档构建。")
-    except Exception as e:
-        logger.warning(f"check vector dim failed: {e}")
-    return None
-
-
-def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str):
-    # 检索前检查向量集合维度与当前 Embedding 模型维度是否一致：
-    # 维度不匹配时 Milvus 直接抛 "vector dimension mismatch"（500），此处提前给出明确提示
-    dim_msg = _check_vector_dim_mismatch(knowledge_name)
-    if dim_msg:
-        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=dim_msg)
-    # 获取embedding对象
-    emb = get_embedding()
-    # 获取文本和向量数据库对象
-    chunk_store = get_chunk_store(knowledge_name)
-    vector_store = get_chunk_vector_store(knowledge_name)
-    # 配置向量检索器，
-    dense_retriever = Retriever(
-        vector_store=vector_store,
-        document_store=chunk_store,
-        embed_func=emb.embed_documents,
-        k=top_k,
-        score_threshold=score_threshold,
-    )
-
-    # 调用检索器从向量数据库中查找出和query最相近的tok个文档chunk
-    # 兜底：即使预检查未拦截（如集合维度读取失败），Milvus 抛出的维度不匹配异常
-    # 也转换为 400 中文提示，避免 500 内部错误
-    try:
-        dense_res = dense_retriever.invoke(query)
-    except Exception as e:
-        dim_msg = _milvus_dim_error_message(e)
-        if dim_msg:
-            raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=dim_msg)
-        raise
-
-    # 配置全文检索器，其实现原理为BM25检索
-    full_text_retriever = FullTextRetriever(document_store=chunk_store, k=top_k)
-
-    full_text_res = full_text_retriever.invoke(query)
-
-    # 合并检索结果
-    docs = dense_res + full_text_res
-
-    # 两路检索，可能检索到重复的片段，去重处理
-    contents = set()
-    new_docs = []
-    for doc in docs:
-        if doc.page_content not in contents:
-            new_docs.append(doc)
-            contents.add(doc.page_content)
-
-    logger.info("retrieve similarity chunks from knowledge successfully")
-    return new_docs
 
 
 def _get_multimodal_config():
@@ -3381,169 +3216,9 @@ async def cancel_ingest(param: CancelIngestParam):
                                  "task_status": "running" if is_running else "complete"})
 
 
-class RetrievalParam(BaseModel):
-    query: str
-    knowledge_name: str = "test"
-    retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
-
-
 app.include_router(model_services_router)
-
-
-@app.post("/graph_query")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 5))
-    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
-    batch_size = int(arg.retrieval_setting.get("batch_size", 16))
-
-    pipeline = get_pipeline(arg.knowledge_name)
-
-    prompts_cfg = _config_manager.load_prompts()
-
-    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
-                                                 similarity_tail_threshold=score_threshold,
-                                                 retrieval_top_k=top_k,
-                                                 reranker_top_k=top_k,
-                                                 subgraph_depth=subgraph_depth,
-                                                 batch_size=batch_size,
-                                                 use_text=False,
-                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
-
-    graph_chunks = [info['content'] for info in sub_graph['chunks']]
-    final_contexts = _rerank_contexts(
-        arg.query, graph_chunks, top_k, score_threshold, "graph_query",
-        reranker=get_reranker(),
-    )
-    logger.info(f"---------------raw_chunks:{len(graph_chunks)}  reranker chunks:{len(final_contexts)}")
-    knowledge_context = "\n\n".join([context[0] for context in final_contexts])
-
-    # 使用可能自定义的 RAG Template
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
-    prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
-    response = _query_llm_answer(prompt, pipeline.primary_llm)
-
-    return JSONResponse(content={"answer": response, "chunks":final_contexts})
-
-
-@app.post("/normal_query")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 5))
-
-    try:
-        score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
-    except (ValueError, TypeError):
-        score_threshold = 0.5
-
-    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
-    chunks = [doc.page_content for doc in q_docs]
-    chunks = list(set(chunks))
-
-    final_contexts = _rerank_contexts(
-        arg.query, chunks, top_k, score_threshold, "normal_query",
-        reranker=get_reranker(),
-    )
-    logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
-    knowledge_context = "\n\n".join([context[0] for context in final_contexts])
-
-    pipeline = get_pipeline(arg.knowledge_name)
-    # 使用可能自定义的 RAG Template
-    prompts_cfg = _config_manager.load_prompts()
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
-    prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
-    response = _query_llm_answer(prompt, pipeline.primary_llm)
-
-    return JSONResponse(content={"answer": response, "chunks":final_contexts})
-
-
-@app.post("/fusion_query")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 5))
-
-    try:
-        score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
-    except (ValueError, TypeError):
-        score_threshold = 0.5
-
-    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
-
-    pipeline = get_pipeline(arg.knowledge_name)
-    prompts_cfg = _config_manager.load_prompts()
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
-    batch_size = int(arg.retrieval_setting.get("batch_size", 64))
-    use_semantic_triples = bool(arg.retrieval_setting.get("use_semantic_triples", True))
-
-    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
-                                                 similarity_tail_threshold=score_threshold,
-                                                 retrieval_top_k=top_k,
-                                                 reranker_top_k=top_k,
-                                                 subgraph_depth=subgraph_depth,
-                                                 batch_size=batch_size,
-                                                 use_semantic_triples=use_semantic_triples,
-                                                 use_text=False,
-                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
-
-    graph_chunks = [info['content'] for info in sub_graph['chunks']]
-
-    chunks = graph_chunks + [doc.page_content for doc in q_docs]
-    chunks = list(set(chunks))
-
-    final_contexts = _rerank_contexts(
-        arg.query, chunks, top_k, score_threshold, "fusion_query",
-        reranker=get_reranker(),
-    )
-    logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
-    knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
-
-    # 使用可能自定义的 RAG Template
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
-    prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
-    response = _query_llm_answer(prompt, pipeline.primary_llm)
-
-    return JSONResponse(content={"answer": response, "chunks": final_contexts})
-
-class QueryFileContentParam(BaseModel):
-    file_name: str
-    knowledge_name: str = "test"
-
-@app.post("/query_file_content")
-async def query_file_content(param: QueryFileContentParam):
-    logger.info(f"start to query file:{param.file_name}")
-
-    doc_id = 0
-    knowledge_db = get_knowledge_db(param.knowledge_name)
-    documents = knowledge_db.get_all_documents()
-    for doc in documents:
-        if doc.document_name == param.file_name:
-            doc_id = doc.document_id
-            break
-    if not doc_id:
-        logger.error(f"there is no {param.file_name} in db")
-        return JSONResponse(content="query file content failed")
-
-    chunk_store = get_chunk_store(param.knowledge_name)
-    chunks = chunk_store.search_by_document_id(doc_id)
-    return JSONResponse(content=[{"page_content": chunk.page_content, "metadata": chunk.metadata} for chunk in chunks])
-
-class ListFileParam(BaseModel):
-    knowledge_name: str = "test"
-
-@app.post("/list_files")
-async def list_files(param: ListFileParam):
-    logger.info("start to list all file")
-    knowledge_db = get_knowledge_db(param.knowledge_name)
-    docs = knowledge_db.get_all_documents()
-    files = [doc.document_name for doc in docs]
-    return JSONResponse(content=files)
+app.include_router(retrieval_router)
+app.include_router(file_browsing_router)
 
 
 class CheckFilesExistItem(BaseModel):
@@ -3696,27 +3371,7 @@ async def create_knowledge_base(param: CreateKBParam):
     })
 
 
-@app.post("/list_knowledge_bases")
-async def list_knowledge_bases():
-    """列出当前用户的所有知识图谱数据库。"""
-    ks = get_knowledge_store()
-    user_id = "knowledge_demo"
-    kb_list = ks.get_all_knowledge_info(user_id)
-    result = []
-    for kb in kb_list:
-        try:
-            docs = ks.get_all_documents(kb.knowledge_name, user_id)
-            doc_count = len(docs)
-        except Exception:
-            doc_count = 0
-        result.append({
-            "knowledge_id": kb.knowledge_id,
-            "knowledge_name": kb.knowledge_name,
-            "create_time": str(kb.create_time) if kb.create_time else "",
-            "document_count": doc_count,
-        })
-    logger.info(f"listed {len(result)} knowledge bases for user {user_id}")
-    return JSONResponse(content={"knowledge_bases": result})
+app.include_router(knowledge_browsing_router)
 
 
 @app.delete("/delete_knowledge_base")
@@ -3744,7 +3399,7 @@ async def delete_knowledge_base(knowledge_name: str):
         vector_store.drop_collection()
         chunk_store.drop_collection()
         # 从 pipeline 缓存移除
-        _pipeline_cache.pop(knowledge_name, None)
+        remove_pipeline_cache(knowledge_name)
         logger.info(f"knowledge base deleted: {knowledge_name}")
     except Exception as e:
         logger.error(f"delete knowledge base failed: {e}")
@@ -3757,181 +3412,7 @@ async def delete_knowledge_base(knowledge_name: str):
 
 # ===================== 单文件子知识图谱接口（需求3） =====================
 
-def _safe_filename(file_id: str) -> str:
-    """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。"""
-    base = os.path.basename(file_id)
-    name, ext = os.path.splitext(base)
-    safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
-    return safe
-
-
-def _match_file_in_relations(file_name: str, file_id: str) -> bool:
-    """判断子图谱文件名是否匹配 relations 中的 file_id。
-
-    由于 _safe_filename 会将 '.md' 转为 '_md' 等变换，子图谱列表返回的文件名（如
-    '人形机器人_md'）与 relations 中原始的 file_id（如 '人形机器人.md'）存在差异。
-    此函数同时尝试多种匹配策略：
-      1. 精确 basename 匹配
-      2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
-      3. 对 file_name 做反向猜测（_ → .）后匹配
-      4. file_name 作为子串包含在 file_id 中
-      5. 同时做 safe 变换后比较（双向标准化兜底）
-    """
-    file_basename = os.path.basename(file_id)
-    fn_safe = _safe_filename(file_name)
-    fid_safe = _safe_filename(file_id)
-    # 策略1：精确匹配
-    if file_name == file_basename:
-        return True
-    # 策略2：file_id basename 的 safe 版本与 file_name 匹配
-    if fid_safe == file_name:
-        return True
-    # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
-    if "_" in file_name:
-        parts = file_name.rsplit("_", 1)
-        restored = parts[0] + "." + parts[1]
-        if restored == file_basename:
-            return True
-    # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
-    if file_name in file_id or file_basename.replace(".", "_") == file_name:
-        return True
-    # 策略5：双方都做 safe 变换后比较（处理中文编码/特殊字符差异）
-    if fn_safe == fid_safe:
-        return True
-    return False
-
-
-def _match_file_in_graph(file_name: str, file_id_val: str) -> bool:
-    """判断文件名是否匹配图谱节点中的 file_id 属性值。
-
-    file_id_val 可能是逗号分隔的多个来源路径，逐个拆分后调用 _match_file_in_relations。
-    """
-    for fid in file_id_val.split(","):
-        fid = fid.strip()
-        if not fid:
-            continue
-        if _match_file_in_relations(file_name, fid):
-            return True
-    return False
-
-
-class FileSubgraphParam(BaseModel):
-    file_name: str
-    knowledge_name: str = "test"
-
-
-@app.post("/get_file_subgraph")
-async def get_file_subgraph(param: FileSubgraphParam):
-    """获取指定文件的子知识图谱可视化数据（nodes/links）。
-
-    优先从子图谱文件加载；若文件不存在，回退到主图中按 file_id 属性过滤提取子图。
-    """
-    logger.info(f"get subgraph for file: {param.file_name}, knowledge: {param.knowledge_name}")
-    pipeline = get_pipeline(param.knowledge_name)
-    safe_name = _safe_filename(param.file_name)
-    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
-    subgraph_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
-
-    # 回退1：尝试用原始文件名在 subgraphs 目录中匹配
-    if not os.path.exists(subgraph_path):
-        if os.path.isdir(subgraph_dir):
-            for fname in os.listdir(subgraph_dir):
-                if fname.endswith("_subgraph.json"):
-                    orig = fname.replace("_subgraph.json", "")
-                    if orig == safe_name or param.file_name in orig:
-                        subgraph_path = os.path.join(subgraph_dir, fname)
-                        break
-
-    # 方案A：从子图谱文件加载
-    if os.path.exists(subgraph_path):
-        try:
-            data = read_graph_file(subgraph_path)
-            nodes = [
-                {"name": n.get("id", ""), "attributes": {k: v for k, v in n.items() if k != "id"}}
-                for n in data.get("nodes", [])
-            ]
-            links = [
-                {"source": l.get("source", ""), "target": l.get("target", ""), "relation": l.get("relation", "")}
-                for l in data.get("links", [])
-            ]
-            logger.info(f"subgraph loaded from file: {subgraph_path}, nodes={len(nodes)}, links={len(links)}")
-            return JSONResponse(content={
-                "nodes": nodes,
-                "links": links,
-                "meta": {"file_name": param.file_name, "node_count": len(nodes), "edge_count": len(links)},
-            })
-        except Exception as e:
-            logger.warning(f"子图谱文件读取失败，尝试从主图提取: {e}")
-
-    # 方案B（回退）：从主图中按 file_id 属性过滤提取子图
-    logger.info(f"subgraph file not found, extracting from main graph by file_id: {param.file_name}")
-    try:
-        # 重新加载主图以确保数据最新
-        try:
-            pipeline._setup_graph()
-        except Exception:
-            pass
-
-        all_nodes = pipeline.graph.get_nodes()
-        all_edges = pipeline.graph.get_edges()
-
-        # 按节点的 file_id 属性过滤（file_id 可能是逗号拼接的多个来源）
-        sub_node_names = set()
-        sub_nodes = []
-        for node_name, node_data in all_nodes:
-            if not str(node_name).strip():
-                continue
-            file_id_val = str(node_data.get("file_id", ""))
-            if param.file_name in file_id_val:
-                sub_node_names.add(str(node_name))
-                sub_nodes.append({"name": str(node_name), "attributes": dict(node_data)})
-
-        # 过滤边：两端节点都在子图中的边
-        sub_links = []
-        for u, v, edge_data in all_edges:
-            if str(u) in sub_node_names and str(v) in sub_node_names:
-                sub_links.append({
-                    "source": str(u), "target": str(v),
-                    "relation": edge_data.get("relation", ""),
-                })
-
-        if sub_nodes:
-            logger.info(f"subgraph extracted from main graph: nodes={len(sub_nodes)}, links={len(sub_links)}")
-            return JSONResponse(content={
-                "nodes": sub_nodes,
-                "links": sub_links,
-                "meta": {"file_name": param.file_name, "node_count": len(sub_nodes), "edge_count": len(sub_links)},
-            })
-        else:
-            return JSONResponse(
-                status_code=HTTPStatus.NOT_FOUND,
-                content={"error": f"文件 '{param.file_name}' 的子图谱不存在（子图谱文件缺失且主图中未找到对应节点）"},
-            )
-    except Exception as e:
-        logger.error(f"从主图提取子图失败: {e}")
-        return JSONResponse(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content={"error": f"子图谱提取失败: {e}"},
-        )
-
-
-@app.post("/list_subgraphs")
-async def list_subgraphs(param: ListFileParam):
-    """列出知识库下所有已生成的子知识图谱。
-
-    优先从 subgraphs 目录读取；若目录不存在或为空，回退到主图中按 file_id 统计。
-    """
-    logger.info(f"list subgraphs for knowledge: {param.knowledge_name}")
-    pipeline = get_pipeline(param.knowledge_name)
-    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
-
-    subgraphs = _load_subgraphs_from_directory(subgraph_dir)
-    if not subgraphs:
-        logger.info("subgraph dir empty, extracting file list from main graph")
-        subgraphs = _collect_subgraphs_from_main_graph(pipeline)
-
-    logger.info(f"found {len(subgraphs)} subgraphs for {param.knowledge_name}")
-    return JSONResponse(content={"subgraphs": subgraphs})
+app.include_router(subgraph_browsing_router)
 
 
 # ===================== 多子知识图谱合并接口（需求4） =====================
@@ -4168,197 +3649,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
     return JSONResponse(content={"message": "merge completed", "stats": stats})
 
 
-# ==================== 运行时配置管理接口 ====================
-
-class UpdateConfigParam(BaseModel):
-    section: str
-    data: Any
-
-
-class ImportConfigParam(BaseModel):
-    config: Dict[str, Any]
-
-
-@app.post("/get_config")
-async def get_config():
-    """获取当前运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。"""
-    cfg = _config_manager.load_runtime_config()
-    return JSONResponse(content=cfg)
-
-
-@app.post("/update_config")
-async def update_config(param: UpdateConfigParam):
-    """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
-    if param.section not in valid_sections:
-        return JSONResponse(
-            status_code=HTTPStatus.BAD_REQUEST,
-            content={"error": f"无效的 section: {param.section}，可选: {sorted(valid_sections)}"},
-        )
-    try:
-        # 与当前配置合并后再保存（前端可能只发送部分字段）
-        current = _config_manager.load_runtime_config()
-        old_value = deepcopy(current.get(param.section))
-        if isinstance(param.data, dict) and isinstance(current.get(param.section), dict):
-            merged = deepcopy(current[param.section])
-            _config_manager._deep_merge(merged, param.data)
-        elif isinstance(param.data, list) and isinstance(current.get(param.section), list):
-            merged = param.data  # 列表类型直接替换（LLM实例列表、视频服务列表）
-        else:
-            merged = param.data
-        updated = _config_manager.save_runtime_config(param.section, merged)
-        # 热更新：清缓存使下次请求使用新配置
-        _pipeline_cache.clear()
-        logger.info(f"[配置变更] update_config section={param.section}")
-        logger.info(f"[配置变更] 请求内容: {json.dumps(param.data, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改前: {json.dumps(old_value, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改后: {json.dumps(merged, ensure_ascii=False)}")
-        logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
-        return JSONResponse(content={"message": "ok", "updated_fields": [param.section]})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/reset_config")
-async def reset_config(section: Optional[str] = None):
-    """恢复运行时配置默认值。section=None 表示全部恢复。"""
-    try:
-        updated = _config_manager.reset_runtime_config(section)
-        _pipeline_cache.clear()
-        return JSONResponse(content={"message": "ok", "reset": section or "all"})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/export_config")
-async def export_config():
-    """导出完整配置：运行时服务配置 + 文档切分配置 + 自定义 Prompt。"""
-    cfg = _config_manager.load_runtime_config()
-    cfg["splitters"] = _config_manager.load_chunk_config()
-    cfg["prompts"] = _config_manager.load_prompts()
-    return JSONResponse(content=cfg)
-
-
-@app.post("/import_config")
-async def import_config(param: ImportConfigParam):
-    """导入完整配置文件。
-
-    兼容旧版仅包含运行时服务配置的 ragsdk_config.json；新版额外支持
-    splitters/chunk_config 与 prompts/prompt_config。
-    """
-    valid_runtime_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
-    imported = []
-    warnings = []
-    try:
-        cfg = param.config
-        for section in valid_runtime_sections:
-            if section in cfg:
-                _config_manager.save_runtime_config(section, cfg[section])
-                imported.append(section)
-
-        chunk_cfg = cfg.get("splitters", cfg.get("chunk_config"))
-        if chunk_cfg is not None:
-            _config_manager.save_chunk_config(chunk_cfg)
-            imported.append("splitters")
-
-        prompts_cfg = cfg.get("prompts", cfg.get("prompt_config"))
-        if prompts_cfg is not None:
-            _, prompt_warnings = _config_manager.save_prompts(prompts_cfg)
-            warnings.extend(prompt_warnings)
-            imported.append("prompts")
-
-        if not imported:
-            return JSONResponse(
-                status_code=HTTPStatus.BAD_REQUEST,
-                content={"error": "未识别到可导入的配置项"},
-            )
-
-        _pipeline_cache.clear()
-        logger.info(f"[配置变更] import_config imported={imported}")
-        return JSONResponse(content={"message": "ok", "imported": imported, "warnings": warnings})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-# ==================== 切分配置管理接口 ====================
-
-@app.post("/get_chunk_config")
-async def get_chunk_config():
-    """获取当前文档切分参数配置。"""
-    cfg = _config_manager.load_chunk_config()
-    return JSONResponse(content={"splitters": cfg})
-
-
-class UpdateChunkConfigParam(BaseModel):
-    splitters: Dict[str, Any]
-
-
-@app.post("/update_chunk_config")
-async def update_chunk_config(param: UpdateChunkConfigParam):
-    """更新文档切分参数配置。"""
-    try:
-        old_cfg = _config_manager.load_chunk_config()
-        _config_manager.save_chunk_config(param.splitters)
-        logger.info(f"[配置变更] update_chunk_config")
-        logger.info(f"[配置变更] 请求内容: {json.dumps(param.splitters, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改前: {json.dumps(old_cfg, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改后: {json.dumps(_config_manager.load_chunk_config(), ensure_ascii=False)}")
-        return JSONResponse(content={"message": "ok"})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/reset_chunk_config")
-async def reset_chunk_config():
-    """恢复文档切分参数默认值。"""
-    _config_manager.reset_chunk_config()
-    return JSONResponse(content={"message": "ok"})
-
-
-# ==================== 自定义 Prompt 管理接口 ====================
-
-@app.post("/get_prompts")
-async def get_prompts():
-    """获取当前自定义 Prompt 配置（含默认值）。"""
-    prompts = _config_manager.load_prompts()
-    return JSONResponse(content=prompts)
-
-
-class UpdatePromptsParam(BaseModel):
-    extraction: Optional[Dict[str, str]] = None
-    retrieval: Optional[Dict[str, str]] = None
-
-
-@app.post("/update_prompts")
-async def update_prompts(param: UpdatePromptsParam):
-    """更新自定义 Prompt 配置。返回 warnings 列表提示缺失必要变量的字段。"""
-    data = {}
-    if param.extraction:
-        data["extraction"] = param.extraction
-    if param.retrieval:
-        data["retrieval"] = param.retrieval
-    if not data:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
-                           content={"error": "至少提供 extraction 或 retrieval 中的一个"})
-    try:
-        old_prompts = _config_manager.load_prompts()
-        updated, warnings = _config_manager.save_prompts(data)
-        logger.info(f"[配置变更] update_prompts")
-        logger.info(f"[配置变更] 请求内容: {json.dumps(data, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改前: {json.dumps(old_prompts, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改后: {json.dumps(updated, ensure_ascii=False)}")
-        if warnings:
-            logger.info(f"[配置变更] 提示: {warnings}")
-        return JSONResponse(content={"message": "ok", "warnings": warnings})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/reset_prompts")
-async def reset_prompts():
-    """恢复自定义 Prompt 默认值。"""
-    _config_manager.reset_prompts()
-    return JSONResponse(content={"message": "ok"})
+app.include_router(configuration_router)
 
 
 # ==================== 文件/子图谱删除接口 ====================
