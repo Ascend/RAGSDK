@@ -1094,6 +1094,12 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 
 def _resolve_api_base_default() -> str:
     """Resolve the backend address without hard-coding localhost for remote deployments."""
+    # 部署约定：RAG_BACKEND_URL 显式指定完整后端地址（如 http://127.0.0.1:8820，
+    # 容器/隔离测试场景），优先级最高
+    configured = os.environ.get("RAG_BACKEND_URL", "").strip()
+    if configured:
+        return configured.rstrip("/")
+
     configured = os.environ.get("RAG_API_BASE", "").strip()
     if configured:
         return configured.rstrip("/")
@@ -1731,9 +1737,9 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
         return resp
     except requests.exceptions.ConnectionError:
         st.error(f"无法连接到后端服务：{url}\n请检查：\n"
-                 f"1. 后端服务是否已启动（python dify_graph_jianghuai.py）\n"
-                 f"2. 侧边栏「后端 API 地址」是否正确（应为 http://服务器IP:8039）\n"
-                 f"3. 是否有旧后端进程残留（检查端口: netstat -tlnp | grep 803）")
+                 f"1. 后端服务是否已启动（python dify_graph_jianghuai.py --port <端口>）\n"
+                 f"2. 侧边栏「后端 API 地址」是否与后端实际监听端口一致（当前：{api_base()}）\n"
+                 f"3. 是否有旧后端进程残留（按实际端口检查: netstat -tlnp | grep <端口>）")
     except requests.exceptions.Timeout:
         st.error(f"请求超时：{url}，请稍后重试。")
     except Exception as e:
@@ -2427,6 +2433,7 @@ with st.sidebar:
             st.session_state["mm_config"] = cfg.get("multimodal", {})
             st.session_state["video_configs"] = cfg.get("video", [])
             st.session_state["audio_config"] = cfg.get("audio", {})
+            st.session_state["long_video_config"] = cfg.get("long_video", {})
             mm_init = st.session_state["mm_config"]
             parser_servers_init = mm_init.get("parser_servers") or [mm_init.get("parser_server", "")]
             st.session_state["mm_parser_servers"] = [
@@ -2605,6 +2612,97 @@ with st.sidebar:
                     st.session_state.pop("_init_config", None)
                     _invalidate_runtime_config_cache()
                     st.success("视频解析配置已清空")
+                    st.rerun()
+                elif resp:
+                    st.error(f"清空失败: {resp.text[:200]}")
+
+        # ===== 长视频理解服务配置（LV-Service，KTS 语义分段）=====
+        # 配置 service_url 即接管全部视频格式（旧 VideoRAG 分支废弃保留为应急回退）；
+        # 清空 service_url 即回退旧分支，无 enabled 开关。shared_root 为 RAG 与
+        # LV-Service 的共享根目录（同机为本地目录，跨机为 NFS 挂载点）。
+        st.divider()
+        st.caption("长视频理解（LV-Service）— KTS 语义分段；配置 service_url 即接管全部视频（优先于 VideoRAG）")
+        lv = st.session_state.get("long_video_config", {})
+        lv_url = st.text_input(
+            "LV-Service 服务URL",
+            value=lv.get("service_url", ""),
+            key=f"lv_url_{_cfg_ver}",
+        )
+        lv_shared_root = st.text_input(
+            "共享根目录 shared_root（绝对路径）",
+            value=lv.get("shared_root", ""),
+            key=f"lv_root_{_cfg_ver}",
+        )
+        lvc1, lvc2 = st.columns(2)
+        with lvc1:
+            lv_target = st.number_input(
+                "目标段长(秒)", 5.0, 600.0,
+                value=float(lv.get("target_segment_duration", 25.0)),
+                key=f"lv_target_{_cfg_ver}",
+            )
+            lv_max_frames = st.number_input(
+                "单段最大代表帧数", 1, 24,
+                value=int(lv.get("max_frames_per_segment", 8)),
+                key=f"lv_maxf_{_cfg_ver}",
+            )
+        with lvc2:
+            lv_tau = st.number_input(
+                "选帧去重阈值 τ（越小帧越多）", 0.0, 0.99,
+                value=float(lv.get("dedup_diff_threshold", 0.05)),
+                key=f"lv_tau_{_cfg_ver}",
+            )
+            lv_conc = st.number_input(
+                "描述并发度", 1, 64,
+                value=int(lv.get("describe_concurrency", 8)),
+                key=f"lv_conc_{_cfg_ver}",
+            )
+        lv_token = st.text_input(
+            "Token（留空不携带鉴权头）", type="password",
+            value=lv.get("token", ""),
+            key=f"lv_token_{_cfg_ver}",
+        )
+        if st.button("测试长视频服务连接", key="test_lv", use_container_width=True):
+            if not lv_url.strip():
+                st.error("请先填写服务URL")
+            else:
+                _do_test_connection("/test_long_video", {
+                    "service_url": lv_url.strip(), "token": lv_token.strip(),
+                })
+
+        col_slv, col_rlv = st.columns(2)
+        with col_slv:
+            if st.button("保存长视频配置", key="save_lv", use_container_width=True):
+                lv_data = {
+                    "service_url": _normalize_service_url(lv_url, ""),
+                    "shared_root": lv_shared_root.strip(),
+                    "target_segment_duration": lv_target,
+                    "dedup_diff_threshold": lv_tau,
+                    "max_frames_per_segment": lv_max_frames,
+                    "poll_interval_sec": int(lv.get("poll_interval_sec", 5)),
+                    "max_wait_sec": int(lv.get("max_wait_sec", 1800)),
+                    "describe_concurrency": lv_conc,
+                    "graph_build_async": bool(lv.get("graph_build_async", True)),
+                    "fallback_to_legacy_video_service": bool(lv.get("fallback_to_legacy_video_service", False)),
+                    "token": lv_token.strip(),
+                }
+                resp = request("POST", "/update_config",
+                               json={"section": "long_video", "data": lv_data}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["long_video_config"] = lv_data
+                    _invalidate_runtime_config_cache()
+                    st.success("长视频理解配置已保存并生效")
+                elif resp:
+                    st.error(f"保存失败: {resp.text[:200]}")
+        with col_rlv:
+            if st.button("清空长视频配置", key="reset_lv", use_container_width=True):
+                lv_empty = dict(st.session_state.get("long_video_config", {}))
+                lv_empty["service_url"] = ""
+                resp = request("POST", "/update_config",
+                               json={"section": "long_video", "data": lv_empty}, timeout=30)
+                if resp and resp.status_code < 300:
+                    st.session_state["long_video_config"] = lv_empty
+                    _invalidate_runtime_config_cache()
+                    st.success("长视频理解配置已清空（回退旧视频分支）")
                     st.rerun()
                 elif resp:
                     st.error(f"清空失败: {resp.text[:200]}")

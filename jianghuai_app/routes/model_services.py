@@ -260,6 +260,45 @@ async def test_audio(param: TestAudioParam):
     return await _probe_openai_compatible(param.service_url, param.token, "音频解析")
 
 
+class TestLongVideoParam(BaseModel):
+    """长视频理解服务（LV-Service）连通性测试参数。"""
+    service_url: str
+    token: Optional[str] = ""
+
+
+@router.post("/test_long_video")
+async def test_long_video(param: TestLongVideoParam):
+    """测试长视频理解服务（LV-Service）连通性：GET /v1/long_video/health 聚合探测。
+
+    LV-Service 健康检查聚合「服务自身 + 共享根写读回环 + embedding 服务」三项探测；
+    HTTP 200 表示全部正常，503 表示降级（响应体含逐项检查结果），均如实透传给前端。
+    """
+    if not param.service_url:
+        return _test_response(False, "请先填写服务URL")
+    url = normalize_service_url(param.service_url, "").rstrip("/")
+    headers = {"Authorization": f"Bearer {param.token}"} if param.token else {}
+    try:
+        resp = await asyncio.to_thread(httpx.get, f"{url}/v1/long_video/health", headers=headers, timeout=15)
+        payload = {}
+        try:
+            payload = resp.json()
+        except ValueError:
+            pass
+        if resp.status_code == 200:
+            checks = payload.get("checks", {})
+            return _test_response(True, f"连接成功，长视频服务可用（HTTP 200，检查项：{checks}）")
+        if resp.status_code == 503:
+            return _test_response(False, f"服务可达但处于降级状态，检查项：{payload.get('checks', payload)}")
+        return _test_response(False, f"服务返回错误（HTTP {resp.status_code}）：{resp.text[:200]}")
+    except httpx.ConnectError:
+        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
+    except httpx.TimeoutException:
+        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
+    except Exception as e:
+        logger.error(f"test long video failed: {e}")
+        return _test_response(False, f"连接失败: {str(e)[:200]}")
+
+
 class TestMineruParam(BaseModel):
     """MinerU 解析服务连通性测试参数。"""
     service_url: str

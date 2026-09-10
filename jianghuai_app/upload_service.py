@@ -40,8 +40,10 @@ from .upload_utils import (
     _validate_upload_extension,
     upload_file_dir,
 )
+from .long_video import get_long_video_client
 from .video_processing import (
     VideoServiceTimeoutError,
+    _process_long_video_to_documents,
     _process_video_to_documents,
     _save_upload_file_stream,
 )
@@ -209,7 +211,19 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
         return file_path, None
 
     if _is_video_file(file_path):
-        # 并发控制：信号量已占满时直接拒绝
+        # 长视频新链路（KTS 语义分段，集成 RFC v0.9 §4.1）：service_url 已配置时
+        # 接管全部视频格式；未配置时走旧视频分支（废弃保留），无 enabled 开关
+        if get_long_video_client() is not None:
+            if _video_upload_semaphore.locked():
+                raise UploadError(
+                    HTTPStatus.TOO_MANY_REQUESTS,
+                    f"Video upload concurrency limit reached (max {VIDEO_UPLOAD_CONCURRENCY}), please retry later",
+                )
+            async with _video_upload_semaphore:
+                docs = await _process_long_video_to_documents(file_path, file_size)
+            logger.info(f"long-video-to-documents completed, {len(docs)} segments from: {file_path}")
+            return file_path, docs
+        # 旧视频分支（废弃保留）：并发控制：信号量已占满时直接拒绝
         if _video_upload_semaphore.locked():
             raise UploadError(
                 HTTPStatus.TOO_MANY_REQUESTS,

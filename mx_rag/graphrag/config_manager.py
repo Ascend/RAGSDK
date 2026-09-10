@@ -91,6 +91,25 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
 DEFAULT_VIDEO_CONFIGS: List[Dict[str, Any]] = [
 ]
 
+# —— 长视频理解服务默认配置（KTS 语义分段，LV-Service 外部服务） ——
+# 路由规则（集成 RFC v0.9 §4.1/§12.1-4）：仅当 service_url 已配置时长视频分支接管
+# 全部视频格式处理；未配置时回退旧视频分支（废弃保留），不单设 enabled 开关。
+# shared_root 为 RAG 与 LV-Service 的共享根目录（同机部署为本地目录，跨机为 NFS
+# 挂载点），接口路径一律为相对其的相对路径；NAS 非硬依赖（模型服务 base64 传输）。
+DEFAULT_LONG_VIDEO_CONFIG: Dict[str, Any] = {
+    "service_url": "",
+    "shared_root": "",
+    "target_segment_duration": 25.0,
+    "dedup_diff_threshold": 0.05,
+    "max_frames_per_segment": 8,
+    "poll_interval_sec": 5,
+    "max_wait_sec": 1800,
+    "describe_concurrency": 8,
+    "graph_build_async": True,
+    "fallback_to_legacy_video_service": False,
+    "token": "",
+}
+
 # —— 音频解析服务默认配置（ASR 语音转写，OpenAI 兼容接口） ——
 # 音频文件经 AudioLoader 切分为重叠片段后，批量调用 AudioTextLLM 转写，
 # 转写结果落盘为 .md 后复用文档加载/切分/入库/图谱构建全流程。
@@ -225,6 +244,7 @@ _NORMALIZE_RULES: Dict[str, Dict[str, str]] = {
     "embedding": {"url": "/v1/embeddings", "urls": "/v1/embeddings", "instances": "/v1/embeddings"},
     "multimodal": {"parser_server": "", "parser_servers": "", "vlm_servers": "/v1/chat/completions"},
     "video": {"service_url": ""},
+    "long_video": {"service_url": ""},
 }
 
 
@@ -360,6 +380,7 @@ class ConfigManager:
             "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
             "audio": deepcopy(DEFAULT_AUDIO_CONFIG),
             "query_llm": deepcopy(DEFAULT_QUERY_LLM_CONFIG),
+            "long_video": deepcopy(DEFAULT_LONG_VIDEO_CONFIG),
         }
 
         if os.path.exists(self._config_file):
@@ -464,6 +485,7 @@ class ConfigManager:
                 "video": deepcopy(DEFAULT_VIDEO_CONFIGS),
                 "audio": deepcopy(DEFAULT_AUDIO_CONFIG),
                 "query_llm": deepcopy(DEFAULT_QUERY_LLM_CONFIG),
+                "long_video": deepcopy(DEFAULT_LONG_VIDEO_CONFIG),
             }
 
             if section:
@@ -636,6 +658,42 @@ class ConfigManager:
                         v = _VALIDATORS.get(field)
                         if v and not v(vc[field]):
                             raise ValueError(f"video[{idx}].{field} 值不合法: {vc[field]}")
+
+        elif section == "long_video":
+            lv = config.get("long_video", {})
+            if not isinstance(lv, dict):
+                raise ValueError("long_video 必须为字典")
+            service_url = lv.get("service_url", "")
+            if service_url and not _VALIDATORS["service_url"](service_url):
+                raise ValueError(f"long_video.service_url 格式不合法: {service_url}")
+            if service_url:
+                shared_root = lv.get("shared_root", "")
+                if not isinstance(shared_root, str) or not shared_root:
+                    raise ValueError("启用长视频链路时 long_video.shared_root 不能为空")
+                if not os.path.isabs(shared_root):
+                    raise ValueError(f"long_video.shared_root 须为绝对路径: {shared_root}")
+            if not isinstance(lv.get("target_segment_duration", 25.0), (int, float)) or not (
+                0 < lv.get("target_segment_duration", 25.0) <= 86400
+            ):
+                raise ValueError(f"long_video.target_segment_duration 值不合法: {lv.get('target_segment_duration')}")
+            threshold = lv.get("dedup_diff_threshold", 0.05)
+            if not isinstance(threshold, (int, float)) or not (0 <= threshold < 1.0):
+                raise ValueError(f"long_video.dedup_diff_threshold 值不合法: {threshold}")
+            max_frames = lv.get("max_frames_per_segment", 8)
+            if not isinstance(max_frames, int) or not (1 <= max_frames <= 24):
+                raise ValueError(f"long_video.max_frames_per_segment 值不合法: {max_frames}")
+            for field, hi in [("poll_interval_sec", 3600), ("max_wait_sec", 86400)]:
+                val = lv.get(field, 5)
+                if not isinstance(val, (int, float)) or not (0 < val <= hi):
+                    raise ValueError(f"long_video.{field} 值不合法: {val}")
+            concurrency = lv.get("describe_concurrency", 8)
+            if not isinstance(concurrency, int) or not (1 <= concurrency <= 64):
+                raise ValueError(f"long_video.describe_concurrency 值不合法: {concurrency}")
+            for field in ("graph_build_async", "fallback_to_legacy_video_service"):
+                if not isinstance(lv.get(field, False), bool):
+                    raise ValueError(f"long_video.{field} 必须为布尔值")
+            if "token" in lv and not _VALIDATORS["token"](lv["token"]):
+                raise ValueError("long_video.token 值不合法（长度≤128）")
 
         elif section == "audio":
             ac = config.get("audio", {})
@@ -843,6 +901,10 @@ class ConfigManager:
     def get_video_configs(self) -> List[Dict[str, Any]]:
         """获取视频处理服务配置列表。"""
         return self.load_runtime_config()["video"]
+
+    def get_long_video_config(self) -> Dict[str, Any]:
+        """获取长视频理解服务配置（KTS 语义分段；service_url 未配置时长视频分支不接管）。"""
+        return self.load_runtime_config()["long_video"]
 
     def get_audio_config(self) -> Dict[str, Any]:
         """获取音频解析服务配置（ASR 语音转写）。"""

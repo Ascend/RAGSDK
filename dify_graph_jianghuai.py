@@ -110,4 +110,14 @@ app.include_router(merged_graph_list_router)
 app.include_router(assets_router)
 
 if __name__ == '__main__':
-    uvicorn.run(app, host="0.0.0.0", port=8039)
+    # 后端端口指定优先级：--port 命令行参数 > 环境变量 RAG_BACKEND_PORT > 默认 8039
+    # （隔离测试场景：python dify_graph_jianghuai.py --port 8820）
+    import argparse
+    import os
+    _parser = argparse.ArgumentParser(description="RAG demo backend")
+    _parser.add_argument(
+        "--port", type=int, default=int(os.environ.get("RAG_BACKEND_PORT", "8039")),
+        help="后端服务端口（默认 8039；亦可由环境变量 RAG_BACKEND_PORT 指定）",
+    )
+    _args = _parser.parse_args()
+    uvicorn.run(app, host="0.0.0.0", port=_args.port)

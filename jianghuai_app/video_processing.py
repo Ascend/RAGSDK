@@ -13,6 +13,14 @@ from loguru import logger
 
 from .runtime import _config_manager, _log_config_if_changed
 from .upload_utils import UploadError
+from .long_video import process_long_video
+from mx_rag.long_video import (
+    LongVideoBadRequestError,
+    LongVideoConcurrencyError,
+    LongVideoError,
+    LongVideoServiceUnavailableError,
+    LongVideoTimeoutError,
+)
 
 
 # 大文件流式写入块大小
@@ -360,3 +368,27 @@ async def _process_video_to_documents(file_path: str, file_size: int) -> Optiona
     except Exception as e:
         logger.error(f"video to documents conversion failed: {e}")
         return None
+
+
+async def _process_long_video_to_documents(file_path: str, file_size: int) -> List[Document]:
+    """长视频新链路（KTS 语义分段）：LV-Service 分段 + VLM 段描述 → Document 列表。
+
+    错误映射（集成 RFC v0.9 §5.2）：400 输入非法 / 502 服务不可达 / 504 超时 /
+    429 并发满。服务侧故障且 fallback_to_legacy_video_service=true 时，
+    由编排模块内部降级旧视频分支（输入错误类故障不降级）。
+    """
+    try:
+        docs = await process_long_video(file_path, file_size, legacy_fallback=_process_video_to_documents)
+    except LongVideoBadRequestError as e:
+        raise UploadError(HTTPStatus.BAD_REQUEST, str(e))
+    except LongVideoTimeoutError as e:
+        raise UploadError(HTTPStatus.GATEWAY_TIMEOUT, str(e))
+    except LongVideoConcurrencyError as e:
+        raise UploadError(HTTPStatus.TOO_MANY_REQUESTS, str(e))
+    except (LongVideoServiceUnavailableError, LongVideoError) as e:
+        raise UploadError(HTTPStatus.BAD_GATEWAY, str(e))
+    if docs is None:
+        raise UploadError(HTTPStatus.BAD_GATEWAY, "Long video processing failed, please retry later")
+    if not docs:
+        raise UploadError(HTTPStatus.BAD_REQUEST, "Long video processing produced no valid content")
+    return docs
