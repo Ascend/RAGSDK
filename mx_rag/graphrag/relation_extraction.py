@@ -279,6 +279,9 @@ class LLMRelationExtractor:
         results = []
         failed_docs = []
         for i, doc in enumerate(docs):
+            if i in failed_indices:
+                failed_docs.append(doc)
+                continue
             result = {
                 "raw_text": doc.page_content,
                 "file_id": doc.metadata["source"],
@@ -290,8 +293,6 @@ class LLMRelationExtractor:
                 "llm_output_event_event": outputs["event_relation"][i][0],
             }
             results.append(result)
-            if i in failed_indices:
-                failed_docs.append(doc)
 
         return results, failed_docs
 
