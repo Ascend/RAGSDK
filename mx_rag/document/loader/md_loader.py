@@ -43,6 +43,56 @@ from mx_rag.utils.file_check import SecFileCheck
 
 IMAGE_DESCRIPTION_PREFIX = "图片描述："
 TABLE_BOUNDARY_COMMENT = "<!-- mx-rag-table-boundary -->"
+_HTML_SPACE_ENTITY_PATTERN = re.compile(r"(?:&nbsp;|&#0*32;|&#x0*20;)", re.IGNORECASE)
+
+
+def _normalize_table_whitespace_entities(markdown: str) -> str:
+    """Decode HTML space entities only where Markdown table parsing needs it.
+
+    A trailing ``&#x20;`` makes an otherwise valid separator row fail Markdown
+    table recognition, after which ``unstructured`` can flatten the header and
+    separator into ordinary text. Fenced and indented code is preserved exactly.
+    """
+    result = []
+    fence_char = ""
+    fence_length = 0
+
+    for raw_line in markdown.splitlines(keepends=True):
+        content = raw_line.rstrip("\r\n")
+        ending = raw_line[len(content):]
+        fence_match = re.match(r"^\s*(`{3,}|~{3,})", content)
+
+        if fence_char:
+            result.append(raw_line)
+            if fence_match:
+                marker = fence_match.group(1)
+                if (
+                    marker[0] == fence_char
+                    and len(marker) >= fence_length
+                    and re.fullmatch(rf"\s*{re.escape(marker)}\s*", content)
+                ):
+                    fence_char = ""
+                    fence_length = 0
+            continue
+
+        if fence_match:
+            marker = fence_match.group(1)
+            fence_char = marker[0]
+            fence_length = len(marker)
+            result.append(raw_line)
+            continue
+
+        if content.startswith(("    ", "\t")):
+            result.append(raw_line)
+            continue
+
+        normalized = _HTML_SPACE_ENTITY_PATTERN.sub(" ", content)
+        stripped = normalized.strip()
+        if not stripped or (stripped.startswith("|") and stripped.endswith("|")):
+            content = normalized
+        result.append(content + ending)
+
+    return "".join(result)
 
 
 def _html_table_to_markdown(html: str) -> str:
@@ -108,7 +158,9 @@ class MarkdownLoader(BaseLoader, mxBaseLoader):
         # impossible later in ``_handle_table``.
         with open(self.file_path, "r", encoding="utf-8") as markdown_file:
             raw_markdown = markdown_file.read()
-        normalized_markdown = html_tables_to_markdown(raw_markdown)
+        normalized_markdown = _normalize_table_whitespace_entities(
+            html_tables_to_markdown(raw_markdown)
+        )
         elements = partition_md(text=normalized_markdown)
         logger.info(f"Total markdown elements count: {len(elements)}")
 

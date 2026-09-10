@@ -42,6 +42,12 @@ def _cell_text(content: str) -> str:
 
 def _parse_row(row_html: str) -> List[Tuple[str, str, int, int]]:
     """Return (tag, text, rowspan, colspan) cells for a single HTML row."""
+    # Expand empty cells before matching paired tags. Otherwise a <td/> can
+    # consume the following cell's closing tag, shifting subsequent values.
+    row_html = _SELF_CLOSING_CELL_PATTERN.sub(
+        lambda match: f"<{match.group('tag')}{match.group('attrs')}></{match.group('tag')}>",
+        row_html,
+    )
     cells = []
     for match in _CELL_PATTERN.finditer(row_html):
         attrs = match.group("attrs")
@@ -51,9 +57,6 @@ def _parse_row(row_html: str) -> List[Tuple[str, str, int, int]]:
             _span(attrs, "rowspan"),
             _span(attrs, "colspan"),
         ))
-    for match in _SELF_CLOSING_CELL_PATTERN.finditer(row_html):
-        attrs = match.group("attrs")
-        cells.append((match.group("tag").lower(), "", _span(attrs, "rowspan"), _span(attrs, "colspan")))
     return cells
 
 
@@ -151,6 +154,11 @@ def _looks_like_column_header_row(
         return False
     if labeled_width * 2 < table_width:
         return False
+
+    # Explicit headers may be numeric (years, quarters, levels). Treating them
+    # as data can detach lower header levels from their rowspan/colspan parent.
+    if all(cell[0] == "th" for cell in labels):
+        return True
 
     numeric_labels = sum(
         1

@@ -7,10 +7,7 @@ import asyncio
 import zipfile
 import tarfile
 import threading
-import queue
-from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from collections import defaultdict
 from dataclasses import dataclass, field
 
 from paddle.base import libpaddle
@@ -18,40 +15,29 @@ import uvicorn
 import httpx
 from http import HTTPStatus
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from loguru import logger
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
-from pymilvus import MilvusClient, DataType
+from mx_rag.storage.vectorstore import SearchMode
 
-from mx_rag.document.splitter import MarkdownTextSplitter, MarkdownTableSplitter
-from mx_rag.knowledge import KnowledgeStore, KnowledgeDB
-from mx_rag.retrievers import FullTextRetriever, Retriever
-from mx_rag.storage.vectorstore import OpenGaussDB, SearchMode
-from sqlalchemy import URL, create_engine
-
-from mx_rag.embedding.service import TEIEmbedding
-from langchain_community.document_loaders import TextLoader
 from langchain_core.documents import Document
-from langchain_core.embeddings import Embeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter, CharacterTextSplitter
-from mx_rag.document import LoaderMng
-from mx_rag.reranker.service import TEIReranker
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from mx_rag.utils import ClientParam
-from mx_rag.llm import LLMParameterConfig, Text2TextLLM, AudioTextLLM
-from mx_rag.graphrag import GraphRAGPipeline
+from mx_rag.llm import LLMParameterConfig, AudioTextLLM
 from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.graphrag.multimodal import MultimodalPrepare, MultimodalConfig
 from mx_rag.utils import Lang
-from mx_rag.utils.common import read_graph_file, MB
-from mx_rag.document.loader import DocxLoader, CsvLoader, PowerPointLoader, MarkdownLoader, ImageLoader, \
-    XlsLoader, XlsxLoader, PdfLoader, AudioLoader
-from mx_rag.storage.document_store import MilvusDocstore
-from mx_rag.storage.vectorstore import MilvusDB
-from mx_rag.graphrag.config_manager import ConfigManager, normalize_service_url, \
-    QUERY_ENTITY_EXACT_PROMPT_DEFAULT, TEXT_RAG_TEMPLATE_DEFAULT
+from mx_rag.utils.common import read_graph_file
+from mx_rag.document.loader import AudioLoader
+from jianghuai_app.ingest import _partition_pending_files
+from jianghuai_app.subgraphs import (
+    _safe_filename,
+    _match_file_in_relations,
+    _match_file_in_graph,
+)
 
 import sys
 
@@ -82,24 +68,45 @@ logger.success("start to run the server")
 
 # --------------------------- 配置 ---------------------------
 # --------------------------- 配置管理器（热更新支持） ---------------------------
-WORK_DIR = os.environ.get("RAGSDK_WORK_DIR", "./data")
-_config_manager = ConfigManager(work_dir=WORK_DIR)
-
-
-def _get_app_config() -> Dict[str, Any]:
-    return _config_manager.get_app_config()
-
-
-def _get_global_token() -> str:
-    return _get_app_config().get("token", "")
-
-
-def _get_opengauss_config() -> Dict[str, str]:
-    return _get_app_config().get("opengauss", {})
-
-
-def _get_milvus_url() -> str:
-    return _get_app_config().get("milvus", {}).get("url", "./data/milvus.db")
+# 此导入会创建共享配置管理器，必须放在日志配置之后、应用创建之前。
+from jianghuai_app.runtime import (
+    WORK_DIR,
+    _config_manager,
+    _get_app_config,
+    _get_global_token,
+    _get_opengauss_config,
+    _last_logged_config,
+    _log_config_if_changed,
+)
+# 模型客户端依赖共享配置，须在 runtime 初始化之后导入。
+from jianghuai_app.model_clients import (
+    get_embedding,
+)
+from jianghuai_app.resources import (
+    get_opengauss_vector,
+    get_milvus_vector,
+    get_chunk_store,
+    get_chunk_vector_store,
+    get_graph_chunk_vector_store,
+    get_all_vector_store,
+    get_knowledge_db,
+    get_knowledge_store,
+)
+from jianghuai_app.pipelines import (
+    init_global_pipeline,
+    get_pipeline,
+    remove_pipeline_cache,
+)
+from jianghuai_app.documents import get_loader_mng, _load_and_split_documents
+# 模型服务路由依赖共享配置，须在 runtime 初始化之后导入。
+from jianghuai_app.routes.model_services import router as model_services_router
+from jianghuai_app.routes.retrieval import router as retrieval_router
+from jianghuai_app.routes.configuration import router as configuration_router
+from jianghuai_app.routes.browsing import (
+    file_router as file_browsing_router,
+    knowledge_router as knowledge_browsing_router,
+    subgraph_router as subgraph_browsing_router,
+)
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -111,17 +118,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-# 配置生效日志：仅在配置值变化时打印一次（避免高频调用（如每次检索构建 embedding/reranker）刷屏）
-_last_logged_config: Dict[str, Any] = {}
-
-
-def _log_config_if_changed(tag: str, cfg_dict: Any) -> None:
-    """配置值变化时打印一次生效日志，便于测试时确认控制台修改已真正生效。"""
-    if _last_logged_config.get(tag) != cfg_dict:
-        _last_logged_config[tag] = cfg_dict
-        logger.info(f"[{tag}] {json.dumps(cfg_dict, ensure_ascii=False)}")
 
 
 @app.get("/task_progress/{progress_id}")
@@ -144,645 +140,6 @@ async def delete_task_progress(progress_id: str):
     with _TASK_PROGRESS_LOCK:
         _TASK_PROGRESS.pop(progress_id, None)
     return JSONResponse(content={"message": "ok"})
-
-
-class MultiTEIEmbedding(Embeddings):
-    """多个 TEI embedding 服务的轻量负载均衡包装，保持 Embeddings 常用接口。"""
-
-    def __init__(self, instances: List[Dict[str, str]], default_token: str):
-        self.instances = [
-            {
-                "url": item["url"].rstrip("/"),
-                "model_name": item.get("model_name", ""),
-                "token": item.get("token") or default_token,
-            }
-            for item in instances
-            if item.get("url")
-        ]
-        self._clients = [
-            TEIEmbedding(
-                url=item["url"],
-                client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                token=item["token"],
-                model_name=item["model_name"],
-            )
-            for item in self.instances
-        ]
-        self._rr_index = 0
-        self._rr_lock = threading.Lock()
-
-    def _next_client(self):
-        with self._rr_lock:
-            client = self._clients[self._rr_index % len(self._clients)]
-            self._rr_index += 1
-            return client
-
-    def embed_query(self, text: str) -> List[float]:
-        return self._next_client().embed_query(text)
-
-    def embed_documents(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
-        if not texts:
-            return []
-        batches = [
-            (start, texts[start:start + batch_size])
-            for start in range(0, len(texts), batch_size)
-        ]
-        result = [None] * len(texts)
-        task_queue = queue.Queue()
-        for batch_info in batches:
-            task_queue.put(batch_info)
-
-        def _run_client(client_idx: int):
-            client = self._clients[client_idx]
-            while True:
-                try:
-                    start, batch = task_queue.get_nowait()
-                except queue.Empty:
-                    return
-                logger.info(
-                    "Embedding batch submitted: server={}, model={}, start={}, size={}",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                )
-                batch_start = time.time()
-                vectors = client.embed_documents(batch, batch_size=batch_size)
-                if len(vectors) != len(batch):
-                    raise ValueError(
-                        f"embedding server {self.instances[client_idx]['url']} returned {len(vectors)} "
-                        f"vectors for {len(batch)} texts"
-                    )
-                result[start:start + len(batch)] = vectors
-                logger.info(
-                    "Embedding batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                    time.time() - batch_start,
-                )
-                task_queue.task_done()
-
-        workers = min(len(self._clients), len(batches))
-        with ThreadPoolExecutor(max_workers=workers) as executor:
-            futures = [executor.submit(_run_client, idx) for idx in range(workers)]
-            for future in futures:
-                future.result()
-        return result
-
-
-class MultiTEIReranker:
-    """多个 TEI reranker 服务的轻量负载均衡包装，失败时沿用空分数降级语义。"""
-
-    def __init__(self, instances: List[Dict[str, str]], default_token: str):
-        self.instances = [
-            {
-                "url": item["url"].rstrip("/"),
-                "model_name": item.get("model_name", ""),
-                "token": item.get("token") or default_token,
-            }
-            for item in instances
-            if item.get("url")
-        ]
-        self._clients = [
-            TEIReranker(
-                url=item["url"],
-                client_param=ClientParam(timeout=10, retries=0, use_http=True),
-                token=item["token"],
-                model_name=item["model_name"],
-            )
-            for item in self.instances
-        ]
-        self._rr_index = 0
-        self._rr_lock = threading.Lock()
-
-    def _next_client(self):
-        with self._rr_lock:
-            client = self._clients[self._rr_index % len(self._clients)]
-            self._rr_index += 1
-            return client
-
-    def rerank(self, query: str, texts: List[str], batch_size: int = 32):
-        if not texts:
-            return []
-        batches = [
-            (start, texts[start:start + batch_size])
-            for start in range(0, len(texts), batch_size)
-        ]
-        result = [0.0] * len(texts)
-        task_queue = queue.Queue()
-        for batch_info in batches:
-            task_queue.put(batch_info)
-
-        def _run_client(client_idx: int):
-            client = self._clients[client_idx]
-            while True:
-                try:
-                    start, batch = task_queue.get_nowait()
-                except queue.Empty:
-                    return
-                logger.info(
-                    "Reranker batch submitted: server={}, model={}, start={}, size={}",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                )
-                batch_start = time.time()
-                scores = client.rerank(query, batch, batch_size=batch_size)
-                if len(scores) != len(batch):
-                    raise ValueError(
-                        f"reranker server {self.instances[client_idx]['url']} returned {len(scores)} "
-                        f"scores for {len(batch)} texts"
-                    )
-                result[start:start + len(batch)] = [float(score) for score in scores]
-                logger.info(
-                    "Reranker batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
-                    self.instances[client_idx]["url"],
-                    self.instances[client_idx]["model_name"],
-                    start,
-                    len(batch),
-                    time.time() - batch_start,
-                )
-                task_queue.task_done()
-
-        workers = min(len(self._clients), len(batches))
-        try:
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = [executor.submit(_run_client, idx) for idx in range(workers)]
-                for future in futures:
-                    future.result()
-        except Exception as e:
-            logger.error(f"multi reranker failed, fallback to empty scores: {e}")
-            return []
-        return result
-
-
-# 获取向量模型对象
-def get_embedding():
-    # 初始化embedding客户端对象
-    emb_cfg = _config_manager.get_embedding_config()
-    instances = emb_cfg.get("instances") or [{
-        "url": url,
-        "model_name": emb_cfg.get("model_name", ""),
-        "token": emb_cfg.get("token", ""),
-    } for url in (emb_cfg.get("urls") or ([emb_cfg.get("url")] if emb_cfg.get("url") else []))]
-    instances = [
-        item for item in instances
-        if item.get("url") and (item.get("model_name") or emb_cfg.get("model_name"))
-    ]
-    _log_config_if_changed("Embedding 配置生效",
-                           {"instances": [
-                               {"url": item.get("url"), "model_name": item.get("model_name")}
-                               for item in instances
-                           ]})
-    if not instances:
-        raise ValueError("Embedding 服务未配置，请先在服务配置中填写 Embedding 服务URL和模型名称并保存")
-    # response_limit_size 放大到上限 10MB：TEIEmbedding.embed_documents 默认 32 文本/批，
-    # 高维 embedding 模型（如 Qwen3-VL-Embedding-2B，2048+ 维）单批响应 JSON 可达 1MB+，
-    # 超过 ClientParam 默认 1MB 会触发 RequestUtils.post "content length exceed limit"，
-    # 导致入库 embedding 失败（tei get response failed）。
-    # 实测 32×2048 维 ≈ 1.3MB、32×8192 维 ≈ 5.2MB，10MB 上限可覆盖主流模型；
-    # 检索场景 embed_query 单文本不受影响。
-    default_token = emb_cfg.get("token") or _get_global_token()
-    if len(instances) > 1:
-        return MultiTEIEmbedding(instances=instances, default_token=default_token)
-    instance = instances[0]
-    return TEIEmbedding(url=instance["url"],
-                        client_param=ClientParam(use_http=True, response_limit_size=10 * MB),
-                        token=instance.get("token") or default_token,
-                        model_name=instance.get("model_name") or emb_cfg["model_name"])
-
-# 获取向量模型对象
-def get_embedding_dim():
-    # 初始化embedding客户端对象
-    emb = get_embedding()
-    return len(emb.embed_query("The capital of China is Beijing."))
-
-# 获取排序模型对象
-def get_reranker():
-    # 初始化embedding客户端对象
-    rerank_cfg = _config_manager.get_reranker_config()
-    instances = rerank_cfg.get("instances") or [{
-        "url": url,
-        "model_name": rerank_cfg.get("model_name", ""),
-        "token": rerank_cfg.get("token", ""),
-    } for url in (rerank_cfg.get("urls") or ([rerank_cfg.get("url")] if rerank_cfg.get("url") else []))]
-    instances = [
-        item for item in instances
-        if item.get("url") and (item.get("model_name") or rerank_cfg.get("model_name"))
-    ]
-    _log_config_if_changed("Reranker 配置生效",
-                           {"instances": [
-                               {"url": item.get("url"), "model_name": item.get("model_name")}
-                               for item in instances
-                           ]})
-    default_token = rerank_cfg.get("token") or _get_global_token()
-    if not instances:
-        raise ValueError("Reranker 服务未配置，请先在服务配置中填写 Reranker 服务URL和模型名称并保存")
-    if len(instances) > 1:
-        return MultiTEIReranker(instances=instances, default_token=default_token)
-    instance = instances[0]
-    return TEIReranker(url=instance["url"], client_param=ClientParam(timeout=10, retries=0, use_http=True),
-                        token=instance.get("token") or default_token,
-                        model_name=instance.get("model_name") or rerank_cfg["model_name"])
-
-def get_llms():
-    """从配置管理器动态构建 LLM 实例列表，支持用户自定义多实例"""
-    llms = []
-    llm_configs = [
-        cfg for cfg in _config_manager.get_llm_configs()
-        if cfg.get("base_url") and cfg.get("model_name")
-    ]
-    # 打印实际生效的 LLM 配置，便于测试时确认「LLM 模型配置」面板已生效
-    _log_config_if_changed("LLM 配置生效", [
-        {"base_url": c.get("base_url"), "model_name": c.get("model_name"),
-         "max_tokens": c.get("max_tokens"), "temperature": c.get("temperature"),
-         "top_p": c.get("top_p"), "timeout": c.get("timeout")} for c in llm_configs
-    ])
-    if not llm_configs:
-        raise ValueError("LLM 服务未配置，请先在服务配置中填写 LLM 服务URL和模型名称并保存")
-    for llm_config in llm_configs:
-        llm = Text2TextLLM(
-            base_url=llm_config["base_url"],
-            model_name=llm_config["model_name"],
-            llm_config=LLMParameterConfig(
-                max_tokens=llm_config["max_tokens"],
-                temperature=llm_config["temperature"],
-                top_p=llm_config["top_p"]
-            ),
-            client_param=ClientParam(timeout=llm_config["timeout"], use_http=True),
-            token=llm_config.get("token") or _get_global_token()
-        )
-        llms.append(llm)
-    return llms
-
-
-def _get_query_llm() -> Optional[Text2TextLLM]:
-    """获取检索问答专用 LLM（graph_query/normal_query/fusion_query 的回答生成）。
-
-    配置了检索问答模型（query_llm.enabled=True 且 service_url/model_name 完整）时返回
-    对应实例；未配置/参数不完整时返回 None，调用方回退到 pipeline.primary_llm，
-    完全不影响原有流程。
-    """
-    qcfg = _config_manager.get_query_llm_config()
-    # 打印实际生效的检索问答模型配置（变化时打印一次），便于测试时确认面板已生效
-    _log_config_if_changed("检索问答模型配置生效", qcfg)
-    if not qcfg.get("enabled", False):
-        return None
-    service_url = qcfg.get("service_url", "")
-    model_name = qcfg.get("model_name", "")
-    if not service_url or not model_name:
-        logger.warning("检索问答模型已启用但 service_url/model_name 不完整，回退到默认 LLM")
-        return None
-    return Text2TextLLM(
-        base_url=service_url,
-        model_name=model_name,
-        token=qcfg.get("token", "") or _get_global_token(),
-        llm_config=LLMParameterConfig(
-            max_tokens=int(qcfg.get("max_tokens", 8192)),
-            temperature=float(qcfg.get("temperature", 0.01)),
-        ),
-        client_param=ClientParam(timeout=int(qcfg.get("timeout", 180)), use_http=True),
-    )
-
-
-def _query_llm_answer(prompt: str, fallback_llm: Text2TextLLM, max_retries: int = 3) -> str:
-    """使用检索问答专用 LLM 生成回答；未配置时回退到默认 LLM（原流程）。
-
-    两个 LLM 均可能返回空串（服务失败），按原逻辑重试。
-    """
-    query_llm = _get_query_llm()
-    response = ""
-    for attempt in range(1, max_retries + 1):
-        if query_llm is not None:
-            response = query_llm.chat(prompt)
-        else:
-            response = fallback_llm.chat(prompt)
-        if response.strip():
-            break
-        logger.warning(f"Failed to get response, retry {attempt}")
-    if response == "":
-        logger.warning(f'No response from LLM after {max_retries} attempts.')
-    return response
-
-def get_opengauss_vector(collection_name):
-    opengauss_cfg = _get_opengauss_config()
-    required = ["username", "password", "host", "port", "database"]
-    if not all(opengauss_cfg.get(field) for field in required):
-        raise ValueError("OpenGauss 配置不完整，请先配置 username/password/host/port/database")
-    dim = get_embedding_dim()
-    url = URL.create(
-        "opengauss+psycopg2",
-        **opengauss_cfg
-    )
-    engine = create_engine(url)
-    vector_store = OpenGaussDB.create(
-        engine=engine,
-        dense_dim=dim,
-        collection_name=collection_name
-    )
-    return vector_store
-
-# 获取向量数据库对象
-def get_milvus_vector(collection_name):
-    milvus_client = MilvusClient(_get_milvus_url())
-    dim = get_embedding_dim()
-    vector_store = MilvusDB.create(
-        client=milvus_client,
-        x_dim=dim,
-        collection_name=collection_name
-    )
-    return vector_store
-
-
-def get_chunk_store(knowledge_name: str):
-    milvus_client = MilvusClient(_get_milvus_url())
-    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_chunk")
-
-def get_chunk_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_chunk_vector")
-
-def get_graph_triples_chunks_store(knowledge_name: str):
-    milvus_client = MilvusClient(_get_milvus_url())
-    return MilvusDocstore(milvus_client, collection_name=f"{knowledge_name}_graph_triples_chunk")
-
-# 获取向量数据库对象
-def get_graph_triple_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_triple_vector")
-
-# 获取向量数据库对象
-def get_graph_chunk_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_chunk_vector")
-
-# 获取向量数据库对象
-def get_graph_node_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_node_vector")
-
-# 获取向量数据库对象
-def get_graph_concept_vector_store(knowledge_name: str):
-    return get_milvus_vector(f"{knowledge_name}_graph_concept_vector")
-
-def get_all_vector_store(knowledge_name: str):
-    get_chunk_store(knowledge_name)
-    get_chunk_vector_store(knowledge_name)
-
-    get_graph_triples_chunks_store(knowledge_name)
-    get_graph_triple_vector_store(knowledge_name)
-    get_graph_chunk_vector_store(knowledge_name)
-    get_graph_node_vector_store(knowledge_name)
-    get_graph_concept_vector_store(knowledge_name)
-
-# 获取文档加载器，和切分器
-def get_loader_mng():
-    # 初始化文档加载切分管理器
-    loader_mng = LoaderMng()
-    # 从配置管理器加载用户自定义切分参数
-    chunk_config = _config_manager.load_chunk_config()
-    # 打印实际生效的文档切分参数（变化时打印一次），便于测试时确认「文档切分」面板已生效
-    _log_config_if_changed("文档切分配置生效", chunk_config)
-
-    # 注册文档加载器，可以使用mxrag提供的，也可以使用langchain提供的，同时也可实现langchain_community.document_loaders.base.BaseLoader
-    # 接口类自定义实现文档解析功能
-    loader_mng.register_loader(loader_class=TextLoader, file_types=[".txt"])
-    loader_mng.register_loader(loader_class=MarkdownLoader, file_types=[".md"])
-    loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
-    loader_mng.register_loader(loader_class=XlsLoader, file_types=[".xls"])
-    loader_mng.register_loader(loader_class=XlsxLoader, file_types=[".xlsx"])
-    loader_mng.register_loader(loader_class=CsvLoader, file_types=[".csv"])
-    loader_mng.register_loader(loader_class=PdfLoader, file_types=[".pdf"])
-    loader_mng.register_loader(loader_class=PowerPointLoader, file_types=[".pptx"])
-
-    # 图片 Loader（VLM 解析失败时的降级路径，以 base64 形式存储原图）
-    loader_mng.register_loader(loader_class=ImageLoader, file_types=[".jpg", ".jpeg", ".png"])
-
-    # 注册文档切分器，可自定义实现langchain_text_splitters.base.TextSplitter基类对文档进行切分
-    # 通用文档切分器
-    general_cfg = chunk_config.get("通用文档", {})
-    loader_mng.register_splitter(splitter_class=CharacterTextSplitter,
-                                 file_types=[".docx", ".txt", ".pdf",  ".pptx"],
-                                 splitter_params={"separator": general_cfg.get("separator", r"(?<=[.?!。！？])\s*"),
-                                                    "chunk_size": general_cfg.get("chunk_size", 50),
-                                                    "chunk_overlap": general_cfg.get("chunk_overlap", 0),
-                                                    "length_function": len,
-                                                    "is_separator_regex": general_cfg.get("is_separator_regex", True)
-                                                  }
-                                 )
-    # Markdown 切分器
-    md_cfg = chunk_config.get("Markdown", {})
-    loader_mng.register_splitter(splitter_class=MarkdownTextSplitter,
-                                 file_types=[".md"],
-                                 splitter_params={
-                                                    "chunk_size": md_cfg.get("chunk_size", 200),
-                                                    "chunk_overlap": md_cfg.get("chunk_overlap", 50),
-                                                  }
-                                 )
-    # CSV XLS XLSX 切分器
-    csv_cfg = chunk_config.get("CSV", {})
-    loader_mng.register_splitter(splitter_class=MarkdownTableSplitter,
-                                 file_types=[".csv", ".xls", ".xlsx"],
-                                 splitter_params={
-                                                    "chunk_size": csv_cfg.get("chunk_size", 500),
-                                                    "chunk_overlap": csv_cfg.get("chunk_overlap", 0),
-                                                  }
-                                 )
-    return loader_mng
-
-
-# 获取知识库对象
-def get_knowledge_db(knowledge_name: str):
-    chunk_store = get_chunk_store(knowledge_name)
-    vector_store = get_chunk_vector_store(knowledge_name)
-    knowledge_store = KnowledgeStore(db_path=os.path.join(WORK_DIR,"knowledge_store_sql.db"))
-    knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
-
-    # 初始化知识库管理
-    knowledge_db = KnowledgeDB(
-        knowledge_store=knowledge_store,
-        chunk_store=chunk_store,
-        vector_store=vector_store,
-        knowledge_name=knowledge_name,
-        white_paths=["/home"],
-        user_id="knowledge_demo",
-    )
-
-    return knowledge_db
-
-
-# --------------------------- 知识库元数据管理（多知识库支持） ---------------------------
-_knowledge_store_cache: Optional[KnowledgeStore] = None
-
-
-def get_knowledge_store() -> KnowledgeStore:
-    """返回单例 KnowledgeStore（SQLite 元数据管理器），用于多知识库的创建/列表/删除。"""
-    global _knowledge_store_cache
-    if _knowledge_store_cache is None:
-        db_path = os.path.join(WORK_DIR, "knowledge_store_sql.db")
-        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-        _knowledge_store_cache = KnowledgeStore(db_path)
-    return _knowledge_store_cache
-
-
-# --------------------------- Pipeline 工厂（按知识库缓存） ---------------------------
-# 缓存：knowledge_name -> GraphRAGPipeline 实例
-_pipeline_cache: Dict[str, "GraphRAGPipeline"] = {}
-
-
-def init_global_pipeline(knowledge_name: str):
-    llms = get_llms()
-    # 模型
-    # rerank_model = get_reranker()
-    embedding_model = get_embedding()
-    if not os.path.lexists(WORK_DIR):
-        os.makedirs(WORK_DIR)
-    # Pipeline：使用知识库专属 graph_name，确保不同知识库的图谱文件相互隔离
-    safe_kb = re.sub(r'\W', '_', knowledge_name)
-    graph_name = f"dify_graph_{safe_kb}"
-    pipeline = GraphRAGPipeline(
-        os.path.abspath(WORK_DIR), llms, embedding_model, get_embedding_dim(),
-        # rerank_model=rerank_model,
-        graph_name=graph_name,
-        node_vector_store=get_graph_node_vector_store(knowledge_name),
-        triples_vector_store=get_graph_triple_vector_store(knowledge_name),
-        triples_chunks_store=get_graph_triples_chunks_store(knowledge_name),
-        concept_vector_store=get_graph_concept_vector_store(knowledge_name),
-    )
-    return pipeline
-
-
-def get_pipeline(knowledge_name: str):
-    """按 knowledge_name 获取（必要时创建并缓存）GraphRAGPipeline 实例。"""
-    if knowledge_name not in _pipeline_cache:
-        _pipeline_cache[knowledge_name] = init_global_pipeline(knowledge_name)
-    return _pipeline_cache[knowledge_name]
-
-
-# 根据问题从数据库中检索相似片段
-def _get_collection_dim(milvus_client, collection_name: str) -> Optional[int]:
-    """读取 Milvus 集合的向量维度（首个 FLOAT/BINARY_VECTOR 字段的 dim）；读取失败返回 None。
-
-    兼容 pymilvus 各版本 describe_collection 返回形态：
-    CollectionSchema 对象（FieldSchema.dtype/.params）或 dict（fields[].dtype|type/.params）。
-    """
-    try:
-        schema = milvus_client.describe_collection(collection_name)
-    except Exception as e:
-        logger.warning(f"describe_collection failed for {collection_name}: {e}")
-        return None
-    fields = getattr(schema, "fields", None)
-    if not fields and isinstance(schema, dict):
-        fields = schema.get("fields")
-    if not fields:
-        return None
-    for f in fields:
-        dtype = getattr(f, "dtype", None)
-        if dtype is None and isinstance(f, dict):
-            dtype = f.get("dtype") or f.get("type")  # 不同版本键名可能为 dtype/type
-        try:
-            dtype_val = int(dtype) if dtype is not None else None
-        except (TypeError, ValueError):
-            dtype_val = None
-        if dtype_val in (int(DataType.FLOAT_VECTOR), int(DataType.BINARY_VECTOR)):
-            params = getattr(f, "params", None)
-            if params is None and isinstance(f, dict):
-                params = f.get("params")
-            dim = (params or {}).get("dim")
-            if dim:
-                return int(dim)
-    return None
-
-
-def _milvus_dim_error_message(e: Exception) -> Optional[str]:
-    """将 Milvus 向量维度不匹配异常转换为中文提示；非维度问题返回 None（继续原异常）。"""
-    msg = str(e)
-    if "dimension mismatch" in msg or "dimension is not equal" in msg:
-        return ("知识库向量集合维度与当前 Embedding 模型维度不一致，检索无法执行。"
-                "请恢复原来的 Embedding 模型配置，或删除知识库后重新上传文档构建。"
-                f"（Milvus: {msg[:120]}）")
-    return None
-
-
-def _check_vector_dim_mismatch(knowledge_name: str) -> Optional[str]:
-    """检查知识库主向量集合维度与当前 Embedding 模型维度是否一致。
-
-    背景：Milvus 集合维度在首次创建时固定（create_collection 对已存在集合直接跳过），
-    若用户修改了 Embedding 模型配置（模型输出维度变化），检索时查询向量维度
-    与集合维度不一致会抛 "vector dimension mismatch"（500 内部错误）。
-
-    本检查在检索前执行：维度一致返回 None（正常流程零影响）；
-    不一致返回中文提示（含两个集合的实际维度与处理建议）。
-    """
-    try:
-        collection_name = f"{knowledge_name}_chunk_vector"
-        milvus_client = MilvusClient(_get_milvus_url())
-        if not milvus_client.has_collection(collection_name):
-            return None  # 集合不存在（未入库），首次检索会按当前维度创建
-        col_dim = _get_collection_dim(milvus_client, collection_name)
-        if col_dim is None:
-            logger.warning(f"[向量维度检查] 无法读取集合 {collection_name} 的维度，跳过预检查")
-            return None  # 读取失败不阻塞检索（由 invoke 层的 MilvusException 兜底转换）
-        cur_dim = get_embedding_dim()
-        if col_dim != cur_dim:
-            logger.warning(f"[向量维度不匹配] knowledge={knowledge_name}, collection={collection_name}, "
-                           f"collection_dim={col_dim}, embedding_dim={cur_dim}")
-            return (f"知识库向量集合维度（{col_dim}）与当前 Embedding 模型维度（{cur_dim}）不一致，"
-                    f"检索无法执行。请恢复原来的 Embedding 模型配置，"
-                    f"或删除知识库「{knowledge_name}」后重新上传文档构建。")
-    except Exception as e:
-        logger.warning(f"check vector dim failed: {e}")
-    return None
-
-
-def retrieve_similarity_docs(query, top_k, score_threshold, knowledge_name: str):
-    # 检索前检查向量集合维度与当前 Embedding 模型维度是否一致：
-    # 维度不匹配时 Milvus 直接抛 "vector dimension mismatch"（500），此处提前给出明确提示
-    dim_msg = _check_vector_dim_mismatch(knowledge_name)
-    if dim_msg:
-        raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=dim_msg)
-    # 获取embedding对象
-    emb = get_embedding()
-    # 获取文本和向量数据库对象
-    chunk_store = get_chunk_store(knowledge_name)
-    vector_store = get_chunk_vector_store(knowledge_name)
-    # 配置向量检索器，
-    dense_retriever = Retriever(
-        vector_store=vector_store,
-        document_store=chunk_store,
-        embed_func=emb.embed_documents,
-        k=top_k,
-        score_threshold=score_threshold,
-    )
-
-    # 调用检索器从向量数据库中查找出和query最相近的tok个文档chunk
-    # 兜底：即使预检查未拦截（如集合维度读取失败），Milvus 抛出的维度不匹配异常
-    # 也转换为 400 中文提示，避免 500 内部错误
-    try:
-        dense_res = dense_retriever.invoke(query)
-    except Exception as e:
-        dim_msg = _milvus_dim_error_message(e)
-        if dim_msg:
-            raise HTTPException(status_code=HTTPStatus.BAD_REQUEST, detail=dim_msg)
-        raise
-
-    # 配置全文检索器，其实现原理为BM25检索
-    full_text_retriever = FullTextRetriever(document_store=chunk_store, k=top_k)
-
-    full_text_res = full_text_retriever.invoke(query)
-
-    # 合并检索结果
-    docs = dense_res + full_text_res
-
-    # 两路检索，可能检索到重复的片段，去重处理
-    contents = set()
-    new_docs = []
-    for doc in docs:
-        if doc.page_content not in contents:
-            new_docs.append(doc)
-            contents.add(doc.page_content)
-
-    logger.info("retrieve similarity chunks from knowledge successfully")
-    return new_docs
 
 
 def _get_multimodal_config():
@@ -845,11 +202,11 @@ def _get_multimodal_config():
 
 
 def _check_multimodal_needed(file_path):
-    """判断文件是否需要多模态解析（支持 .pdf、.pptx、.docx、图片、音频及视频格式）。
+    """判断文件是否需要多模态解析（支持 PDF、PPTX、DOCX、XLS、XLSX、图片、音频及视频）。
 
-    注意：.xls / .xlsx / .csv 不再走 MinerU —— 大表格经 MinerU 转 md 后切分质量差，
-    改由 get_loader_mng 的 XlsLoader/XlsxLoader/CsvLoader + MarkdownTableSplitter 直接按
-    数据行切分（每片为合法子表格），再走后续入库流程。
+    .xls / .xlsx 与 PDF 等文档共用 MinerU → MarkdownLoader → MarkdownTextSplitter
+    链路，保留表格行和表头。未启用多模态或解析失败时仍可回退本地 Excel Loader；
+    .csv 继续使用 CsvLoader + MarkdownTableSplitter。
 
     音频文件不受 multimodal.enabled 总开关约束：是否解析由音频解析配置
     （audio.enabled）单独控制，未启用时在音频分支给出明确错误提示。
@@ -860,7 +217,7 @@ def _check_multimodal_needed(file_path):
     if not mm_cfg.get("enabled", False):
         return False
     multimodal_exts = {
-        ".pdf", ".pptx", ".docx",
+        ".pdf", ".pptx", ".docx", ".xls", ".xlsx",
         ".jpg", ".jpeg", ".png",
         ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
     }
@@ -880,13 +237,13 @@ VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm"}
 AUDIO_EXTENSIONS = {".aac", ".acc", ".mp3", ".wav"}
 
 # 多模态解析后入库文档名变为 {stem}.md 的文件类型（与 _process_multimodal_upload
-# 的转换规则一致：pdf/pptx/docx 走 MinerU、图片走 md 路径、音频走 ASR 转写稿）。
-# 图片还可能在解析失败时降级为 ImageLoader（按原文件名入库），因此图片查重需双候选。
-MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".jpg", ".jpeg", ".png",
+# 的转换规则一致：pdf/pptx/docx/xls/xlsx 走 MinerU、图片走 md 路径、音频走 ASR 转写稿）。
+# 图片和 Excel 还可能按原文件名入库，查重时需兼容原文件名与 md 文件名。
+MD_INGEST_EXTENSIONS = {".pdf", ".pptx", ".docx", ".xls", ".xlsx", ".jpg", ".jpeg", ".png",
                         ".aac", ".acc", ".mp3", ".wav"}
 
-# 可合并进入一次 MinerU batch 的文档类型。图片、音频、视频和表格仍走原链路。
-MINERU_BATCH_EXTENSIONS = {".pdf", ".pptx", ".docx"}
+# 可合并进入一次 MinerU batch 的文档类型。图片、音频、视频和 CSV 仍走原链路。
+MINERU_BATCH_EXTENSIONS = {".pdf", ".pptx", ".docx", ".xls", ".xlsx"}
 
 
 def _is_audio_file(file_path):
@@ -2459,7 +1816,7 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         else:
             file_path, docs = await _process_multimodal_upload(file_path, file_size)
         file_obj = Path(file_path)
-        # 判断是否为多模态转换生成的 md（pdf/pptx/docx/图片/音频 → {stem}.md）：
+        # 判断是否为多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频 → {stem}.md）：
         # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
         converted_md = (
             Path(file_path).suffix.lower() == ".md"
@@ -3134,54 +2491,6 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
     logger.info(f"batch MinerU matched markdown: {matched}/{produced}")
 
 
-def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
-    """根据文件类型加载并切分文档，返回 Document 列表。
-
-    Args:
-        converted_md: True 表示该 .md 由多模态解析转换生成（pdf/pptx/docx/图片/音频
-            经 MinerU/ASR 转写而来）。这类文件使用「通用文档」组的切分参数（与界面
-            默认分组一致），避免用户配置「通用文档」chunk_size 后对 PDF 等不生效；
-            直接上传的 .md 仍使用「Markdown」组参数。
-    """
-    loader_mng = get_loader_mng()
-    loader_info = loader_mng.get_loader(file_obj.suffix)
-    # 图片文件无注册 splitter（降级路径），其余文件正常获取
-    try:
-        splitter_info = loader_mng.get_splitter(file_obj.suffix)
-    except KeyError:
-        splitter_info = None
-    # 打印实际生效的加载器与切分参数，便于测试时确认「文档切分」面板配置已生效
-    logger.info(f"[切分参数生效] file={os.path.basename(str(file_obj))}, "
-                f"loader={loader_info.loader_class.__name__}, "
-                f"loader_params={loader_info.loader_params}, "
-                f"converted_md={converted_md}")
-    loader = loader_info.loader_class(file_path=file_obj.as_posix(), **loader_info.loader_params)
-    if converted_md:
-        # 多模态转换生成的 md（pdf/pptx/docx/图片/音频）：切分参数取自「通用文档」组，
-        # 与界面默认分组对齐（MarkdownTextSplitter 保留标题结构，参数受通用文档组控制）
-        general_cfg = _config_manager.load_chunk_config().get("通用文档", {})
-        _conv_chunk_size = int(general_cfg.get("chunk_size", 200))
-        _conv_chunk_overlap = int(general_cfg.get("chunk_overlap", 50))
-        splitter = MarkdownTextSplitter(
-            chunk_size=_conv_chunk_size,
-            chunk_overlap=_conv_chunk_overlap,
-        )
-        # 注：MarkdownTextSplitter 无公开 chunk_size 属性（私有 _chunk_size），
-        # 日志直接打印配置值，避免 AttributeError
-        logger.info(f"[切分参数生效] converted_md 使用通用文档组: "
-                    f"splitter=MarkdownTextSplitter, "
-                    f"splitter_params={{'chunk_size': {_conv_chunk_size}, "
-                    f"'chunk_overlap': {_conv_chunk_overlap}}}")
-        return loader.load_and_split(splitter)
-    if splitter_info:
-        logger.info(f"[切分参数生效] splitter={splitter_info.splitter_class.__name__}, "
-                    f"splitter_params={splitter_info.splitter_params}")
-        splitter = splitter_info.splitter_class(**splitter_info.splitter_params)
-        return loader.load_and_split(splitter)
-    # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
-    return loader.load()
-
-
 def _log_split_chunks(docs: list):
     """打印切分文档片段信息（验证埋点）。"""
     logger.info(f"文档切分完成，共 {len(docs)} 个片段")
@@ -3791,6 +3100,7 @@ async def get_pending_ingest(task_id: str):
 
 # ==================== 两阶段上传：确认/取消入库接口 ====================
 
+
 class ConfirmIngestParam(BaseModel):
     task_id: str
     file_names: Optional[List[str]] = None
@@ -3818,15 +3128,9 @@ async def confirm_ingest(param: ConfirmIngestParam, progress_id: Optional[str] =
         is_running = record.get("status") == "running"
 
         if param.file_names:
-            target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
-            selected = [pr for pr in all_results
-                        if os.path.basename(pr.get("filename", "")) in target_set]
-            remaining = [pr for pr in all_results
-                         if os.path.basename(pr.get("filename", "")) not in target_set]
-            remaining_files_preview = [
-                item for item in all_files
-                if os.path.basename(item.get("filename", "")) not in target_set
-            ]
+            selected, remaining, remaining_files_preview = _partition_pending_files(
+                all_results, all_files, param.file_names
+            )
             logger.info(f"[/confirm_ingest] task={task_id}, 指定文件 {len(selected)} 个入库, "
                         f"剩余 {len(remaining)} 个保留待处理, running={is_running}")
         else:
@@ -3893,15 +3197,9 @@ async def cancel_ingest(param: CancelIngestParam):
         all_files = list(record.get("files", []))
         is_running = record.get("status") == "running"
         if param.file_names:
-            target_set = {os.path.basename(n.strip()) for n in param.file_names if n.strip()}
-            dropped = [pr for pr in all_results
-                       if os.path.basename(pr.get("filename", "")) in target_set]
-            remaining = [pr for pr in all_results
-                         if os.path.basename(pr.get("filename", "")) not in target_set]
-            remaining_files_preview = [
-                item for item in all_files
-                if os.path.basename(item.get("filename", "")) not in target_set
-            ]
+            dropped, remaining, remaining_files_preview = _partition_pending_files(
+                all_results, all_files, param.file_names
+            )
             logger.info(f"[/cancel_ingest] task={task_id}, 丢弃 {len(dropped)} 个文件, "
                         f"剩余 {len(remaining)} 个保留, running={is_running}")
         else:
@@ -3925,512 +3223,9 @@ async def cancel_ingest(param: CancelIngestParam):
                                  "task_status": "running" if is_running else "complete"})
 
 
-class RetrievalParam(BaseModel):
-    query: str
-    knowledge_name: str = "test"
-    retrieval_setting: Optional[dict] = {"top_k": 5, "score_threshold": 0.6, "subgraph_depth": 3}
-
-
-class TestQueryLLMParam(BaseModel):
-    """检索问答模型连通性测试参数（前端传当前输入框值，未保存也可测试）。"""
-    service_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-class FetchModelsParam(BaseModel):
-    """模型列表拉取参数。通过后端代理请求，确保与后端真实网络路径一致。"""
-    service_url: str
-    token: Optional[str] = ""
-
-
-def _resolve_models_url(service_url: str) -> str:
-    """从 OpenAI 兼容推理地址推导 /v1/models 地址。"""
-    url = normalize_service_url(service_url, "")
-    if not url:
-        return ""
-    url = url.rstrip("/")
-    if url.endswith("/v1/models"):
-        return url
-    for seg in ("/chat/completions", "/embeddings", "/rerank", "/completions"):
-        idx = url.find(seg)
-        if idx != -1 and url[:idx].endswith("/v1"):
-            return url[:idx] + "/models"
-    if url.endswith("/v1"):
-        return url + "/models"
-    if "/v1/" in url:
-        return url.split("/v1/", 1)[0] + "/v1/models"
-    return url + "/v1/models"
-
-
-@app.post("/fetch_models")
-async def fetch_models(param: FetchModelsParam):
-    """从后端侧拉取 OpenAI 兼容服务模型列表，避免前端机器网络不可达造成误判。"""
-    models_url = _resolve_models_url(param.service_url)
-    if not models_url:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
-                            content={"success": False, "message": "请先填写服务URL", "models": []})
-    headers = {}
-    if param.token:
-        headers["Authorization"] = f"Bearer {param.token}"
-    try:
-        logger.info(f"[fetch_models] request models_url={models_url}")
-        resp = await asyncio.to_thread(httpx.get, models_url, headers=headers, timeout=8)
-        if resp.status_code >= 300:
-            return JSONResponse(content={
-                "success": False,
-                "message": f"模型列表拉取失败（HTTP {resp.status_code}）：{resp.text[:200]}",
-                "models": [],
-                "models_url": models_url,
-            })
-        data = resp.json()
-        items = data.get("data", []) if isinstance(data, dict) else data
-        names = []
-        for item in items:
-            if isinstance(item, dict):
-                name = item.get("id") or item.get("model") or item.get("name")
-                if name:
-                    names.append(str(name))
-            elif isinstance(item, str):
-                names.append(item)
-        return JSONResponse(content={
-            "success": bool(names),
-            "message": f"拉取成功，共 {len(names)} 个模型" if names else "服务可达但未返回模型名称",
-            "models": names,
-            "models_url": models_url,
-        })
-    except httpx.TimeoutException:
-        return JSONResponse(content={"success": False, "message": f"连接超时：{models_url}",
-                                     "models": [], "models_url": models_url})
-    except Exception as e:
-        logger.error(f"fetch models failed: {e}")
-        return JSONResponse(content={"success": False, "message": f"模型列表拉取失败: {str(e)[:200]}",
-                                     "models": [], "models_url": models_url})
-
-
-@app.post("/test_query_llm")
-async def test_query_llm(param: TestQueryLLMParam):
-    """测试检索问答模型服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求。
-
-    与「测试后端连接」按钮定位一致：仅供前端在配置面板即时验证服务可达性，
-    不影响任何入库/检索流程。成功返回 {"success": true}，失败返回 {"success": false, message}。
-    注意：前端传当前输入框值（可能只填 ip:port），必须先规范化再发起请求，
-    否则 RequestUtils 的 URL 校验（is_url_valid 要求 http(s):// 前缀）会直接失败。
-    """
-    try:
-        if not param.service_url or not param.model_name:
-            return JSONResponse(content={
-                "success": False,
-                "message": "请先填写服务URL与模型名称",
-            })
-        service_url = normalize_service_url(param.service_url, "/v1/chat/completions")
-        logger.info(f"[test_query_llm] request service_url={service_url}, model={param.model_name}")
-        llm = Text2TextLLM(
-            base_url=service_url,
-            model_name=param.model_name,
-            token=param.token or _get_global_token(),
-            client_param=ClientParam(timeout=15, use_http=True),
-            llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
-        )
-        resp = llm.chat("ping", llm_config=llm.llm_config)
-        if resp:
-            return JSONResponse(content={
-                "success": True,
-                "message": f"连接成功，模型已响应（{len(resp)} 字符）",
-            })
-        return JSONResponse(content={
-            "success": False,
-            "message": "服务可达但模型无响应，请检查模型名称、token 与接口路径",
-        })
-    except Exception as e:
-        logger.error(f"test query llm failed: {e}")
-        return JSONResponse(content={"success": False, "message": f"连接失败: {str(e)[:200]}"})
-
-
-def _test_response(success: bool, message: str) -> JSONResponse:
-    """测试连接接口的统一响应包装：{"success": bool, "message": str}。"""
-    return JSONResponse(content={"success": success, "message": message})
-
-
-class TestLlmParam(BaseModel):
-    """LLM 服务连通性测试参数（前端传当前输入框值，未保存也可测试）。"""
-    base_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_llm")
-async def test_llm(param: TestLlmParam):
-    """测试 LLM 服务连通性：用提供的 URL/模型名/token 发一个最小 chat 请求（同 /test_query_llm 模式）。"""
-    try:
-        if not param.base_url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        base_url = normalize_service_url(param.base_url, "/v1/chat/completions")
-        logger.info(f"[test_llm] request base_url={base_url}, model={param.model_name}")
-        llm = Text2TextLLM(
-            base_url=base_url,
-            model_name=param.model_name,
-            token=param.token or _get_global_token(),
-            client_param=ClientParam(timeout=15, use_http=True),
-            llm_config=LLMParameterConfig(max_tokens=16, temperature=0.1),
-        )
-        resp = llm.chat("ping", llm_config=llm.llm_config)
-        if resp:
-            return _test_response(True, f"连接成功，模型已响应（{len(resp)} 字符）")
-        return _test_response(False, "服务可达但模型无响应，请检查模型名称、token 与接口路径")
-    except Exception as e:
-        logger.error(f"test llm failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestRerankerParam(BaseModel):
-    """Reranker 服务连通性测试参数。"""
-    url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_reranker")
-async def test_reranker(param: TestRerankerParam):
-    """测试 Reranker 服务连通性：最小 rerank 调用验证。"""
-    try:
-        if not param.url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        url = normalize_service_url(param.url, "/v1/rerank")
-        logger.info(f"[test_reranker] request url={url}, model={param.model_name}")
-        reranker = TEIReranker(url=url, client_param=ClientParam(timeout=3, retries=0, use_http=True),
-                               token=param.token or _get_global_token(), model_name=param.model_name,
-                               allow_legacy_fallback=False)
-        scores = reranker.rerank("ping", ["ping"], batch_size=1)
-        if len(scores) > 0:
-            return _test_response(True, "连接成功，Reranker 服务正常（已重排 1 个文本）")
-        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
-    except Exception as e:
-        logger.error(f"test reranker failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestEmbeddingParam(BaseModel):
-    """Embedding 服务连通性测试参数。"""
-    url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_embedding")
-async def test_embedding(param: TestEmbeddingParam):
-    """测试 Embedding 服务连通性：最小 embed_query 调用验证。"""
-    try:
-        if not param.url or not param.model_name:
-            return _test_response(False, "请先填写服务URL与模型名称")
-        url = normalize_service_url(param.url, "/v1/embeddings")
-        logger.info(f"[test_embedding] request url={url}, model={param.model_name}")
-        emb = TEIEmbedding(url=url, client_param=ClientParam(timeout=15, use_http=True,
-                                                             response_limit_size=10 * MB),
-                           token=param.token or _get_global_token(), model_name=param.model_name)
-        vec = emb.embed_query("ping")
-        if vec:
-            return _test_response(True, f"连接成功，Embedding 服务正常（向量维度 {len(vec)}）")
-        return _test_response(False, f"服务可达但返回为空，请检查模型名称、token 与接口路径（实际请求: {url}）")
-    except Exception as e:
-        logger.error(f"test embedding failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-async def _probe_openai_compatible(base_url: str, token: str, service_name: str) -> JSONResponse:
-    """探测 OpenAI 兼容服务（GET /v1/models）：VLM / 音频 ASR 共用。
-
-    vLLM 等 OpenAI 兼容服务均支持 /v1/models；无法携带音频/图片内容做最小真实调用，
-    因此以模型列表探测验证「服务可达 + 模型列表可返回」，失败时给出具体原因。
-    """
-    url = normalize_service_url(base_url, "/v1/chat/completions")
-    base = url.rsplit("/v1", 1)[0] if "/v1" in url else url
-    headers = {}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        resp = await asyncio.to_thread(httpx.get, f"{base}/v1/models", headers=headers, timeout=15)
-        if resp.status_code < 300:
-            data = resp.json()
-            items = data.get("data", []) if isinstance(data, dict) else []
-            names = []
-            for it in items:
-                if isinstance(it, dict):
-                    n = it.get("id") or it.get("model") or it.get("name")
-                    if n:
-                        names.append(str(n))
-            names_str = ", ".join(names[:5]) if names else "未返回模型列表"
-            return _test_response(True, f"连接成功，{service_name} 服务可用"
-                                        f"（HTTP {resp.status_code}，模型：{names_str}）")
-        return _test_response(False, f"服务可达但返回错误（HTTP {resp.status_code}）：{resp.text[:200]}")
-    except httpx.ConnectError:
-        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
-    except httpx.TimeoutException:
-        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
-    except Exception as e:
-        logger.error(f"probe openai compatible service failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-class TestVlmParam(BaseModel):
-    """VLM 服务连通性测试参数。"""
-    service_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_vlm")
-async def test_vlm(param: TestVlmParam):
-    """测试 VLM 服务连通性：GET /v1/models 探测（vLLM OpenAI 兼容服务）。"""
-    if not param.service_url or not param.model_name:
-        return _test_response(False, "请先填写服务URL与模型名称")
-    return await _probe_openai_compatible(param.service_url, param.token, "VLM")
-
-
-class TestAudioParam(BaseModel):
-    """音频解析（ASR）服务连通性测试参数。"""
-    service_url: str
-    model_name: str
-    token: Optional[str] = ""
-
-
-@app.post("/test_audio")
-async def test_audio(param: TestAudioParam):
-    """测试音频解析（ASR）服务连通性：GET /v1/models 探测。"""
-    if not param.service_url or not param.model_name:
-        return _test_response(False, "请先填写服务URL与模型名称")
-    return await _probe_openai_compatible(param.service_url, param.token, "音频解析")
-
-
-class TestMineruParam(BaseModel):
-    """MinerU 解析服务连通性测试参数。"""
-    service_url: str
-
-
-@app.post("/test_mineru")
-async def test_mineru(param: TestMineruParam):
-    """测试 MinerU 服务连通性：优先探测 GET /openapi.json，失败降级 GET /tasks。
-
-    MinerU 为 FastAPI 服务：/openapi.json 是 FastAPI 标准端点（默认挂载，返回 200），
-    是最干净的存活判定；仅当服务显式关闭了 openapi（404）时降级探测 /tasks
-    （任务接口仅支持 POST，GET 返回 405 也说明服务进程存活），响应码 <500 即判定可达。
-    """
-    try:
-        if not param.service_url:
-            return _test_response(False, "请先填写服务URL")
-        url = normalize_service_url(param.service_url, "")
-        base = url.rstrip("/")
-        resp = await asyncio.to_thread(httpx.get, f"{base}/openapi.json", timeout=15)
-        if resp.status_code == 200:
-            return _test_response(True, "连接成功，MinerU 服务可用（HTTP 200）")
-        # 降级：openapi 未暴露，探测任务接口（405 也说明 FastAPI 服务存活）
-        resp2 = await asyncio.to_thread(httpx.get, f"{base}/tasks", timeout=15)
-        if resp2.status_code < 500:
-            return _test_response(True, f"连接成功，MinerU 服务可达（HTTP {resp2.status_code}）")
-        return _test_response(False, f"服务返回错误（HTTP {resp2.status_code}）：{resp2.text[:200]}")
-    except httpx.ConnectError:
-        return _test_response(False, "无法连接到服务，请检查服务URL（ip:port）与网络连通性")
-    except httpx.TimeoutException:
-        return _test_response(False, "连接超时，请检查服务URL（ip:port）与网络连通性")
-    except Exception as e:
-        logger.error(f"test mineru failed: {e}")
-        return _test_response(False, f"连接失败: {str(e)[:200]}")
-
-
-def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str) -> list:
-    """Reranker 服务不可达（返回空分数数组）时回退使用全部召回片段（降级容错）。
-
-    仅当 `scores` 为空数组（服务失败特征：连接被拒/超时等）时回退，避免回答上下文为空。
-    注意与「分数全部低于 score_threshold」区分：后者 scores 非空（服务正常），
-    过滤后为空是用户的阈值语义，必须保持为空（不塞回低相关片段）。
-    回退的片段无真实分数，统一标记 score=0.0（前端展示为"未评分"）。
-    """
-    if len(scores) > 0 or not raw_chunks:
-        return final_contexts
-    # 诊断增强：打印 Reranker 配置与排查指引，便于定位服务不可达原因
-    try:
-        _rcfg = _config_manager.get_reranker_config()
-        _rerank_hint = f"url={_rcfg.get('url')}, model_name={_rcfg.get('model_name')}"
-    except Exception:
-        _rerank_hint = "url 读取失败"
-    logger.warning(f"[{mode}] Reranker 未返回有效分数（服务不可达），"
-                   f"回退使用全部 {len(raw_chunks)} 个召回片段（score=0.0，未评分）。"
-                   f"Reranker 配置: {_rerank_hint}；"
-                   f"请确认 Reranker 服务已启动且地址正确（可用面板「测试后端连接」验证）")
-    return [(c, 0.0) for c in raw_chunks]
-
-
-@app.post("/graph_query")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 5))
-    score_threshold = arg.retrieval_setting.get("score_threshold", 0.6)
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
-    batch_size = int(arg.retrieval_setting.get("batch_size", 16))
-
-    pipeline = get_pipeline(arg.knowledge_name)
-
-    prompts_cfg = _config_manager.load_prompts()
-
-    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
-                                                 similarity_tail_threshold=score_threshold,
-                                                 retrieval_top_k=top_k,
-                                                 reranker_top_k=top_k,
-                                                 subgraph_depth=subgraph_depth,
-                                                 batch_size=batch_size,
-                                                 use_text=False,
-                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
-
-    graph_chunks = [info['content'] for info in sub_graph['chunks']]
-    reranker = get_reranker()
-    scores = reranker.rerank(arg.query, graph_chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((graph_chunks[idx], score))
-
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, graph_chunks, scores, "graph_query")
-    logger.info(f"---------------raw_chunks:{len(graph_chunks)}  reranker chunks:{len(final_contexts)}")
-    knowledge_context = "\n\n".join([context[0] for context in final_contexts])
-
-    # 使用可能自定义的 RAG Template
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
-    prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
-    response = _query_llm_answer(prompt, pipeline.primary_llm)
-
-    return JSONResponse(content={"answer": response, "chunks":final_contexts})
-
-
-@app.post("/normal_query")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 5))
-
-    try:
-        score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
-    except (ValueError, TypeError):
-        score_threshold = 0.5
-
-    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
-    chunks = [doc.page_content for doc in q_docs]
-    chunks = list(set(chunks))
-
-    reranker = get_reranker()
-    scores = reranker.rerank(arg.query, chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((chunks[idx], score))
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, chunks, scores, "normal_query")
-    logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
-    knowledge_context = "\n\n".join([context[0] for context in final_contexts])
-
-    pipeline = get_pipeline(arg.knowledge_name)
-    # 使用可能自定义的 RAG Template
-    prompts_cfg = _config_manager.load_prompts()
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
-    prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
-    response = _query_llm_answer(prompt, pipeline.primary_llm)
-
-    return JSONResponse(content={"answer": response, "chunks":final_contexts})
-
-
-@app.post("/fusion_query")
-async def retrieve(arg: RetrievalParam):
-    logger.info(f"doing retrieval, knowledge_name: {arg.knowledge_name}")
-
-    top_k = int(arg.retrieval_setting.get("top_k", 5))
-
-    try:
-        score_threshold = arg.retrieval_setting.get("score_threshold", 0.5)
-    except (ValueError, TypeError):
-        score_threshold = 0.5
-
-    q_docs = retrieve_similarity_docs(arg.query, top_k, score_threshold, arg.knowledge_name)
-
-    pipeline = get_pipeline(arg.knowledge_name)
-    prompts_cfg = _config_manager.load_prompts()
-    subgraph_depth = arg.retrieval_setting.get("subgraph_depth", 3)
-    batch_size = int(arg.retrieval_setting.get("batch_size", 64))
-    use_semantic_triples = bool(arg.retrieval_setting.get("use_semantic_triples", True))
-
-    sub_graph = pipeline.retrieve_graph_with_ppr(question=arg.query,
-                                                 similarity_tail_threshold=score_threshold,
-                                                 retrieval_top_k=top_k,
-                                                 reranker_top_k=top_k,
-                                                 subgraph_depth=subgraph_depth,
-                                                 batch_size=batch_size,
-                                                 use_semantic_triples=use_semantic_triples,
-                                                 use_text=False,
-                                                 entity_extract_prompt=QUERY_ENTITY_EXACT_PROMPT_DEFAULT)
-
-    graph_chunks = [info['content'] for info in sub_graph['chunks']]
-
-    chunks = graph_chunks + [doc.page_content for doc in q_docs]
-    chunks = list(set(chunks))
-
-    reranker = get_reranker()
-    scores = reranker.rerank(arg.query, chunks)
-    final_contexts = []
-    for idx, score in enumerate(scores):
-        if score >= score_threshold:
-            final_contexts.append((chunks[idx], score))
-
-    final_contexts = sorted(final_contexts, key=lambda x: x[1], reverse=True)[:top_k]
-    # Reranker 不可达时回退使用全部召回片段，避免回答上下文为空
-    final_contexts = _fallback_contexts(final_contexts, chunks, scores, "fusion_query")
-    logger.info(f"---------------raw_chunks:{len(chunks)}  reranker chunks:{len(final_contexts)}")
-    knowledge_context = "\n\n".join([ context[0] for context in final_contexts])
-
-    # 使用可能自定义的 RAG Template
-    rag_template = prompts_cfg.get("retrieval", {}).get("rag_template", TEXT_RAG_TEMPLATE_DEFAULT)
-    prompt = rag_template.format(context=knowledge_context, question=arg.query)
-    # 回答生成：优先使用配置的检索问答模型，未配置时回退到默认 LLM（原流程）
-    response = _query_llm_answer(prompt, pipeline.primary_llm)
-
-    return JSONResponse(content={"answer": response, "chunks": final_contexts})
-
-class QueryFileContentParam(BaseModel):
-    file_name: str
-    knowledge_name: str = "test"
-
-@app.post("/query_file_content")
-async def query_file_content(param: QueryFileContentParam):
-    logger.info(f"start to query file:{param.file_name}")
-
-    doc_id = 0
-    knowledge_db = get_knowledge_db(param.knowledge_name)
-    documents = knowledge_db.get_all_documents()
-    for doc in documents:
-        if doc.document_name == param.file_name:
-            doc_id = doc.document_id
-            break
-    if not doc_id:
-        logger.error(f"there is no {param.file_name} in db")
-        return JSONResponse(content="query file content failed")
-
-    chunk_store = get_chunk_store(param.knowledge_name)
-    chunks = chunk_store.search_by_document_id(doc_id)
-    return JSONResponse(content=[{"page_content": chunk.page_content, "metadata": chunk.metadata} for chunk in chunks])
-
-class ListFileParam(BaseModel):
-    knowledge_name: str = "test"
-
-@app.post("/list_files")
-async def list_files(param: ListFileParam):
-    logger.info("start to list all file")
-    knowledge_db = get_knowledge_db(param.knowledge_name)
-    docs = knowledge_db.get_all_documents()
-    files = [doc.document_name for doc in docs]
-    return JSONResponse(content=files)
+app.include_router(model_services_router)
+app.include_router(retrieval_router)
+app.include_router(file_browsing_router)
 
 
 class CheckFilesExistItem(BaseModel):
@@ -4477,13 +3272,13 @@ async def check_files_exist(param: CheckFilesExistParam):
             disk_size_actual = os.path.getsize(disk_path)
             disk_size_match = (disk_size_actual == item.size)
 
-        # 入库文档名可能与原始文件名不同：多模态解析后为 {stem}.md（pdf/pptx/docx/音频），
-        # 图片可能走 md 路径或 ImageLoader 降级（原文件名），txt/md/csv/xlsx/视频为原文件名。
+        # 入库文档名可能与原始文件名不同：多模态解析后为 {stem}.md（pdf/pptx/docx/xls/xlsx/音频），
+        # 图片和 Excel 兼容本地 Loader 入库的原文件名（含历史记录）；txt/md/csv/视频为原文件名。
         # 按类型推断候选名逐一查询知识库，避免 db 维度判定失效。
         ext = Path(filename).suffix.lower()
         if ext in MD_INGEST_EXTENSIONS:
             md_candidate = Path(filename).stem + ".md"
-            if ext in IMAGE_EXTENSIONS:
+            if ext in IMAGE_EXTENSIONS or ext in {".xls", ".xlsx"}:
                 ingest_candidates = [filename, md_candidate]
             else:
                 ingest_candidates = [md_candidate]
@@ -4583,27 +3378,7 @@ async def create_knowledge_base(param: CreateKBParam):
     })
 
 
-@app.post("/list_knowledge_bases")
-async def list_knowledge_bases():
-    """列出当前用户的所有知识图谱数据库。"""
-    ks = get_knowledge_store()
-    user_id = "knowledge_demo"
-    kb_list = ks.get_all_knowledge_info(user_id)
-    result = []
-    for kb in kb_list:
-        try:
-            docs = ks.get_all_documents(kb.knowledge_name, user_id)
-            doc_count = len(docs)
-        except Exception:
-            doc_count = 0
-        result.append({
-            "knowledge_id": kb.knowledge_id,
-            "knowledge_name": kb.knowledge_name,
-            "create_time": str(kb.create_time) if kb.create_time else "",
-            "document_count": doc_count,
-        })
-    logger.info(f"listed {len(result)} knowledge bases for user {user_id}")
-    return JSONResponse(content={"knowledge_bases": result})
+app.include_router(knowledge_browsing_router)
 
 
 @app.delete("/delete_knowledge_base")
@@ -4631,7 +3406,7 @@ async def delete_knowledge_base(knowledge_name: str):
         vector_store.drop_collection()
         chunk_store.drop_collection()
         # 从 pipeline 缓存移除
-        _pipeline_cache.pop(knowledge_name, None)
+        remove_pipeline_cache(knowledge_name)
         logger.info(f"knowledge base deleted: {knowledge_name}")
     except Exception as e:
         logger.error(f"delete knowledge base failed: {e}")
@@ -4644,246 +3419,7 @@ async def delete_knowledge_base(knowledge_name: str):
 
 # ===================== 单文件子知识图谱接口（需求3） =====================
 
-def _safe_filename(file_id: str) -> str:
-    """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。"""
-    base = os.path.basename(file_id)
-    name, ext = os.path.splitext(base)
-    safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
-    return safe
-
-
-def _match_file_in_relations(file_name: str, file_id: str) -> bool:
-    """判断子图谱文件名是否匹配 relations 中的 file_id。
-
-    由于 _safe_filename 会将 '.md' 转为 '_md' 等变换，子图谱列表返回的文件名（如
-    '人形机器人_md'）与 relations 中原始的 file_id（如 '人形机器人.md'）存在差异。
-    此函数同时尝试多种匹配策略：
-      1. 精确 basename 匹配
-      2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
-      3. 对 file_name 做反向猜测（_ → .）后匹配
-      4. file_name 作为子串包含在 file_id 中
-      5. 同时做 safe 变换后比较（双向标准化兜底）
-    """
-    file_basename = os.path.basename(file_id)
-    fn_safe = _safe_filename(file_name)
-    fid_safe = _safe_filename(file_id)
-    # 策略1：精确匹配
-    if file_name == file_basename:
-        return True
-    # 策略2：file_id basename 的 safe 版本与 file_name 匹配
-    if fid_safe == file_name:
-        return True
-    # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
-    if "_" in file_name:
-        parts = file_name.rsplit("_", 1)
-        restored = parts[0] + "." + parts[1]
-        if restored == file_basename:
-            return True
-    # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
-    if file_name in file_id or file_basename.replace(".", "_") == file_name:
-        return True
-    # 策略5：双方都做 safe 变换后比较（处理中文编码/特殊字符差异）
-    if fn_safe == fid_safe:
-        return True
-    return False
-
-
-def _match_file_in_graph(file_name: str, file_id_val: str) -> bool:
-    """判断文件名是否匹配图谱节点中的 file_id 属性值。
-
-    file_id_val 可能是逗号分隔的多个来源路径，逐个拆分后调用 _match_file_in_relations。
-    """
-    for fid in file_id_val.split(","):
-        fid = fid.strip()
-        if not fid:
-            continue
-        if _match_file_in_relations(file_name, fid):
-            return True
-    return False
-
-
-class FileSubgraphParam(BaseModel):
-    file_name: str
-    knowledge_name: str = "test"
-
-
-@app.post("/get_file_subgraph")
-async def get_file_subgraph(param: FileSubgraphParam):
-    """获取指定文件的子知识图谱可视化数据（nodes/links）。
-
-    优先从子图谱文件加载；若文件不存在，回退到主图中按 file_id 属性过滤提取子图。
-    """
-    logger.info(f"get subgraph for file: {param.file_name}, knowledge: {param.knowledge_name}")
-    pipeline = get_pipeline(param.knowledge_name)
-    safe_name = _safe_filename(param.file_name)
-    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
-    subgraph_path = os.path.join(subgraph_dir, f"{safe_name}_subgraph.json")
-
-    # 回退1：尝试用原始文件名在 subgraphs 目录中匹配
-    if not os.path.exists(subgraph_path):
-        if os.path.isdir(subgraph_dir):
-            for fname in os.listdir(subgraph_dir):
-                if fname.endswith("_subgraph.json"):
-                    orig = fname.replace("_subgraph.json", "")
-                    if orig == safe_name or param.file_name in orig:
-                        subgraph_path = os.path.join(subgraph_dir, fname)
-                        break
-
-    # 方案A：从子图谱文件加载
-    if os.path.exists(subgraph_path):
-        try:
-            data = read_graph_file(subgraph_path)
-            nodes = [
-                {"name": n.get("id", ""), "attributes": {k: v for k, v in n.items() if k != "id"}}
-                for n in data.get("nodes", [])
-            ]
-            links = [
-                {"source": l.get("source", ""), "target": l.get("target", ""), "relation": l.get("relation", "")}
-                for l in data.get("links", [])
-            ]
-            logger.info(f"subgraph loaded from file: {subgraph_path}, nodes={len(nodes)}, links={len(links)}")
-            return JSONResponse(content={
-                "nodes": nodes,
-                "links": links,
-                "meta": {"file_name": param.file_name, "node_count": len(nodes), "edge_count": len(links)},
-            })
-        except Exception as e:
-            logger.warning(f"子图谱文件读取失败，尝试从主图提取: {e}")
-
-    # 方案B（回退）：从主图中按 file_id 属性过滤提取子图
-    logger.info(f"subgraph file not found, extracting from main graph by file_id: {param.file_name}")
-    try:
-        # 重新加载主图以确保数据最新
-        try:
-            pipeline._setup_graph()
-        except Exception:
-            pass
-
-        all_nodes = pipeline.graph.get_nodes()
-        all_edges = pipeline.graph.get_edges()
-
-        # 按节点的 file_id 属性过滤（file_id 可能是逗号拼接的多个来源）
-        sub_node_names = set()
-        sub_nodes = []
-        for node_name, node_data in all_nodes:
-            if not str(node_name).strip():
-                continue
-            file_id_val = str(node_data.get("file_id", ""))
-            if param.file_name in file_id_val:
-                sub_node_names.add(str(node_name))
-                sub_nodes.append({"name": str(node_name), "attributes": dict(node_data)})
-
-        # 过滤边：两端节点都在子图中的边
-        sub_links = []
-        for u, v, edge_data in all_edges:
-            if str(u) in sub_node_names and str(v) in sub_node_names:
-                sub_links.append({
-                    "source": str(u), "target": str(v),
-                    "relation": edge_data.get("relation", ""),
-                })
-
-        if sub_nodes:
-            logger.info(f"subgraph extracted from main graph: nodes={len(sub_nodes)}, links={len(sub_links)}")
-            return JSONResponse(content={
-                "nodes": sub_nodes,
-                "links": sub_links,
-                "meta": {"file_name": param.file_name, "node_count": len(sub_nodes), "edge_count": len(sub_links)},
-            })
-        else:
-            return JSONResponse(
-                status_code=HTTPStatus.NOT_FOUND,
-                content={"error": f"文件 '{param.file_name}' 的子图谱不存在（子图谱文件缺失且主图中未找到对应节点）"},
-            )
-    except Exception as e:
-        logger.error(f"从主图提取子图失败: {e}")
-        return JSONResponse(
-            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content={"error": f"子图谱提取失败: {e}"},
-        )
-
-
-@app.post("/list_subgraphs")
-async def list_subgraphs(param: ListFileParam):
-    """列出知识库下所有已生成的子知识图谱。
-
-    优先从 subgraphs 目录读取；若目录不存在或为空，回退到主图中按 file_id 统计。
-    """
-    logger.info(f"list subgraphs for knowledge: {param.knowledge_name}")
-    pipeline = get_pipeline(param.knowledge_name)
-    subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
-
-    subgraphs = []
-    # 方案A：从子图谱目录读取
-    if os.path.isdir(subgraph_dir):
-        for fname in sorted(os.listdir(subgraph_dir)):
-            if not fname.endswith("_subgraph.json"):
-                continue
-            orig_name = fname.replace("_subgraph.json", "")
-            fpath = os.path.join(subgraph_dir, fname)
-            try:
-                data = read_graph_file(fpath)
-                node_count = len(data.get("nodes", []))
-                edge_count = len(data.get("links", []))
-            except Exception:
-                node_count = 0
-                edge_count = 0
-            subgraphs.append({
-                "file_name": orig_name,
-                "node_count": node_count,
-                "edge_count": edge_count,
-            })
-
-    # 方案B（回退）：从主图中按 file_id 属性统计各文件的节点/边数
-    if not subgraphs:
-        logger.info("subgraph dir empty, extracting file list from main graph")
-        try:
-            try:
-                pipeline._setup_graph()
-            except Exception:
-                pass
-
-            all_nodes = pipeline.graph.get_nodes()
-            all_edges = pipeline.graph.get_edges()
-
-            # 按文件名分组统计节点
-            file_node_count = defaultdict(int)
-            file_edge_count = defaultdict(int)
-            file_to_nodes = defaultdict(set)
-
-            for node_name, node_data in all_nodes:
-                file_id_val = str(node_data.get("file_id", ""))
-                if not file_id_val:
-                    continue
-                # file_id 可能是逗号拼接的多个来源
-                for fid in file_id_val.split(","):
-                    fid = fid.strip()
-                    if fid:
-                        basename = os.path.basename(fid)
-                        file_node_count[basename] += 1
-                        file_to_nodes[basename].add(str(node_name))
-
-            # 统计各文件的边数（两端节点 file_id 包含该文件的边）
-            for u, v, edge_data in all_edges:
-                u_data = pipeline.graph.get_node_attributes(str(u))
-                v_data = pipeline.graph.get_node_attributes(str(v))
-                u_files = str(u_data.get("file_id", "")).split(",")
-                v_files = str(v_data.get("file_id", "")).split(",")
-                all_files = set(f.strip() for f in u_files + v_files if f.strip())
-                for fid in all_files:
-                    basename = os.path.basename(fid)
-                    file_edge_count[basename] += 1
-
-            for fname in sorted(file_node_count.keys()):
-                subgraphs.append({
-                    "file_name": fname,
-                    "node_count": file_node_count[fname],
-                    "edge_count": file_edge_count.get(fname, 0),
-                })
-        except Exception as e:
-            logger.error(f"从主图提取子图谱列表失败: {e}")
-
-    logger.info(f"found {len(subgraphs)} subgraphs for {param.knowledge_name}")
-    return JSONResponse(content={"subgraphs": subgraphs})
+app.include_router(subgraph_browsing_router)
 
 
 # ===================== 多子知识图谱合并接口（需求4） =====================
@@ -5120,197 +3656,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
     return JSONResponse(content={"message": "merge completed", "stats": stats})
 
 
-# ==================== 运行时配置管理接口 ====================
-
-class UpdateConfigParam(BaseModel):
-    section: str
-    data: Any
-
-
-class ImportConfigParam(BaseModel):
-    config: Dict[str, Any]
-
-
-@app.post("/get_config")
-async def get_config():
-    """获取当前运行时服务配置（LLM/Reranker/Embedding/Multimodal/Video）。"""
-    cfg = _config_manager.load_runtime_config()
-    return JSONResponse(content=cfg)
-
-
-@app.post("/update_config")
-async def update_config(param: UpdateConfigParam):
-    """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
-    if param.section not in valid_sections:
-        return JSONResponse(
-            status_code=HTTPStatus.BAD_REQUEST,
-            content={"error": f"无效的 section: {param.section}，可选: {sorted(valid_sections)}"},
-        )
-    try:
-        # 与当前配置合并后再保存（前端可能只发送部分字段）
-        current = _config_manager.load_runtime_config()
-        old_value = deepcopy(current.get(param.section))
-        if isinstance(param.data, dict) and isinstance(current.get(param.section), dict):
-            merged = deepcopy(current[param.section])
-            _config_manager._deep_merge(merged, param.data)
-        elif isinstance(param.data, list) and isinstance(current.get(param.section), list):
-            merged = param.data  # 列表类型直接替换（LLM实例列表、视频服务列表）
-        else:
-            merged = param.data
-        updated = _config_manager.save_runtime_config(param.section, merged)
-        # 热更新：清缓存使下次请求使用新配置
-        _pipeline_cache.clear()
-        logger.info(f"[配置变更] update_config section={param.section}")
-        logger.info(f"[配置变更] 请求内容: {json.dumps(param.data, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改前: {json.dumps(old_value, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改后: {json.dumps(merged, ensure_ascii=False)}")
-        logger.info(f"Runtime config updated: section={param.section}, pipeline cache cleared")
-        return JSONResponse(content={"message": "ok", "updated_fields": [param.section]})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/reset_config")
-async def reset_config(section: Optional[str] = None):
-    """恢复运行时配置默认值。section=None 表示全部恢复。"""
-    try:
-        updated = _config_manager.reset_runtime_config(section)
-        _pipeline_cache.clear()
-        return JSONResponse(content={"message": "ok", "reset": section or "all"})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/export_config")
-async def export_config():
-    """导出完整配置：运行时服务配置 + 文档切分配置 + 自定义 Prompt。"""
-    cfg = _config_manager.load_runtime_config()
-    cfg["splitters"] = _config_manager.load_chunk_config()
-    cfg["prompts"] = _config_manager.load_prompts()
-    return JSONResponse(content=cfg)
-
-
-@app.post("/import_config")
-async def import_config(param: ImportConfigParam):
-    """导入完整配置文件。
-
-    兼容旧版仅包含运行时服务配置的 ragsdk_config.json；新版额外支持
-    splitters/chunk_config 与 prompts/prompt_config。
-    """
-    valid_runtime_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
-    imported = []
-    warnings = []
-    try:
-        cfg = param.config
-        for section in valid_runtime_sections:
-            if section in cfg:
-                _config_manager.save_runtime_config(section, cfg[section])
-                imported.append(section)
-
-        chunk_cfg = cfg.get("splitters", cfg.get("chunk_config"))
-        if chunk_cfg is not None:
-            _config_manager.save_chunk_config(chunk_cfg)
-            imported.append("splitters")
-
-        prompts_cfg = cfg.get("prompts", cfg.get("prompt_config"))
-        if prompts_cfg is not None:
-            _, prompt_warnings = _config_manager.save_prompts(prompts_cfg)
-            warnings.extend(prompt_warnings)
-            imported.append("prompts")
-
-        if not imported:
-            return JSONResponse(
-                status_code=HTTPStatus.BAD_REQUEST,
-                content={"error": "未识别到可导入的配置项"},
-            )
-
-        _pipeline_cache.clear()
-        logger.info(f"[配置变更] import_config imported={imported}")
-        return JSONResponse(content={"message": "ok", "imported": imported, "warnings": warnings})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-# ==================== 切分配置管理接口 ====================
-
-@app.post("/get_chunk_config")
-async def get_chunk_config():
-    """获取当前文档切分参数配置。"""
-    cfg = _config_manager.load_chunk_config()
-    return JSONResponse(content={"splitters": cfg})
-
-
-class UpdateChunkConfigParam(BaseModel):
-    splitters: Dict[str, Any]
-
-
-@app.post("/update_chunk_config")
-async def update_chunk_config(param: UpdateChunkConfigParam):
-    """更新文档切分参数配置。"""
-    try:
-        old_cfg = _config_manager.load_chunk_config()
-        _config_manager.save_chunk_config(param.splitters)
-        logger.info(f"[配置变更] update_chunk_config")
-        logger.info(f"[配置变更] 请求内容: {json.dumps(param.splitters, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改前: {json.dumps(old_cfg, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改后: {json.dumps(_config_manager.load_chunk_config(), ensure_ascii=False)}")
-        return JSONResponse(content={"message": "ok"})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/reset_chunk_config")
-async def reset_chunk_config():
-    """恢复文档切分参数默认值。"""
-    _config_manager.reset_chunk_config()
-    return JSONResponse(content={"message": "ok"})
-
-
-# ==================== 自定义 Prompt 管理接口 ====================
-
-@app.post("/get_prompts")
-async def get_prompts():
-    """获取当前自定义 Prompt 配置（含默认值）。"""
-    prompts = _config_manager.load_prompts()
-    return JSONResponse(content=prompts)
-
-
-class UpdatePromptsParam(BaseModel):
-    extraction: Optional[Dict[str, str]] = None
-    retrieval: Optional[Dict[str, str]] = None
-
-
-@app.post("/update_prompts")
-async def update_prompts(param: UpdatePromptsParam):
-    """更新自定义 Prompt 配置。返回 warnings 列表提示缺失必要变量的字段。"""
-    data = {}
-    if param.extraction:
-        data["extraction"] = param.extraction
-    if param.retrieval:
-        data["retrieval"] = param.retrieval
-    if not data:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST,
-                           content={"error": "至少提供 extraction 或 retrieval 中的一个"})
-    try:
-        old_prompts = _config_manager.load_prompts()
-        updated, warnings = _config_manager.save_prompts(data)
-        logger.info(f"[配置变更] update_prompts")
-        logger.info(f"[配置变更] 请求内容: {json.dumps(data, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改前: {json.dumps(old_prompts, ensure_ascii=False)}")
-        logger.info(f"[配置变更] 修改后: {json.dumps(updated, ensure_ascii=False)}")
-        if warnings:
-            logger.info(f"[配置变更] 提示: {warnings}")
-        return JSONResponse(content={"message": "ok", "warnings": warnings})
-    except ValueError as e:
-        return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
-
-
-@app.post("/reset_prompts")
-async def reset_prompts():
-    """恢复自定义 Prompt 默认值。"""
-    _config_manager.reset_prompts()
-    return JSONResponse(content={"message": "ok"})
+app.include_router(configuration_router)
 
 
 # ==================== 文件/子图谱删除接口 ====================
