@@ -41,6 +41,8 @@ from jianghuai_app.subgraphs import (
 
 import sys
 
+from mx_rag.utils.file_operate import write_jsonl_to_file
+
 sys.tracebacklimit = 1000
 # 上传文件存储目录：默认 /home/data/files（与 video.path_mapping.local_prefix对齐）
 # 可通过环境变量 UPLOAD_FILE_DIR 覆盖
@@ -2038,14 +2040,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             )
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
             pipeline = get_pipeline(knowledge_name)
-            pipeline.docs = docs
-
-            for index, corp in enumerate(corps):
-                doc = Document(page_content=corps['text'], meta_data={"file_name": "xxx.json", "corp_id": index})
-
-                docs.append(doc)
-
-            pipeline.docs = docs
+            pipeline.set_docs(docs)
 
             # 注入自定义图谱抽取 Prompt（若用户配置了）
             prompts_cfg = _config_manager.load_prompts()
@@ -2079,14 +2074,26 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 current_file=filename,
                 message=f"正在构建知识图谱：{filename}",
             )
-            failed_docs = pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
+
+            failed_docs = pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5,
+                                               triple_instructions=applied_prompts)
+            for i in range(10):
+                if failed_docs:
+                    logger.info(f"构建知识图谱失败的文档：{len(failed_docs)}个")
+                logger.info(f"尝试第{i + 1}次构建失败的chunk知识图谱" )
+                pipeline.set_docs(failed_docs)
+                failed_docs = pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5,
+                                                   triple_instructions=applied_prompts)
+                if len(failed_docs):
+                    break
+
+            relations_path = os.path.join(pipeline.work_dir, f"{pipeline.graph_name}_failed_chunks.jsonl")
             if failed_docs:
-                logger.error(f"构建知识图谱失败的文档：{len(failed_docs)}个")
-                for doc in failed_docs:
-                    logger.error(f"--------------------{doc}")
-                # relations_path = os.path.join(pipeline.work_dir, f"{pipeline.graph_name}_faild_chunks.json")
-                # with open(relations_path, "w", encoding="utf-8") as f:
-                #     json.dump(failed_docs, f, ensure_ascii=False, indent=2)
+                serializable_docs = [
+                    {"page_content": doc.page_content, "metadata": doc.metadata}
+                    for doc in failed_docs
+                ]
+                write_jsonl_to_file(serializable_docs, relations_path)
 
             return {"embedding_seconds": embedding_seconds}
 
