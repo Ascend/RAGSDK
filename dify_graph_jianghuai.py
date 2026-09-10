@@ -2079,7 +2079,15 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 current_file=filename,
                 message=f"正在构建知识图谱：{filename}",
             )
-            pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
+            failed_docs = pipeline.build_graph(lang=Lang.CH, batch_size=8, max_workers=5, triple_instructions=applied_prompts)
+            if failed_docs:
+                logger.error(f"构建知识图谱失败的文档：{len(failed_docs)}个")
+                for doc in failed_docs:
+                    logger.error(f"--------------------{doc}")
+                # relations_path = os.path.join(pipeline.work_dir, f"{pipeline.graph_name}_faild_chunks.json")
+                # with open(relations_path, "w", encoding="utf-8") as f:
+                #     json.dump(failed_docs, f, ensure_ascii=False, indent=2)
+
             return {"embedding_seconds": embedding_seconds}
 
         try:
