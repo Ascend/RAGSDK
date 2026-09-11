@@ -1,0 +1,520 @@
+"""上传文件写盘、多模态分流与解析服务。"""
+
+import asyncio
+import os
+import shutil
+import time
+from http import HTTPStatus
+from pathlib import Path
+from typing import Optional
+
+from fastapi import UploadFile
+from loguru import logger
+from mx_rag.graphrag.multimodal import MultimodalPrepare
+
+from .archive_processing import _plan_archive_parse, _recursive_extract
+from .audio_processing import _process_audio_to_documents
+from .documents import _load_and_split_documents, _log_split_chunks, _prepare_texts_and_metadata, _annotate_media_documents
+from .ingest import (
+    _TASK_PROGRESS,
+    _TASK_PROGRESS_LOCK,
+    _progress_file_done,
+    _progress_step,
+)
+from .ingestion_service import _ingest_file
+from .multimodal_processing import (
+    _check_multimodal_needed,
+    _get_multimodal_config,
+    _process_image_to_md,
+    _process_image_via_mineru,
+)
+from .resources import get_knowledge_db
+from .runtime import _config_manager
+from .upload_utils import (
+    UploadError,
+    VIDEO_EXTENSIONS,
+    _UPLOAD_MAX_FILE_SIZE,
+    _is_audio_file,
+    _is_image_file,
+    _is_video_file,
+    _validate_upload_extension,
+    upload_file_dir,
+)
+from .video_processing import (
+    VideoServiceTimeoutError,
+    _process_video_to_documents,
+    _save_upload_file_stream,
+)
+
+
+# 视频上传并发控制（可通过环境变量 VIDEO_UPLOAD_CONCURRENCY 调整）
+VIDEO_UPLOAD_CONCURRENCY = int(os.environ.get("VIDEO_UPLOAD_CONCURRENCY", "3"))
+_video_upload_semaphore = asyncio.Semaphore(VIDEO_UPLOAD_CONCURRENCY)
+
+# ── 批量上传并行控制 ──
+# 解析阶段并行度：限制同时解析（VLM/MinerU/切分）的文件数，防止内存/VLM服务过载
+# 可通过环境变量 PARSE_CONCURRENCY 调整
+PARSE_CONCURRENCY = int(os.environ.get("PARSE_CONCURRENCY", "4"))
+_parse_semaphore = asyncio.Semaphore(PARSE_CONCURRENCY)
+
+
+# ── 分阶段并行：解析阶段（可并行）与入库阶段（需串行） ──
+async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: str,
+                                 original_name: str = None,
+                                 force_reprocess: bool = False,
+                                 progress_id: Optional[str] = None,
+                                 preprocessed_md: str = None) -> dict:
+    """解析阶段：从磁盘文件执行多模态预处理、加载切分、准备文本元数据、检查重复。
+
+    纯解析操作，无共享资源竞争，可并行调用（受 _parse_semaphore 限流）。
+    返回 dict：
+        - 成功: {filename, file_obj, texts, meta_data, docs, skipped, error_info=None}
+        - 跳过(已入库): {filename, ..., skipped=True, error_info=None}
+        - 失败: {filename, error_info="解析失败: ..."}
+
+    Args:
+        force_reprocess: True 时跳过 check_document_exist 检查，强制重新处理。
+            用于用户在前端确认对重复文件重新执行构建流程的场景。
+    """
+    filename = original_name or os.path.basename(file_path)
+    result = {
+        "filename": filename,
+        "error_info": None,
+        "skipped": False,
+        "force_reprocess": force_reprocess,
+    }
+    try:
+        _progress_step(
+            progress_id,
+            stage="多模态预处理",
+            current_file=filename,
+            message=f"正在预处理文件：{filename}",
+        )
+        # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
+        original_path = file_path
+        if preprocessed_md:
+            logger.info(f"[_parse_file_from_disk] use preprocessed markdown: "
+                        f"original={file_path}, md={preprocessed_md}")
+            file_path, docs = preprocessed_md, None
+        else:
+            file_path, docs = await _process_multimodal_upload(file_path, file_size)
+        file_obj = Path(file_path)
+        # 判断是否为多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频 → {stem}.md）：
+        # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
+        converted_md = (
+            Path(file_path).suffix.lower() == ".md"
+            and Path(original_path).suffix.lower() != ".md"
+        )
+
+        # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
+        #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
+        if docs is None:
+            _progress_step(
+                progress_id,
+                stage="解析切分",
+                current_file=filename,
+                message=f"正在加载并切分文档：{filename}",
+            )
+            docs = await asyncio.to_thread(_load_and_split_documents, file_obj, converted_md)
+
+        _annotate_media_documents(docs, original_path)
+
+        # 5. 验证埋点
+        _log_split_chunks(docs)
+
+        # 6. 准备文本与元数据
+        _progress_step(
+            progress_id,
+            stage="准备入库数据",
+            current_file=filename,
+            message=f"正在整理文本片段：{filename}",
+        )
+        texts, meta_data = _prepare_texts_and_metadata(docs)
+        if not texts:
+            result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
+            return result
+
+        # 7. 检查文件是否已入库（force_reprocess=True 时跳过检查，强制重处理）
+        if not force_reprocess:
+            knowledge_db = get_knowledge_db(knowledge_name)
+            db_exists = knowledge_db.check_document_exist(os.path.basename(file_path))
+            logger.info(f"[_parse_file_from_disk] check_document_exist: "
+                        f"file={os.path.basename(file_path)}, "
+                        f"db_exists={db_exists}, "
+                        f"force_reprocess={force_reprocess}")
+            if db_exists:
+                logger.warning(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                               f"exists in knowledge db, skip ingest")
+                result["skipped"] = True
+                result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
+                return result
+            logger.info(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
+                        f"not in knowledge db, proceed to ingest")
+        else:
+            logger.info(f"[_parse_file_from_disk] force_reprocess=True, "
+                        f"skip check_document_exist for {os.path.basename(file_path)}")
+
+        result["file_obj"] = file_obj
+        result["texts"] = texts
+        result["meta_data"] = meta_data
+        result["docs"] = docs
+        return result
+    except UploadError as e:
+        result["error_info"] = f"解析失败: {e.error_info}"
+        return result
+    except Exception as e:
+        logger.exception(f"parse stage failed for {filename}: {e}")
+        result["error_info"] = f"解析失败: {e}"
+        return result
+
+
+async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
+    """将上传文件保存到磁盘，返回 (file_path, file_size)。
+    视频走流式写入，非视频走内存校验后写盘。
+    支持文件夹上传：file.filename 可能含相对路径（如 subdir/file.txt），自动创建子目录。
+    """
+    # 规范化路径，防止路径穿越（.. 逃逸 upload_file_dir）
+    file_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, file.filename)))
+    upload_dir_abs = os.path.abspath(upload_file_dir)
+    if not file_path.startswith(upload_dir_abs):
+        raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+    file_dir = os.path.dirname(file_path)
+    if file_dir and not os.path.exists(file_dir):
+        os.makedirs(file_dir, exist_ok=True)
+    elif not os.path.exists(upload_file_dir):
+        os.makedirs(upload_file_dir)
+    if file_ext in VIDEO_EXTENSIONS:
+        # 视频文件：流式分块写入，上限 2GB
+        try:
+            file_size = await _save_upload_file_stream(file, file_path)
+        except ValueError as e:
+            raise UploadError(HTTPStatus.BAD_REQUEST, str(e))
+    else:
+        # 非视频文件：先读入内存→校验大小→写盘，避免超限文件写盘残留
+        contents = file.file.read()
+        file_size = len(contents)
+        if file_size > _UPLOAD_MAX_FILE_SIZE:
+            raise UploadError(HTTPStatus.BAD_REQUEST, "File size exceeds limit (max 50MB)")
+        with open(file_path, "wb") as f:
+            f.write(contents)
+    return file_path, file_size
+
+
+async def _process_multimodal_upload(file_path: str, file_size: int):
+    """多模态预处理：视频直接返回 Document 列表；图片/文档返回更新后的 file_path。
+
+    返回 (file_path, docs)，docs 非 None 表示已直接生成（视频分支），跳过后续 Loader。
+    """
+    if not _check_multimodal_needed(file_path):
+        return file_path, None
+
+    if _is_video_file(file_path):
+        # 并发控制：信号量已占满时直接拒绝
+        if _video_upload_semaphore.locked():
+            raise UploadError(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                f"Video upload concurrency limit reached (max {VIDEO_UPLOAD_CONCURRENCY}), please retry later",
+            )
+        try:
+            async with _video_upload_semaphore:
+                docs = await _process_video_to_documents(file_path, file_size)
+        except VideoServiceTimeoutError:
+            raise UploadError(HTTPStatus.GATEWAY_TIMEOUT, "Video processing service timeout, please retry later")
+        if docs is None:
+            raise UploadError(HTTPStatus.BAD_GATEWAY, "Video processing service failed, please retry later")
+        if not docs:
+            raise UploadError(HTTPStatus.BAD_REQUEST, "Video processing produced no valid content")
+        logger.info(f"video-to-documents completed, {len(docs)} segments from: {file_path}")
+        return file_path, docs
+
+    if _is_audio_file(file_path):
+        # 音频分支：ASR 语音转写 → 返回 .md 转写稿路径（docs=None），
+        # 后续由 _parse_file_from_disk 走常规 Loader/Splitter 切分 → 预览 → 入库 → 图谱
+        transcript_path = await _process_audio_to_documents(file_path, file_size)
+        return transcript_path, None
+
+    if _is_image_file(file_path):
+        # 图片分支：根据 image_parser 配置分流（默认 mineru，可回滚为 vlm）
+        # 注：image_parser 为内部配置，前端不暴露，仅后端控制独立图片文件的解析引擎选择
+        mm_cfg = _config_manager.get_multimodal_config()
+        image_parser = mm_cfg.get("image_parser", "vlm")
+        md_path = None
+        if image_parser == "mineru":
+            # 新链路：MinerU 解析（复用 8382 服务）
+            md_path = await _process_image_via_mineru(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (MinerU) completed, using: {md_path}")
+                return md_path, None
+            # MinerU 失败 → 降级到 VLM 兜底
+            logger.warning("MinerU image parsing failed, fallback to VLM")
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown (VLM fallback) completed, using: {md_path}")
+                return md_path, None
+        else:
+            # 原链路：VLM 多轮推理（保持现有行为）
+            md_path = await _process_image_to_md(file_path)
+            if md_path:
+                logger.info(f"image-to-markdown completed, using: {md_path}")
+                return md_path, None
+        # 终极兜底：ImageLoader base64 入库
+        logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
+        return file_path, None
+
+    # 文档分支：Mineru 解析 + VLM caption
+    #    multimodal_prepare.extract 是同步阻塞操作，用 to_thread 避免阻塞事件循环
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 使用 per-file 子目录避免 output_folder 累积文件触发 SecDirCheck 限制（max 512 files）
+        # 同时避免并发解析互相污染结果
+        import uuid as _uuid
+        from copy import deepcopy as _deepcopy
+        per_file_output = os.path.join(
+            multimodal_config.output_folder, f"parse_{_uuid.uuid4().hex[:8]}"
+        )
+        os.makedirs(per_file_output, exist_ok=True)
+        try:
+            file_config = _deepcopy(multimodal_config)
+            file_config.output_folder = per_file_output
+
+            multimodal_prepare = MultimodalPrepare(file_config)
+            await asyncio.to_thread(multimodal_prepare.extract, [file_path])
+            output_folder = per_file_output
+            md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
+            if md_files:
+                # 按 basename 精确匹配本次上传文件对应的 .md，避免取到 output_folder 中
+                # 上一次解析遗留的历史 .md 文件（output_folder 为共享目录，不会自动清理）
+                expected_md_name = Path(file_path).stem + ".md"
+                matched = [m for m in md_files if Path(m).name == expected_md_name]
+                if matched:
+                    selected_md = matched[0]
+                    logger.info(f"multimodal parsing completed, using markdown: {selected_md} "
+                                f"(matched by filename, total candidates: {len(md_files)})")
+                else:
+                    # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+                    # 取 output_folder 下最新修改的 .md（按 mtime 排序）
+                    md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+                    selected_md = md_files_by_mtime[0]
+                    logger.warning(
+                        f"multimodal parsing completed but no md matched '{expected_md_name}', "
+                        f"using latest by mtime: {selected_md}, all candidates: {md_files}"
+                    )
+                # 复制解析结果到持久化目录，避免临时目录清理后丢失
+                target_md = os.path.splitext(file_path)[0] + ".md"
+                shutil.copy2(selected_md, target_md)
+                logger.info(f"multimodal markdown copied to: {target_md}")
+                return target_md, None
+            logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+        finally:
+            # 清理 per-file 临时目录，防止长期累积触发 SecDirCheck 限制
+            shutil.rmtree(per_file_output, ignore_errors=True)
+    except Exception as e:
+        logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
+    return file_path, None
+
+
+async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: str = "auto",
+                           progress_id: Optional[str] = None) -> tuple:
+    """解压压缩包并对包内合规文件执行解析，返回每个解压文件的解析结果列表。
+
+    Args:
+        ingest_mode: "auto"=解析后直接入库（原行为）；"manual"=仅解析不入库，
+            返回 (results, pending_parse_results)，由 upload_file 暂存供前端确认。
+
+    Returns:
+        (results, pending_parse_results)：results 为展示用结果列表（含压缩包头部信息）；
+        pending_parse_results 为待入库的 parse_result 列表（manual 模式非空，auto 模式为空）。
+    """
+    archive_stem = Path(file.filename).stem
+    temp_dir = os.path.join(upload_file_dir, "_temp_archive", archive_stem)
+    os.makedirs(temp_dir, exist_ok=True)
+    archive_path = os.path.join(temp_dir, file.filename)
+
+    # 保存压缩包到临时目录
+    content = await file.read()
+    with open(archive_path, "wb") as f:
+        f.write(content)
+    file.file.close()
+
+    results = []
+    pending_parse_results = []
+    try:
+        # 安全校验 + 递归解压（支持嵌套压缩包与目录结构，安全限制跨层累计）
+        _recursive_extract(archive_path, temp_dir, 0)
+
+        # 遍历解压后的文件（排除压缩包本身；嵌套压缩包已被递归解压并删除）
+        extracted_files = []
+        for root, dirs, files in os.walk(temp_dir):
+            for fname in sorted(files):
+                fpath = os.path.join(root, fname)
+                if os.path.abspath(fpath) == os.path.abspath(archive_path):
+                    continue
+                extracted_files.append(fpath)
+
+        if not extracted_files:
+            results.append({
+                "file": file.filename,
+                "info": None,
+                "error_info": "压缩包内无可支持的文件",
+            })
+            return results, pending_parse_results
+
+        # 解析规划：内容去重（跨嵌套层）+ 目标文件名预分配（防并行重名竞态）
+        parse_plans, skipped_files = _plan_archive_parse(extracted_files)
+        if progress_id and parse_plans:
+            with _TASK_PROGRESS_LOCK:
+                rec = _TASK_PROGRESS.get(progress_id)
+                if rec:
+                    rec["total_files"] = int(rec.get("total_files", 0)) + max(len(parse_plans) - 1, 0)
+                    rec["updated_at"] = time.time()
+
+        # 对每个规划文件执行解析（并行解析阶段 + 串行入库阶段）
+        parse_tasks = []
+        for fpath, dest_fn in parse_plans:
+            # 解析阶段：并行执行（受 _parse_semaphore 限流）；目标文件名已在规划阶段
+            # 预分配唯一，拷贝不再做检查-改名，天然无竞态
+            async def _parse_one(fp=fpath, fn=dest_fn):
+                async with _parse_semaphore:
+                    _progress_step(
+                        progress_id,
+                        stage="解析切分",
+                        current_file=fn,
+                        message=f"正在解析压缩包内文件：{fn}",
+                    )
+                    # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
+                    dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
+                    upload_dir_abs = os.path.abspath(upload_file_dir)
+                    if not dest_path.startswith(upload_dir_abs):
+                        return {"filename": fn, "error_info": "解析失败: Invalid file path"}
+                    dest_dir = os.path.dirname(dest_path)
+                    if dest_dir and not os.path.exists(dest_dir):
+                        os.makedirs(dest_dir, exist_ok=True)
+                    if os.path.abspath(fp) != os.path.abspath(dest_path):
+                        shutil.copy2(fp, dest_path)
+                    file_size = os.path.getsize(dest_path)
+                    parse_result = await _parse_file_from_disk(
+                        dest_path, file_size, knowledge_name, fn, progress_id=progress_id
+                    )
+                    if ingest_mode == "manual":
+                        _progress_file_done(
+                            progress_id,
+                            filename=fn,
+                            success=parse_result.get("error_info") is None,
+                            message=parse_result.get("error_info") or f"解析完成：{fn}",
+                        )
+                    return parse_result
+
+            parse_tasks.append(_parse_one())
+
+        # 并行解析所有合规文件
+        parse_results = await asyncio.gather(*parse_tasks) if parse_tasks else []
+
+        # 串行入库（_ingest_lock 保护，防止 pipeline 共享资源竞争）或仅暂存（manual 模式）
+        sub_succeeded = 0
+        ingest_results = []
+        for pr in parse_results:
+            if ingest_mode == "manual":
+                # 仅解析：结果暂存，由前端确认后统一入库
+                pending_parse_results.append(pr)
+                if pr.get("error_info"):
+                    ingest_results.append({"file": pr.get("filename"), "info": None,
+                                           "error_info": pr.get("error_info")})
+                elif pr.get("skipped"):
+                    ingest_results.append({"file": pr.get("filename"),
+                                           "info": pr.get("info"), "error_info": None})
+                else:
+                    ingest_results.append({"file": pr.get("filename"),
+                                           "info": "解析完成，待确认入库", "error_info": None})
+                    sub_succeeded += 1
+            else:
+                ir = await _ingest_file(pr, knowledge_name, progress_id=progress_id)
+                ingest_results.append(ir)
+                if ir.get("info") and not ir.get("error_info"):
+                    sub_succeeded += 1
+
+        results.extend(skipped_files)
+        results.extend(ingest_results)
+
+        results.insert(0, {
+            "file": file.filename,
+            "info": f"archive extracted: {sub_succeeded}/{len(extracted_files)} succeeded",
+            "error_info": None,
+            "archive_details": True,
+        })
+    except UploadError as e:
+        results.append({"file": file.filename, "info": None, "error_info": e.error_info})
+    except Exception as e:
+        logger.exception(f"解压压缩包 {file.filename} 失败: {e}")
+        results.append({"file": file.filename, "info": None, "error_info": f"解压失败: {e}"})
+    finally:
+        # 清理临时解压目录
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+    return results, pending_parse_results
+
+
+async def _upload_file_from_path(src_path: str, knowledge_name: str, original_name: str = None):
+    """处理已在磁盘上的文件（兼容接口），返回 (filename, result_info, error_info)。
+
+    内部调用分阶段函数：解析阶段 → 入库阶段。
+    """
+    filename = original_name or os.path.basename(src_path)
+    logger.info(f"processing extracted file: {filename}, knowledge_name: {knowledge_name}")
+    try:
+        # 1. 校验扩展名
+        _validate_upload_extension(filename)
+
+        # 2. 拷贝到上传目录
+        dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+        upload_dir_abs = os.path.abspath(upload_file_dir)
+        if not dest_path.startswith(upload_dir_abs):
+            raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+        dest_dir = os.path.dirname(dest_path)
+        if dest_dir and not os.path.exists(dest_dir):
+            os.makedirs(dest_dir, exist_ok=True)
+        if os.path.abspath(src_path) != os.path.abspath(dest_path):
+            shutil.copy2(src_path, dest_path)
+        file_size = os.path.getsize(dest_path)
+
+        # 解析阶段 + 入库阶段
+        parse_result = await _parse_file_from_disk(dest_path, file_size, knowledge_name, filename)
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        return ingest_result.get("file", filename), ingest_result.get("info"), ingest_result.get("error_info")
+    except UploadError as e:
+        return filename, None, e.error_info
+    except Exception as e:
+        logger.exception(f"unexpected error when processing file {filename}: {e}")
+        return filename, None, f"unexpected error: {e}"
+
+
+async def _upload_single_file(file: UploadFile, knowledge_name: str):
+    """处理单个文件的上传入库（兼容接口），返回 (filename, result_info, error_info)。
+
+    内部调用分阶段函数：解析阶段 → 入库阶段。
+    批量上传请直接使用 upload_file 入口（支持并行解析）。
+    """
+    logger.info(f"start to upload file: {file.filename}, knowledge_name: {knowledge_name}")
+    try:
+        # 1. 校验扩展名
+        file_ext = _validate_upload_extension(file.filename)
+
+        # 2. 保存文件到磁盘
+        try:
+            file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+        except UploadError:
+            raise
+        except Exception as e:
+            logger.error(f"write file {file.filename} failed: {e}")
+            raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
+        finally:
+            file.file.close()
+
+        # 解析阶段 + 入库阶段
+        parse_result = await _parse_file_from_disk(file_path, file_size, knowledge_name, file.filename)
+        ingest_result = await _ingest_file(parse_result, knowledge_name)
+        return ingest_result.get("file", file.filename), ingest_result.get("info"), ingest_result.get("error_info")
+    except UploadError as e:
+        return file.filename, None, e.error_info
+    except Exception as e:
+        logger.exception(f"unexpected error when upload file {file.filename}: {e}")
+        return file.filename, None, f"unexpected error: {e}"

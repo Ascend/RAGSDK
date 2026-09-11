@@ -106,12 +106,26 @@ class VLMInferenceEngine:
             logger.error("No available VLM servers for round {}", idx)
             return [""] * len(batch)
         llm_list = self._llm_pool[idx]
+        if not batch:
+            return []
+
+        # Probe one image first.  A text-only endpoint rejects image_url with
+        # HTTP 400; probing prevents the same configuration error from being
+        # multiplied across every image in the batch.
+        first = await asyncio.to_thread(self._call_service, llm_list[0], batch[0][0], batch[0][1])
+        if not isinstance(first, str) or not first.strip():
+            logger.error(
+                "VLM probe failed for round {}. Stop this batch; verify that the configured "
+                "model is vision-capable and the endpoint accepts image_url content.", idx
+            )
+            return [""] * len(batch)
+
         tasks = [
             asyncio.to_thread(self._call_service, llm_list[i % len(llm_list)], sample[0], sample[1])
-            for i, sample in enumerate(batch)
+            for i, sample in enumerate(batch[1:], start=1)
         ]
-        responses = await asyncio.gather(*tasks)
-        return [r if isinstance(r, str) else "" for r in responses]
+        responses = await asyncio.gather(*tasks) if tasks else []
+        return [first] + [r if isinstance(r, str) else "" for r in responses]
 
     def _call_service(self, llm: Img2TextLLM, prompt: str, image_path: str) -> str:
         try:

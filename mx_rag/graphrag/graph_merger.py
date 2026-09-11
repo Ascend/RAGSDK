@@ -128,8 +128,16 @@ def add_edge_with_attributes(
     graph.add_edge(head, raw_text, relation=TEXT_CONCLUDE)
     graph.add_edge(tail, raw_text, relation=TEXT_CONCLUDE)
 
-    graph.update_node_attribute(head, NODE_TYPE, head_type)
-    graph.update_node_attribute(tail, NODE_TYPE, tail_type)
+    # A raw-text chunk and an extracted event can have identical text. Keep
+    # the source chunk type in that collision; PPR uses raw_text nodes as
+    # retrievable evidence, while the event relation is still preserved.
+    for node, node_type in ((head, head_type), (tail, tail_type)):
+        current_type = graph.get_node_attributes(node, NODE_TYPE)
+        if isinstance(current_type, str) and RAW_TEXT_KEY in {
+                value.strip() for value in current_type.split(",")
+        }:
+            continue
+        graph.update_node_attribute(node, NODE_TYPE, node_type)
 
     graph.update_node_attribute(head, FILE_ID_KEY, file_id, append=True)
     graph.update_node_attribute(tail, FILE_ID_KEY, file_id, append=True)

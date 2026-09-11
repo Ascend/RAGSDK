@@ -1,6 +1,7 @@
-"""文档加载器注册及文档加载、切分流程。"""
+"""文档加载器注册及文档加载、切分与结果整理流程。"""
 
 import os
+import json
 from pathlib import Path
 
 from loguru import logger
@@ -15,6 +16,7 @@ from mx_rag.document.loader import (
 from mx_rag.document.splitter import MarkdownTextSplitter, MarkdownTableSplitter
 
 from .runtime import _config_manager, _log_config_if_changed
+from .multimodal_rag import _annotate_image_evidence, _annotate_audio_segments, _source_ref_id, _SOURCE_ASSETS, _AUDIO_SEGMENTS
 
 
 def get_loader_mng():
@@ -126,3 +128,76 @@ def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
         return loader.load_and_split(splitter)
     # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
     return loader.load()
+
+
+def _log_split_chunks(docs: list):
+    """打印切分文档片段信息（验证埋点）。"""
+    logger.info(f"文档切分完成，共 {len(docs)} 个片段")
+    for idx, doc in enumerate(docs[:5]):
+        content_preview = doc.page_content[:200].replace("\n", " ")
+        logger.info(f"片段 {idx + 1}: {content_preview}")
+        logger.info(f"片段 {idx + 1} 元数据: {doc.metadata}")
+    image_caption_count = sum(
+        1 for doc in docs
+        if "![](" in doc.page_content or "图片描述：" in doc.page_content
+    )
+    logger.info(f"包含图片描述的片段数量: {image_caption_count}")
+
+
+def _annotate_media_documents(docs: list, original_path: str = "") -> None:
+    """Attach source provenance before text/metadata is handed to ingestion."""
+    _annotate_image_evidence(docs)
+    if original_path and Path(original_path).suffix.lower() in {".aac", ".acc", ".mp3", ".wav"}:
+        _annotate_audio_segments(docs, original_path)
+        for doc in docs:
+            doc.metadata.setdefault("asset_path", original_path)
+            doc.metadata.setdefault("source_type", "audio")
+            doc.metadata.setdefault("type", "audio")
+
+
+def _prepare_texts_and_metadata(docs: list):
+    """提取切分文本与元数据，返回 (texts, meta_data)。"""
+    texts, meta_data = [], []
+    audio_sidecars = {}
+    for doc in docs:
+        if not doc.page_content:
+            continue
+        metadata = dict(doc.metadata or {})
+        source_type = metadata.get("source_type") or metadata.get("type") or "text"
+        if source_type not in {"image", "video", "audio"}:
+            source_type = "text"
+        metadata["type"] = source_type
+        metadata["source_type"] = source_type
+        content = doc.page_content
+        if source_type in {"audio", "video"}:
+            ref_id = _source_ref_id(metadata, content)
+            asset_path = metadata.get("asset_path") or metadata.get("video_path") or metadata.get("source")
+            if asset_path and os.path.isfile(str(asset_path)):
+                _SOURCE_ASSETS[ref_id] = os.path.abspath(str(asset_path))
+            metadata["ref_id"] = ref_id
+            marker_label = "音频证据" if source_type == "audio" else "视频证据"
+            if f"{source_type}://{ref_id}" not in content:
+                content = f"{marker_label}：{source_type}://{ref_id}\n{content}"
+            if source_type == "audio" and metadata.get("start_time") is not None:
+                _AUDIO_SEGMENTS[ref_id] = {
+                    "path": os.path.abspath(str(asset_path)),
+                    "start_time": metadata.get("start_time"),
+                    "end_time": metadata.get("end_time"),
+                    "segment_index": metadata.get("segment_index"),
+                    "segment_total": metadata.get("segment_total"),
+                }
+                audio_sidecars.setdefault(os.path.abspath(str(asset_path)), {})[ref_id] = {
+                    "start_time": metadata.get("start_time"),
+                    "end_time": metadata.get("end_time"),
+                    "segment_index": metadata.get("segment_index"),
+                    "segment_total": metadata.get("segment_total"),
+                }
+        texts.append(content)
+        meta_data.append(metadata)
+    for asset_path, segments in audio_sidecars.items():
+        try:
+            with Path(asset_path + ".segments.json").open("w", encoding="utf-8") as handle:
+                json.dump(segments, handle, ensure_ascii=False, indent=2)
+        except OSError as exc:
+            logger.warning(f"[音频溯源] cannot persist sidecar {asset_path}.segments.json: {exc}")
+    return texts, meta_data

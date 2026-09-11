@@ -88,6 +88,14 @@ class ImageCaptioner:
                 desc="Captioning batches",
             ):
                 generate_texts = await self._generator.run(batch, idx=0)
+                if not generate_texts or not any(str(item or "").strip() for item in generate_texts):
+                    logger.error(
+                        "VLM returned no image captions for the first batch. "
+                        "The configured endpoint/model may be text-only. "
+                        "Expected an OpenAI-compatible vision model accepting image_url content; "
+                        "raw MinerU Markdown will be kept without caption enrichment."
+                    )
+                    return []
                 for i in range(1, self._loops):
                     fine_inputs = []
                     for idx, s in enumerate(batch):

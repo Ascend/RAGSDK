@@ -28,6 +28,7 @@ from pathlib import Path
 import numpy as np
 from loguru import logger
 from langchain_core.embeddings import Embeddings
+from langchain_core.documents import Document
 from langchain_opengauss import openGaussAGEGraph
 from langchain_core.retrievers import BaseRetriever
 from langchain_core.callbacks import CallbackManagerForRetrieverRun
@@ -176,6 +177,18 @@ class GraphRAGPipeline:
         if failed_files:
             logger.warning(f"{len(failed_files)} files failed to upload, please check: {','.join(failed_files)}")
 
+    @validate_params(
+        docs=dict(
+            validator=lambda x: isinstance(x, list) and 0 < len(x) <= 1024,
+            message="docs must be list, and length range [1, 1024]",
+        )
+    )
+    def set_docs(self, docs: list[Document]):
+        self.docs = docs
+
+    def clear_docs(self):
+        self.docs = []
+
     def delete_file(self, file_name: str, save_graph: bool = True):
         self._clear_rag_model_cache()
         # delete edges
@@ -292,7 +305,7 @@ class GraphRAGPipeline:
             lang: Lang = Lang.EN,
             pad_token: str = "",
             **kwargs,
-    ):
+    ) -> list[Document]:
         max_workers = kwargs.pop("max_workers", 5)
         top_k = kwargs.pop("top_k", 5)
         batch_size = kwargs.pop("batch_size", 32)
@@ -310,11 +323,12 @@ class GraphRAGPipeline:
                 max_workers=max_workers,
                 triple_instructions=self.triple_instructions,
             )
-            relations = extractor.query(self.docs)
+            relations, failed_docs = extractor.query(self.docs)
             self.docs = []
             write_to_json(self.relations_save_path, relations, self.encrypt_fn)
             logger.info(f"Relations saved: {self.relations_save_path}")
 
+            self.clear_docs()
             # 构建每文件子知识图谱（失败不中断主图构建）
             try:
                 self.build_subgraphs(relations, lang)
@@ -343,6 +357,8 @@ class GraphRAGPipeline:
             raise GraphRAGError("Graph building failed due to timeout") from e
         except Exception as e:
             raise GraphRAGError("Graph building failed") from e
+
+        return failed_docs
 
     def build_subgraphs(self, relations: List[dict], lang: Lang = Lang.CH) -> dict:
         """按 file_id 分组构建每文件子知识图谱并独立持久化。

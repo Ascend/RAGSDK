@@ -8,6 +8,7 @@ import time
 import threading
 import hashlib
 import uuid
+import html
 from typing import List, Optional
 
 # ==================== 设计令牌（Design Tokens） ====================
@@ -1091,7 +1092,29 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
 """, height=1, width=1, tab_index=-1)
 
 
-API_BASE_DEFAULT = "http://127.0.0.1:8039"
+def _resolve_api_base_default() -> str:
+    """Resolve the backend address without hard-coding localhost for remote deployments."""
+    configured = os.environ.get("RAG_API_BASE", "").strip()
+    if configured:
+        return configured.rstrip("/")
+
+    configured_host = os.environ.get("RAG_API_HOST", "").strip()
+    if configured_host:
+        return f"http://{configured_host}:8039"
+
+    # When Streamlit is opened through the server IP, reuse that host for the
+    # backend. This also keeps local development working when the page is
+    # opened at 127.0.0.1 or localhost.
+    try:
+        request_host = str(st.context.headers.get("host", "")).split(":", 1)[0].strip()
+        if request_host and request_host not in {"localhost", "127.0.0.1", "::1"}:
+            return f"http://{request_host}:8039"
+    except Exception:
+        pass
+    return "http://127.0.0.1:8039"
+
+
+API_BASE_DEFAULT = _resolve_api_base_default()
 UPLOAD_TIMEOUT = 3600
 QUERY_TIMEOUT = 300
 
@@ -2072,8 +2095,13 @@ with st.sidebar:
     </style>""", unsafe_allow_html=True)
 
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
+    # Replace the old hard-coded localhost value after a deployment change,
+    # but preserve an intentional custom address entered by the user.
+    current_api_base = st.session_state.get("api_base", "")
+    if not current_api_base or current_api_base.rstrip("/") == "http://127.0.0.1:8039":
+        current_api_base = API_BASE_DEFAULT
     st.session_state["api_base"] = st.text_input(
-        "后端 API 地址", value=st.session_state.get("api_base", API_BASE_DEFAULT)
+        "后端 API 地址", value=current_api_base
     )
 
     # 连接测试按钮
@@ -4130,6 +4158,7 @@ with tab_upload:
                 _clear_pending_task_from_url()
 
     _has_pending_task = bool(st.session_state.get("_pending_task_id"))
+    _pending_status = st.session_state.get("_pending_task_status", "")
     _workflow_running = _has_pending_task
 
     # —— 数据导入卡片（布局严格对齐骨架 app.py 文件上传界面）——
@@ -4143,7 +4172,13 @@ with tab_upload:
             "非视频 ≤50MB，视频 ≤2GB。压缩包自动解压。音频经 ASR 转写后按文档流程切分入库。"
         )
 
-        if _workflow_running:
+        if _workflow_running and _pending_status == "error":
+            uploaded_files = []
+            st.warning("上一次导入任务已失败，当前不能继续上传。请先清除失败任务后重试。")
+            if st.button("清除失败任务并重新上传", type="primary", use_container_width=True,
+                         key="clear_failed_upload_task"):
+                _do_cancel_ingest(st.session_state.get("_pending_task_id", ""))
+        elif _workflow_running:
             uploaded_files = []
             st.info("当前已有导入任务运行中。解析完成的文件会出现在下方，可立即选择进入入库抽图。")
         else:
@@ -4391,6 +4426,294 @@ with tab_upload:
         st.warning("请先上传至少一个文件。")
 
 
+def _render_multimodal_answer(markdown_text: str, sources: list) -> str:
+    """Convert validated ref:// image placeholders into browser URLs."""
+    # Keep the Markdown image at the citation location. Replacing only its
+    # custom ref:// URL lets Streamlit render the real asset inline.
+    markdown_text = re.sub(
+        r"(?m)^\s*(?:相关图片证据\s*)+$",
+        "",
+        markdown_text,
+    )
+    # Some older backend responses contain a final "三、图片证据" gallery.
+    # Drop that section; cited assets are restored at their [n] locations.
+    markdown_text = re.sub(
+        r"(?ims)(?:^|\n)\s*(?:#{1,6}\s*)?(?:[一二三四五六七八九十]+[、.]\s*)?(?:相关)?图片证据\s*[:：]?\s*\n.*\Z",
+        "",
+        markdown_text,
+    )
+    api_base = st.session_state.get("api_base", API_BASE_DEFAULT).rstrip("/")
+
+    def browser_asset_url(value: str) -> str:
+        if not value or str(value).startswith(("http://", "https://")):
+            return value
+        return f"{api_base}{value}" if str(value).startswith("/") else value
+
+    ref_urls = {
+        item.get("source", {}).get("ref_id"): browser_asset_url(item.get("source", {}).get("asset_url"))
+        for item in sources
+        if item.get("source", {}).get("ref_id") and item.get("source", {}).get("asset_url")
+    }
+
+    def replace_ref(match):
+        ref_id = match.group(1)
+        return ref_urls.get(ref_id, match.group(0))
+
+    markdown_text = re.sub(r"ref://([A-Za-z0-9._:-]+)", replace_ref, markdown_text or "")
+
+    # Some model responses accidentally prefix media markers with ``!``
+    # (for example ``![video:...]``). Normalize them before parsing so the
+    # exclamation mark cannot render as a stray line in the answer.
+    markdown_text = re.sub(
+        r"!\[(audio|video):([A-Za-z0-9._:-]+)\]",
+        r"[\1:\2]",
+        markdown_text,
+    )
+
+    # Only registered asset URLs are allowed to remain as Markdown images.
+    # Legacy paths such as images/foo.jpg otherwise show a broken-image icon.
+    allowed_asset_urls = {
+        browser_asset_url(item.get("source", {}).get("asset_url"))
+        for item in sources
+        if item.get("source", {}).get("asset_url")
+    }
+
+    def keep_registered_image(match):
+        url = match.group(2).strip()
+        if url in allowed_asset_urls:
+            return f"![]({url})"
+        return ""
+
+    markdown_text = re.sub(
+        r"!\[([^\]]*)\]\(([^)]+)\)",
+        keep_registered_image,
+        markdown_text,
+    )
+    # Keep the image itself but hide the filename/alt label in the answer
+    # area. The source panel still shows the filename for provenance.
+
+    # UI fallback for responses produced before the backend citation finalizer
+    # was loaded: a model may output "图片证据。" after [n] but omit ref://.
+    # Render the cited image from the already returned source metadata here.
+    source_by_id = {item.get("citation_id"): item.get("source", {}) for item in sources}
+    existing_assets = set(re.findall(r"!\[[^\]]*\]\((https?://[^)]+)\)", markdown_text))
+    # Re-anchor media to citation numbers below. This prevents a backend
+    # fallback or a model response that appends all media at the end from
+    # separating a video from the paragraph it supports.
+    markdown_text = re.sub(r"\[(?:audio|video):[A-Za-z0-9._:-]+\]", "", markdown_text)
+    existing_audio_refs = set()
+    existing_video_refs = set()
+
+    def is_image_source(source: dict) -> bool:
+        filename = str(source.get("file_name") or "").lower()
+        return (
+            source.get("source_type") == "image"
+            or bool(source.get("asset_url")) and filename.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp"))
+        )
+
+    def add_images_after_citation(match):
+        numbers = [int(value.strip()) for value in match.group(1).split(",")]
+        images = []
+        audio_refs = []
+        video_refs = []
+        for number in numbers:
+            source = source_by_id.get(number, {})
+            asset_url = source.get("asset_url")
+            if source.get("source_type") == "audio":
+                ref_id = source.get("ref_id")
+                if asset_url and ref_id and ref_id not in existing_audio_refs:
+                    existing_audio_refs.add(ref_id)
+                    audio_refs.append(f"[audio:{ref_id}]")
+                continue
+            if source.get("source_type") == "video":
+                ref_id = source.get("ref_id")
+                if asset_url and ref_id and ref_id not in existing_video_refs:
+                    existing_video_refs.add(ref_id)
+                    video_refs.append(f"[video:{ref_id}]")
+                continue
+            if not asset_url or not is_image_source(source):
+                continue
+            if not str(asset_url).startswith(("http://", "https://")):
+                asset_url = f"{st.session_state.get('api_base', API_BASE_DEFAULT).rstrip('/')}{asset_url}"
+            if asset_url in existing_assets:
+                continue
+            existing_assets.add(asset_url)
+            images.append(f"![]({asset_url})")
+        additions = images + audio_refs + video_refs
+        return match.group(0) + ("\n\n" + "\n\n".join(additions) if additions else "")
+
+    markdown_text = re.sub(r"\[(\d+(?:\s*,\s*\d+)*)\]", add_images_after_citation, markdown_text)
+    # Keep punctuation with the sentence when a cited image/audio block was
+    # inserted after the citation marker.
+    markdown_text = re.sub(
+        r"((?:!\[[^\]]*\]\(https?://[^)]+\)|\[audio:[A-Za-z0-9._:-]+\]|\[video:[A-Za-z0-9._:-]+\]))"
+        r"\s*([。！？；，、：])",
+        r"\2\n\n\1",
+        markdown_text,
+    )
+    # Prevent a sentence-ending Chinese punctuation mark from appearing as a
+    # standalone line after a citation or an inserted media block.
+    markdown_text = re.sub(
+        r"([^\n])\n[ \t]*(?:\n[ \t]*)*([。！？；，、：])",
+        r"\1\2",
+        markdown_text,
+    )
+    # Images are wide visual blocks. Keep them out of the surrounding
+    # paragraph so a long image cannot share a line with citation text or
+    # leave a stray punctuation mark beside it.
+    image_block = r"!\[[^\]]*\]\(https?://[^)]+\)"
+    markdown_text = re.sub(
+        rf"[ \t]*({image_block})[ \t]*",
+        r"\n\n\1\n\n",
+        markdown_text,
+    )
+    markdown_text = re.sub(r"\n{3,}", "\n\n", markdown_text)
+    return re.sub(r"(?m)^\s*(?:相关图片证据|图片证据)\s*[：:。]?\s*$", "", markdown_text)
+
+
+def _render_multimodal_response(markdown_text: str, sources: list) -> None:
+    """Render Markdown and media evidence in their original answer order."""
+    markdown_text = _render_multimodal_answer(markdown_text, sources)
+    audio_urls = {}
+    audio_labels = {}
+    video_urls = {}
+    video_labels = {}
+
+    def parse_media_time(value):
+        if value is None or value == "":
+            return None
+        if isinstance(value, str) and ":" in value:
+            try:
+                parts = [float(part) for part in value.strip().split(":")]
+                if len(parts) == 3:
+                    return parts[0] * 3600 + parts[1] * 60 + parts[2]
+                if len(parts) == 2:
+                    return parts[0] * 60 + parts[1]
+            except ValueError:
+                return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    def format_audio_time(value):
+        seconds = parse_media_time(value)
+        if seconds is None:
+            return ""
+        seconds = max(0, int(seconds))
+        if seconds >= 3600:
+            return f"{seconds // 3600:02d}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
+        return f"{seconds // 60:02d}:{seconds % 60:02d}"
+
+    def media_label(source: dict, kind: str, start: str, end: str) -> str:
+        """Identify a media chunk across multiple uploaded source files."""
+        filename = os.path.basename(str(source.get("file_name") or "")).strip()
+        generic = {"音频片段", "视频片段", "未知文件"}
+        if not filename or filename in generic:
+            ref_id = str(source.get("ref_id") or "")
+            suffix = ref_id.rsplit("_s", 1)[-1] if "_s" in ref_id else ""
+            filename = f"{kind}片段 {suffix}" if suffix else f"{kind}片段"
+        chunk_index = source.get("chunk_index")
+        chunk_total = source.get("chunk_total")
+        if chunk_index is not None and chunk_total:
+            chunk_text = f"Chunk {int(chunk_index) + 1}/{int(chunk_total)}"
+        else:
+            chunk_text = f"{kind}片段"
+        time_text = f"{start} - {end}" if start and end else ""
+        return " · ".join(part for part in (filename, chunk_text, time_text) if part)
+
+    for item in sources:
+        source = item.get("source", {})
+        ref_id = source.get("ref_id")
+        asset_url = source.get("asset_url")
+        if source.get("source_type") != "audio" or not ref_id or not asset_url:
+            continue
+        if not str(asset_url).startswith(("http://", "https://")):
+            asset_url = f"{st.session_state.get('api_base', API_BASE_DEFAULT).rstrip('/')}{asset_url}"
+        audio_urls[ref_id] = asset_url
+        start = format_audio_time(source.get("start_time"))
+        end = format_audio_time(source.get("end_time"))
+        audio_labels[ref_id] = media_label(source, "音频", start, end)
+
+    for item in sources:
+        source = item.get("source", {})
+        ref_id = source.get("ref_id")
+        asset_url = source.get("asset_url")
+        if source.get("source_type") != "video" or not ref_id or not asset_url:
+            continue
+        if not str(asset_url).startswith(("http://", "https://")):
+            asset_url = f"{st.session_state.get('api_base', API_BASE_DEFAULT).rstrip('/')}{asset_url}"
+        video_urls[ref_id] = asset_url
+        start = format_audio_time(source.get("start_time"))
+        end = format_audio_time(source.get("end_time"))
+        video_labels[ref_id] = media_label(source, "视频", start, end)
+
+    marker = re.compile(r"\[(audio|video):([A-Za-z0-9._:-]+)\]")
+    cursor = 0
+    for match in marker.finditer(markdown_text):
+        text_block = markdown_text[cursor:match.start()]
+        if text_block.strip():
+            st.markdown(text_block)
+        media_type, ref_id = match.group(1), match.group(2)
+        if media_type == "audio" and audio_urls.get(ref_id):
+            st.audio(audio_urls[ref_id])
+            label = audio_labels.get(ref_id, "音频片段")
+        elif media_type == "video" and video_urls.get(ref_id):
+            source = next((item.get("source", {}) for item in sources
+                           if item.get("source", {}).get("ref_id") == ref_id), {})
+            start_seconds = max(0, int(parse_media_time(source.get("start_time")) or 0))
+            # The backend serves the clipped chunk, so playback starts at 0.
+            st.video(video_urls[ref_id])
+            label = video_labels.get(ref_id, "视频片段")
+        else:
+            cursor = match.end()
+            continue
+        st.markdown(
+            f"<div title='{html.escape(label, quote=True)}' style='text-align:center;"
+            f"color:#6b7280;font-size:0.78rem;white-space:nowrap;overflow:hidden;"
+            f"text-overflow:ellipsis;margin:0.2rem auto 0.65rem;max-width:92%;'>"
+            f"{html.escape(label)}</div>",
+            unsafe_allow_html=True,
+        )
+        cursor = match.end()
+    tail = markdown_text[cursor:]
+    if tail.strip():
+        st.markdown(tail)
+
+
+def _render_source_item(item: dict, index: int) -> None:
+    source = item.get("source", {}) if isinstance(item, dict) else {}
+    source_type = source.get("source_type", "text")
+    filename = source.get("file_name") or "未知文件"
+    score = item.get("score", 0) or 0
+    score_text = f"score: {score:.4f}" if score > 0 else "未评分"
+    title = f"[{item.get('citation_id', index)}] {filename} · {source_type} · {score_text}"
+    with st.expander(title):
+        content = item.get("content", "")
+        if source_type == "image":
+            # Show the literal evidence too; st.write can render a legacy
+            # Markdown image as an empty block when its target is unavailable.
+            st.code(content, language="markdown")
+        else:
+            st.write(content)
+        if source.get("page") is not None:
+            st.caption(f"页码：{source['page']}")
+        if source.get("start_time") is not None:
+            st.caption(f"视频时间段：{source.get('start_time')} - {source.get('end_time')}")
+        asset_url = source.get("asset_url")
+        if asset_url:
+            if not str(asset_url).startswith(("http://", "https://")):
+                asset_url = f"{st.session_state.get('api_base', API_BASE_DEFAULT).rstrip('/')}{asset_url}"
+            if source_type == "image":
+                st.image(asset_url, caption=filename, use_container_width=True)
+            elif source_type == "audio":
+                st.audio(asset_url)
+            elif source_type == "video":
+                st.video(asset_url)
+        elif source_type in {"image", "audio", "video"}:
+            st.info("原始素材当前不可访问，已保留文本描述和溯源信息。")
+
+
 # ===================== Tab 2: 知识问答 =====================
 with tab_query:
     # —— 智能混合检索卡片（布局对齐骨架 app.py 知识检索与问答界面）——
@@ -4454,29 +4777,26 @@ with tab_query:
                     st.error(f"响应解析失败：{resp.text}")
                     data = {}
 
-                answer = data.get("answer", "")
+                answer = data.get("answer_markdown") or data.get("answer", "")
                 chunks = data.get("chunks", [])
+                sources = data.get("sources", [])
 
                 st.markdown(f'#### {icon("message-circle", 16, THEME["primary"])} 回答', unsafe_allow_html=True)
                 if answer.strip():
-                    st.markdown(answer)
+                    _render_multimodal_response(answer, sources)
                 else:
                     st.warning("模型未返回有效回答。")
 
-                st.markdown(f'#### {icon("list", 16, THEME["primary"])} 检索片段', unsafe_allow_html=True)
-                if chunks:
+                st.markdown(f'#### {icon("list", 16, THEME["primary"])} 引用与原始来源', unsafe_allow_html=True)
+                if sources:
+                    st.caption(f"共 {len(sources)} 个片段，回答中的 [序号] 对应以下来源")
+                    for i, item in enumerate(sources, start=1):
+                        _render_source_item(item, i)
+                elif chunks:
                     st.caption(f"共 {len(chunks)} 个片段")
                     for i, item in enumerate(chunks, start=1):
-                        if isinstance(item, (list, tuple)) and len(item) >= 2:
-                            text, score = item[0], item[1]
-                        elif isinstance(item, dict):
-                            text = item.get("text") or item.get("content", "")
-                            score = item.get("score", 0)
-                        else:
-                            text, score = str(item), 0
-                        # score<=0 表示 Reranker 降级回退（未评分），不显示误导性的 0.0000
-                        _score_str = f"score: {score:.4f}" if score > 0 else "未评分"
-                        with st.expander(f'片段 {i}　({_score_str})'):
+                        text, score = item[0], item[1] if isinstance(item, (list, tuple)) else 0
+                        with st.expander(f'片段 {i}　({score:.4f})'):
                             st.write(text)
                 else:
                     st.info("未检索到相关片段。")

@@ -82,11 +82,14 @@ class ProtectedBlockExtractor:
             # 3. 尝试代码片段
             if self._try_code_block(blocks):
                 continue
-            # 4. 尝试图片
+            # 4. 图片证据块（图片引用 + VLM 描述）必须整体保留
+            if self._try_image_evidence(blocks):
+                continue
+            # 5. 尝试图片
             if self._try_image(blocks):
                 continue
 
-            # 5. 尝试链接
+            # 6. 尝试链接
             if self._try_link(blocks):
                 continue
 
@@ -94,6 +97,31 @@ class ProtectedBlockExtractor:
             self.pos += 1
 
         return blocks
+
+    def _try_image_evidence(self, blocks):
+        """Protect a plain-text image evidence block from character splitting."""
+        start = self.pos
+        line_start = self._get_line_start()
+        if line_start is None or not self.text[line_start:].startswith("图片证据"):
+            return False
+
+        end = line_start
+        while end < self.length:
+            next_newline = self.text.find("\n", end)
+            if next_newline == -1:
+                end = self.length
+                break
+            next_line = next_newline + 1
+            if next_line >= self.length or self.text[next_line] in "\n\r":
+                end = next_newline
+                break
+            if self.text.startswith("图片证据", next_line) or self.text[next_line] == "#":
+                end = next_newline
+                break
+            end = next_line
+        blocks.append((start, end, "image_evidence"))
+        self.pos = max(end, start + 1)
+        return True
 
     def _try_html_table(self, blocks):
         while self.pos < self.length and self.text[self.pos] in " \t\n\r":
@@ -455,8 +483,8 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
 
     def _split_by_protected_blocks(self, text: str) -> List[tuple]:
         """
-        Split text into segments of (content, is_protected) tuples.
-        Protected blocks include tables and code blocks that should not be split.
+        Split text into segments of (content, is_protected, block_type) tuples.
+        Image evidence blocks are kept atomic even when longer than chunk_size.
         """
         blocks = extract_protected_blocks(text)
 
@@ -467,14 +495,14 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
             if start > last_end:
                 non_protected_text = text[last_end:start].strip()
                 if non_protected_text:
-                    segments.append((non_protected_text, False))
-            segments.append((text[start:end].rstrip("\r\n"), True))
+                    segments.append((non_protected_text, False, "text"))
+            segments.append((text[start:end].rstrip("\r\n"), True, block_type))
             last_end = end
 
         if last_end < len(text):
             remaining = text[last_end:].strip()
             if remaining:
-                segments.append((remaining, False))
+                segments.append((remaining, False, "text"))
 
         return segments
 
@@ -486,10 +514,18 @@ class MarkdownTextSplitter(RecursiveCharacterTextSplitter, MarkdownHeaderTextSpl
         current_parts = []
         current_length = 0
 
-        for segment_text, is_protected in segments:
+        for segment_text, is_protected, block_type in segments:
             segment_len = len(segment_text)
 
             if is_protected:
+                if block_type == "image_evidence":
+                    if current_parts:
+                        result.append("\n\n".join(current_parts))
+                        current_parts = []
+                        current_length = 0
+                    # One image and its VLM description are one retrieval unit.
+                    result.append(segment_text)
+                    continue
                 if segment_len <= self._chunk_size:
                     # 正常大小的表格/代码块：整块保留（避免拆散行/语句）
                     if current_parts and current_length + segment_len > self._chunk_size:

@@ -1,0 +1,701 @@
+"""多模态配置、图片 VLM 与 MinerU 图片及批量文档处理。"""
+
+import asyncio
+import os
+import re
+import shutil
+from copy import deepcopy
+from pathlib import Path
+from typing import Dict, List
+
+from loguru import logger
+from mx_rag.graphrag.multimodal import MultimodalConfig
+
+from .runtime import _config_manager, _log_config_if_changed
+from .upload_utils import IMAGE_EXTENSIONS, MINERU_BATCH_EXTENSIONS, _is_audio_file
+
+
+def _get_multimodal_config():
+    """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
+    mm_cfg = _config_manager.get_multimodal_config()
+    parser_servers = [
+        server for server in (mm_cfg.get("parser_servers") or [mm_cfg.get("parser_server")])
+        if server
+    ]
+    # 打印实际生效的多模态解析配置（变化时打印一次），便于测试时确认「多模态解析」面板已生效
+    _log_config_if_changed("多模态解析配置生效", {
+        "enabled": mm_cfg.get("enabled"),
+        "parser_server": mm_cfg.get("parser_server"),
+        "parser_servers": parser_servers,
+        "output_folder": mm_cfg.get("output_folder"),
+        "image_parser": mm_cfg.get("image_parser"),
+        "vlm_servers": mm_cfg.get("vlm_servers"),
+        "vlm_model_name": mm_cfg.get("vlm_model_name"),
+        "vlm_max_tokens": mm_cfg.get("vlm_max_tokens"),
+        "vlm_temperature": mm_cfg.get("vlm_temperature"),
+        "vlm_timeout": mm_cfg.get("vlm_timeout"),
+    })
+    output_folder = mm_cfg.get("output_folder")
+    # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
+    if output_folder and not os.path.isabs(output_folder):
+        output_folder = os.path.abspath(output_folder)
+    # MultimodalConfig 仅在 output_folder 为空时创建默认目录，自定义路径需预先创建
+    # 否则 SecDirCheck 会因目录不存在抛出 PathNotDirException
+    if output_folder:
+        os.makedirs(output_folder, exist_ok=True)
+    if not mm_cfg.get("enabled", False):
+        raise ValueError("多模态解析未启用，请先在服务配置中启用并保存多模态解析配置")
+    if not parser_servers:
+        raise ValueError("MinerU 解析服务未配置，请先填写 MinerU 服务URL并保存")
+    if not mm_cfg.get("vlm_servers") or not mm_cfg.get("vlm_model_name"):
+        raise ValueError("VLM 服务未配置，请先填写 VLM 服务URL和模型名称并保存")
+    return MultimodalConfig(
+        parser_server=mm_cfg.get("parser_server") or parser_servers[0],
+        parser_servers=parser_servers,
+        vlm_servers=mm_cfg["vlm_servers"],
+        vlm_model_name=mm_cfg["vlm_model_name"],
+        vlm_token=mm_cfg.get("vlm_token", ""),
+        output_folder=output_folder,
+        merge_type=mm_cfg.get("merge_type", "replace"),
+        # 以下为可选配置项，若 CONFIG 未设置则使用 MultimodalConfig 默认值
+        vlm_model_path=mm_cfg.get("vlm_model_path"),
+        vlm_headers=mm_cfg.get("vlm_headers", {"Content-Type": "application/json"}),
+        emb_model_path=mm_cfg.get("emb_model_path"),
+        emb_server_url=mm_cfg.get("emb_server_url"),
+        emb_model_name=mm_cfg.get("emb_model_name"),
+        filter_type=mm_cfg.get("filter_type", 4),
+        truncate_dim=mm_cfg.get("truncate_dim", 512),
+        num_workers_per_server=mm_cfg.get("num_workers_per_server", 8),
+        batch_size=mm_cfg.get("batch_size", 64),
+        prompt_path=mm_cfg.get("prompt_path"),
+        vlm_result_name=mm_cfg.get("vlm_result_name", "tmp"),
+        device=mm_cfg.get("device", "npu:0"),
+        timeout=mm_cfg.get("vlm_timeout", mm_cfg.get("timeout", 300)),
+    )
+
+
+def _html_table_to_markdown(text: str) -> str:
+    """将文本中的 HTML 表格（<table>...<tr>...<td>...</td>...</tr>...</table>）转换为 Markdown 表格。
+
+    用于清洗 VLM 输出——部分 VLM 会无视 prompt 中"禁止 HTML"的要求输出 HTML 表格。
+    采用字符串扫描实现，不引入 BeautifulSoup 等重度依赖。
+    支持自闭合标签 <td/> 和列数补齐（空单元格用空字符串填充）。
+    """
+    import re
+    # 匹配 <table ...>...</table>（非贪婪，允许属性）
+    table_pattern = re.compile(r"<table[^>]*>(.*?)</table>", re.DOTALL | re.IGNORECASE)
+    row_pattern = re.compile(r"<tr[^>]*>(.*?)</tr>", re.DOTALL | re.IGNORECASE)
+    cell_pattern = re.compile(r"<t[dh][^>]*>(.*?)</t[dh]>", re.DOTALL | re.IGNORECASE)
+    # 自闭合标签 <td/> <td /> <th/>
+    self_closing_pattern = re.compile(r"<t[dh][^>]*/>", re.IGNORECASE)
+
+    def _convert_table(match):
+        inner = match.group(1)
+        rows = row_pattern.findall(inner)
+        if not rows:
+            return match.group(0)
+        md_rows = []
+        max_cols = 0
+        for row in rows:
+            # 先把自闭合标签 <td/> 替换为 <td></td>，确保正则能匹配到空单元格
+            row_normalized = self_closing_pattern.sub(
+                lambda m: m.group(0).replace("/>", "></t" + m.group(0)[2] + ">"), row
+            )
+            cells = cell_pattern.findall(row_normalized)
+            # 清理单元格内 HTML 标签和首尾空白
+            cells = [re.sub(r"<[^>]+>", "", c).strip() for c in cells]
+            if cells:
+                md_rows.append(cells)
+                max_cols = max(max_cols, len(cells))
+        if not md_rows:
+            return match.group(0)
+        # 补齐列数：所有行对齐到最大列数，缺失的单元格用空字符串填充
+        for cells in md_rows:
+            while len(cells) < max_cols:
+                cells.append("")
+        # 转为 Markdown 表格行
+        md_lines = ["| " + " | ".join(cells) + " |" for cells in md_rows]
+        # 在第一行（表头）后插入分隔行 |---|---|...
+        separator = "| " + " | ".join(["---"] * max_cols) + " |"
+        md_lines.insert(1, separator)
+        return "\n".join(md_lines)
+
+    return table_pattern.sub(_convert_table, text)
+
+
+def _strip_chain_of_thought(text: str) -> str:
+    """剥离 VLM 输出中的思维链过程文字。
+
+    部分模型会无视 prompt 输出"第一步：判断图片类型..."等过程性段落，
+    这些是检索噪声，需剔除。策略：删除以"第X步："开头的行及其后续说明段落，
+    保留 Markdown 表格（| 开头）和正常描述段落。
+    """
+    import re
+    lines = text.split("\n")
+    result_lines = []
+    skip_mode = False
+    final_marker_pattern = re.compile(r"^(最终描述|最终结果|最终结论|图片描述|识别结果|整理结果|最终|结果|结论|描述)[：:]")
+    step_marker_pattern = re.compile(r"^第[一二三四五六七八九十0-9]+步[：:]")
+    process_marker_pattern = re.compile(r"^(判断图片类型|按类型提取|提取与整理|校验|核查)[：:]")
+    for line in lines:
+        stripped = line.strip()
+        # 检测"第X步："引导行（中英文数字）
+        if step_marker_pattern.match(stripped):
+            skip_mode = True
+            continue
+        # 检测其他常见过程性引导
+        if process_marker_pattern.match(stripped):
+            skip_mode = True
+            continue
+        # 遇到表格行（| 开头）或非空非引导行时，结束跳过模式
+        if stripped.startswith("|") or (stripped and (not skip_mode or final_marker_pattern.match(stripped))):
+            skip_mode = False
+            if final_marker_pattern.match(stripped):
+                result_lines.append(final_marker_pattern.sub("", stripped).strip())
+            else:
+                result_lines.append(line)
+        elif not stripped:
+            # 空行：若在跳过模式中则忽略，否则保留
+            if not skip_mode:
+                result_lines.append(line)
+        # 在 skip_mode 中的非空非表格行继续跳过
+    return "\n".join(result_lines)
+
+
+async def _process_image_to_md(file_path):
+    """对单张图片执行 VLM 多轮推理生成精确描述，并写入 .md 文件供后续切分入库流程使用。
+
+    流程：
+      1. 调用 VLMInferenceEngine 对图片执行多轮推理（init_prompt → fine_prompt）
+      2. 清洗描述文本：剥离思维链过程、HTML表格转Markdown、截断检测
+      3. 写入与图片同名的 .md 文件（md_splitter 已支持该格式作为 image_caption 受保护块）
+    返回：生成的 .md 文件路径；失败时返回 None
+    """
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 延迟导入，避免服务启动时即加载多模态依赖
+        from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
+        from mx_rag.graphrag.prompts.multimodal_prompt import (
+            IMAGE_INIT_PROMPT_CN,
+            IMAGE_FINE_PROMPT_CN,
+        )
+
+        engine = VLMInferenceEngine(multimodal_config)
+        loop_count = len(multimodal_config.vlm_servers)
+
+        # 第1轮：init_prompt 生成初步描述
+        batch = [[IMAGE_INIT_PROMPT_CN, file_path]]
+        descriptions = await engine.run(batch, idx=0)
+        text = descriptions[0] if descriptions else ""
+
+        # 第2~N轮：基于上一轮结果用 fine_prompt 精炼
+        for i in range(1, loop_count):
+            fine_batch = [[text + IMAGE_FINE_PROMPT_CN, file_path]]
+            fine_results = await engine.run(fine_batch, idx=i)
+            if fine_results and fine_results[0]:
+                text = fine_results[0]
+
+        if not text:
+            logger.warning(f"VLM produced empty description for image: {file_path}")
+            return None
+
+        # ===== 清洗阶段 =====
+        # 1. 统一换行符
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+
+        # 2. HTML 表格转 Markdown 表格（VLM 可能无视 prompt 要求输出 HTML）
+        text = _html_table_to_markdown(text)
+
+        # 3. 剥离思维链过程文字（"第一步："/"第二步："/"第X步："引导段落）
+        #    这些过程性说明是检索噪声，需剔除只保留最终数据
+        text = _strip_chain_of_thought(text)
+
+        # 4. 常规清洗：去每行首尾空格、合并连续空行、行内合并连续空格（保留表格 | 对齐）
+        lines = text.split("\n")
+        cleaned_lines = [line.rstrip() for line in lines]
+        deduped_lines = []
+        prev_empty = False
+        for line in cleaned_lines:
+            if not line.strip():
+                if not prev_empty:
+                    deduped_lines.append("")
+                prev_empty = True
+            else:
+                # 表格行（以 | 开头或包含多个 |）保留原始对齐，不合并空格
+                # 非表格行合并连续空格
+                if line.lstrip().startswith("|") or line.count("|") >= 2:
+                    deduped_lines.append(line)
+                else:
+                    deduped_lines.append(" ".join(line.split()))
+                prev_empty = False
+        cleaned_text = "\n".join(deduped_lines).strip()
+
+        if not cleaned_text:
+            logger.warning(f"cleaned description is empty for image: {file_path}")
+            return None
+
+        # 5. 截断检测：若结果以 "..." / "......" / "等等" 结尾，记录 warning 便于运维定位
+        stripped_tail = cleaned_text.rstrip()
+        if stripped_tail.endswith(("......", "...", "等等", "等")):
+            logger.warning(
+                f"image description may be truncated for: {file_path}, "
+                f"tail={stripped_tail[-20:]}"
+            )
+
+        # 6. 保底检查：若清洗后仍含 HTML 表格标签，强制再转换一次
+        #    防止多轮推理中后续轮次把已转换的 Markdown 又变回 HTML
+        if "<table" in cleaned_text.lower():
+            logger.warning(
+                f"HTML table residue detected after cleaning for: {file_path}, "
+                f"forcing second conversion"
+            )
+            cleaned_text = _html_table_to_markdown(cleaned_text)
+
+        # 写入 .md 文件：
+        # - 若提取结果含 Markdown 表格语法（|）或 HTML 表格，直接写入结构化内容，保留表格便于检索
+        # - 否则写为普通文本，避免前端 Markdown 渲染把 ![](描述) 当图片吞掉
+        md_path = os.path.splitext(file_path)[0] + ".md"
+        with open(md_path, "w", encoding="utf-8") as f:
+            if "|" in cleaned_text and cleaned_text.count("|") >= 4:
+                # 表格类内容：直接写入结构化 Markdown
+                f.write(cleaned_text + "\n")
+            else:
+                # 非表格类内容：写为可直接展示、可检索的语义描述
+                single_line = cleaned_text.replace("\n", " ").strip()
+                while "  " in single_line:
+                    single_line = single_line.replace("  ", " ")
+                f.write(f"图片描述：{single_line}\n")
+        logger.info(f"image description generated, markdown file: {md_path}")
+        return md_path
+    except Exception as e:
+        logger.error(f"image to markdown conversion failed: {e}")
+        return None
+
+
+def _looks_like_real_image_reference(value: str) -> bool:
+    """判断 Markdown 图片目标是否为真实图片引用，而不是描述文本。"""
+    normalized = value.strip().split("?", 1)[0].split("#", 1)[0]
+    suffix = Path(normalized).suffix.lower()
+    return (
+        normalized.lower().startswith(("http://", "https://", "data:image/"))
+        or suffix in IMAGE_EXTENSIONS
+        or "/" in normalized
+        or "\\" in normalized
+    )
+
+
+def _remove_standalone_markdown_images(markdown: str) -> str:
+    """移除真实图片占位；若 ![](文本) 中是描述，则转成普通文本保留。"""
+    lines = []
+    image_line_pattern = re.compile(r"^\s*!\[[^\]]*\]\(([^\)]*)\)\s*$")
+    for line in markdown.splitlines():
+        match = image_line_pattern.match(line)
+        if match:
+            image_target = match.group(1).strip()
+            if image_target and not _looks_like_real_image_reference(image_target):
+                if image_target.startswith("图片描述："):
+                    lines.append(image_target)
+                else:
+                    lines.append(f"图片描述：{image_target}")
+            continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _remove_mineru_flowchart_noise(markdown: str) -> str:
+    """移除 MinerU 偶发生成的 flowchart/mermaid 噪声块。"""
+    if not markdown:
+        return markdown
+
+    markdown = re.sub(
+        r"<details>\s*<summary>\s*flowchart\s*</summary>.*?</details>",
+        "",
+        markdown,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    markdown = re.sub(
+        r"```mermaid\s+.*?```",
+        "",
+        markdown,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return markdown
+
+
+IMAGE_SEMANTIC_DESCRIPTION_MAX_LEN = 160
+
+
+def _trim_image_semantic_description(description: str, max_len: int = IMAGE_SEMANTIC_DESCRIPTION_MAX_LEN) -> str:
+    """将整图语义描述压到单个短 chunk 内，避免水印尾巴被单独切出。"""
+    if len(description) <= max_len:
+        return description
+
+    boundary = max(
+        description.rfind("。", 0, max_len + 1),
+        description.rfind("；", 0, max_len + 1),
+        description.rfind("，", 0, max_len + 1),
+    )
+    if boundary >= max_len * 0.65:
+        return description[:boundary + 1].strip()
+    return description[:max_len].rstrip("，；、 ") + "。"
+
+
+def _normalize_image_semantic_description(text: str) -> str:
+    """清洗 VLM 整图描述，输出可直接展示的单段图片语义文本。"""
+    if not text:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _html_table_to_markdown(text)
+    text = _strip_chain_of_thought(text)
+    text = _remove_standalone_markdown_images(text)
+    text = _remove_mineru_flowchart_noise(text)
+
+    kept_lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if "水印" in stripped or stripped.startswith("@") or "知乎" in stripped:
+            continue
+        # 整图语义描述只保留自然语言，表格明细仍由 MinerU 表格片段承载。
+        if stripped.startswith("|") or stripped.startswith(("#", "-", "*")):
+            continue
+        kept_lines.append(" ".join(stripped.split()))
+
+    description = " ".join(kept_lines).strip()
+    while "  " in description:
+        description = description.replace("  ", " ")
+    description = _trim_image_semantic_description(description)
+    if description.startswith("图片描述："):
+        return description
+    return f"图片描述：{description}" if description else ""
+
+
+async def _generate_image_semantic_description(file_path: str) -> str:
+    """为独立图片生成整图语义描述，用于补齐 MinerU 表格解析缺失的图片说明。"""
+    try:
+        multimodal_config = _get_multimodal_config()
+        from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
+
+        prompt = (
+            "请用不超过120字的一段中文描述这张图片的整体视觉语义，重点说明非表格图像区域中的主体、"
+            "空间关系、标注含义和关键可见文字。若图片同时包含表格，只需概括表格存在，不要输出表格明细。"
+            "不要输出水印、账号名或来源署名。直接输出最终描述，不要输出分析过程。"
+        )
+        engine = VLMInferenceEngine(multimodal_config)
+        descriptions = await engine.run([[prompt, file_path]], idx=0)
+        return _normalize_image_semantic_description(descriptions[0] if descriptions else "")
+    except Exception as e:
+        logger.warning(f"image semantic description generation failed for {file_path}: {e}")
+        return ""
+
+
+async def _process_image_via_mineru(file_path: str):
+    """使用 MinerU 服务解析图片为 Markdown（复用 8382 端口的 DocumentParser）。
+
+    与 _process_image_to_md 并列，由 _process_multimodal_upload 根据
+    mm_cfg["image_parser"]（ConfigManager 多模态配置）分流调用。
+
+    流程：
+      1. 复用 mx_rag.graphrag.multimodal.parser.DocumentParser 提交 MinerU 任务
+         （POST /tasks → 轮询 GET /tasks/{id} → 下载 ZIP → 解压）
+      2. 读取 MinerU 输出的 .md，复用 _html_table_to_markdown + _strip_chain_of_thought 清洗
+      3. 重命名为 {图片名}.md，与 VLM 路径产出格式一致，下游 MarkdownLoader 无感知
+
+    Args:
+        file_path: 图片文件绝对路径
+
+    Returns:
+        成功时返回生成的 .md 文件绝对路径；失败时返回 None（由调用方降级到 VLM）
+    """
+    try:
+        multimodal_config = _get_multimodal_config()
+        # 图片解析专用输出目录，与文档解析输出隔离，避免文件污染
+        mm_cfg = _config_manager.get_multimodal_config()
+        image_output_folder = mm_cfg.get(
+            "image_output_folder",
+            os.path.join(multimodal_config.output_folder, "images"),
+        )
+        image_output_folder = os.path.abspath(image_output_folder)
+        os.makedirs(image_output_folder, exist_ok=True)
+
+        # 构造图片解析专用 config（仅覆盖 output_folder，其余参数复用）
+        from copy import deepcopy
+        image_config = deepcopy(multimodal_config)
+        image_config.output_folder = image_output_folder
+
+        # 复用 DocumentParser（MinerU 客户端，已封装任务提交/轮询/下载/解压）
+        # 注：parse 是同步阻塞操作（含 HTTP 轮询），用 asyncio.to_thread 包装避免阻塞事件循环
+        from mx_rag.graphrag.multimodal.parser import DocumentParser
+        parser = DocumentParser(image_config)
+        md_files, _image_files = await asyncio.to_thread(parser.parse, [file_path])
+
+        if not md_files:
+            logger.warning(f"MinerU produced no markdown for image: {file_path}")
+            return None
+
+        # 按 basename 精确匹配本次图片对应的 .md，避免取到 image_output_folder 中
+        # 上一次解析遗留的历史 .md 文件（image_output_folder 为共享目录，不会自动清理）
+        expected_md_name = Path(file_path).stem + ".md"
+        matched = [m for m in md_files if Path(m).name == expected_md_name]
+        if matched:
+            source_md = matched[0]
+            logger.info(f"MinerU image md matched by filename: {source_md} "
+                        f"(total candidates: {len(md_files)})")
+        else:
+            # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
+            # 取 image_output_folder 下最新修改的 .md（按 mtime 排序）
+            md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
+            source_md = md_files_by_mtime[0]
+            logger.warning(
+                f"MinerU image md no match for '{expected_md_name}', "
+                f"using latest by mtime: {source_md}, all candidates: {md_files}"
+            )
+
+        # MinerU 输出的 .md 文件名可能与原图片名不一致，统一重命名为 {图片名}.md
+        # 以兼容下游 md_splitter 的 image_caption 保护逻辑（与 VLM 路径行为一致）
+        target_md = os.path.splitext(file_path)[0] + ".md"
+
+        # 读取 MinerU 输出，复用现有清洗逻辑（HTML→Markdown、剥离思维链）
+        with open(source_md, "r", encoding="utf-8") as f:
+            raw_content = f.read()
+
+        # 清洗：HTML 表格转 Markdown（MinerU 输出表格为 HTML 格式嵌入 Markdown）
+        cleaned_content = _html_table_to_markdown(raw_content)
+        # 保底剥离思维链（MinerU 一般不输出，保底防御）
+        cleaned_content = _strip_chain_of_thought(cleaned_content)
+        # MinerU 对独立图片常保留 ![](images/xxx) 占位，前端 st.write 会渲染为空图。
+        cleaned_content = _remove_standalone_markdown_images(cleaned_content)
+        # MinerU 偶发把图片箭头/编号误转成 Mermaid flowchart，属于检索噪声。
+        cleaned_content = _remove_mineru_flowchart_noise(cleaned_content)
+
+        semantic_description = await _generate_image_semantic_description(file_path)
+        if semantic_description and semantic_description not in cleaned_content:
+            cleaned_content = f"{semantic_description}\n\n{cleaned_content.strip()}"
+
+        if not cleaned_content.strip():
+            logger.warning(f"MinerU output is empty after cleaning for: {file_path}")
+            return None
+
+        # 写入与图片同名的 .md 文件，下游链路零感知
+        with open(target_md, "w", encoding="utf-8") as f:
+            f.write(cleaned_content.strip() + "\n")
+
+        logger.info(f"MinerU image description generated, markdown file: {target_md}")
+        return target_md
+    except Exception as e:
+        logger.error(f"MinerU image parsing failed for {file_path}: {e}")
+        return None
+
+
+def _check_multimodal_needed(file_path):
+    """判断文件是否需要多模态解析（支持 PDF、PPTX、DOCX、XLS、XLSX、图片、音频及视频）。
+
+    .xls / .xlsx 与 PDF 等文档共用 MinerU → MarkdownLoader → MarkdownTextSplitter
+    链路，保留表格行和表头。未启用多模态或解析失败时仍可回退本地 Excel Loader；
+    .csv 继续使用 CsvLoader + MarkdownTableSplitter。
+
+    音频文件不受 multimodal.enabled 总开关约束：是否解析由音频解析配置
+    （audio.enabled）单独控制，未启用时在音频分支给出明确错误提示。
+    """
+    if _is_audio_file(file_path):
+        return True
+    mm_cfg = _config_manager.get_multimodal_config()
+    if not mm_cfg.get("enabled", False):
+        return False
+    multimodal_exts = {
+        ".pdf", ".pptx", ".docx", ".xls", ".xlsx",
+        ".jpg", ".jpeg", ".png",
+        ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".webm",
+    }
+    file_ext = Path(file_path).suffix.lower()
+    return file_ext in multimodal_exts
+
+
+def _is_mineru_batch_candidate(file_path: str) -> bool:
+    """判断文件是否适合合并进入 MinerU batch。"""
+    return (
+        _check_multimodal_needed(file_path)
+        and Path(file_path).suffix.lower() in MINERU_BATCH_EXTENSIONS
+    )
+
+
+def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: str) -> str:
+    """对单个 MinerU task 输出目录执行图片 caption 合并，返回可用于切分的 md。"""
+    if not task_output or not os.path.isdir(task_output):
+        return source_md
+
+    from mx_rag.graphrag.multimodal.captioner import ImageCaptioner
+    from mx_rag.graphrag.multimodal.verifier import CaptionVerifier
+
+    images = []
+    for ext in ["*.jpg", "*.jpeg", "*.png", "*.PNG"]:
+        images.extend([str(item) for item in Path(task_output).rglob(ext)])
+    if not images:
+        return source_md
+
+    logger.info(f"pipeline captioning {len(images)} image(s) for MinerU output: {task_output}")
+    captioner = ImageCaptioner(config)
+    vlm_result_dir = os.path.join(task_output, "vlm_result")
+    captioner.set_vlm_result_dir(vlm_result_dir)
+    try:
+        captions = asyncio.run(captioner.caption(images))
+        if config.emb_model_path or config.emb_server_url:
+            captions = CaptionVerifier(config).verify(captions)
+        _merge_caption_for_task_output(task_output, captions, config.merge_type)
+        if source_md and os.path.exists(source_md):
+            logger.info(f"pipeline caption merge completed: {source_md}")
+            return source_md
+    except Exception as e:
+        logger.error(f"pipeline caption merge failed for {task_output}, using raw md: {e}")
+    return source_md
+
+
+def _merge_caption_for_task_output(path: str, captions: List[dict], merge_type: str = "replace"):
+    """复用原 MultimodalPrepare 的图片替换规则，但只作用于单个 task 目录。"""
+    max_replace_caption_chars = 800
+    md_files = list(Path(path).rglob("*.md"))
+    for md_path in md_files:
+        try:
+            with open(md_path, "r", encoding="utf-8") as r_file:
+                content = r_file.read()
+        except Exception as e:
+            logger.warning(f"Failed to read markdown file {md_path}: {e}")
+            continue
+        if merge_type == "replace":
+            for c in captions:
+                image_path = Path(c["id"])
+                if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
+                    ori_text = "images/" + image_path.parts[-1]
+                    caption_text = str(c.get("text", ""))
+                    if len(caption_text) > max_replace_caption_chars:
+                        logger.info(
+                            f"Caption truncated for {image_path}: "
+                            f"{len(caption_text)} -> {max_replace_caption_chars} chars"
+                        )
+                        caption_text = caption_text[:max_replace_caption_chars] + "\n[图片描述过长，已截断]"
+                    content = content.replace(ori_text, caption_text)
+        elif merge_type == "append":
+            for c in captions:
+                image_path = Path(c["id"])
+                if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
+                    content += "\n# " + c["text"].replace("\n\n", "\n") + "\n\n"
+        try:
+            with open(md_path, "w", encoding="utf-8") as w_file:
+                w_file.write(content)
+        except Exception as e:
+            logger.error(f"Failed to write merged markdown file {md_path}: {e}")
+
+
+async def _process_mineru_batch_to_markdown(candidates: List[dict]) -> Dict[str, str]:
+    """批量调用 MinerU，并返回 {原文件路径: 生成的 markdown 路径}。"""
+    result = {}
+    async for item in _process_mineru_batch_to_markdown_stream(candidates):
+        if item.get("md_path"):
+            result[item["file_path"]] = item["md_path"]
+    return result
+
+
+async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
+    """批量调用 MinerU，单文件完成后立即产出 markdown 路径。"""
+    if not candidates:
+        return
+
+    import uuid as _uuid
+
+    try:
+        multimodal_config = _get_multimodal_config()
+    except Exception as e:
+        logger.error(f"batch MinerU config unavailable, fallback to normal parsing: {e}")
+        for candidate in candidates:
+            yield {
+                "candidate": candidate,
+                "file_path": candidate["file_path"],
+                "md_path": "",
+                "server": "",
+                "error": str(e),
+            }
+        return
+
+    batch_output = os.path.join(
+        multimodal_config.output_folder, f"batch_parse_{_uuid.uuid4().hex[:8]}"
+    )
+    os.makedirs(batch_output, exist_ok=True)
+    file_paths = [item["file_path"] for item in candidates]
+    logger.info(f"batch MinerU parsing {len(file_paths)} file(s), output={batch_output}")
+
+    candidates_by_path = {item["file_path"]: item for item in candidates}
+    loop = asyncio.get_running_loop()
+    result_queue = asyncio.Queue()
+
+    def _producer():
+        file_config = deepcopy(multimodal_config)
+        file_config.output_folder = batch_output
+        try:
+            from mx_rag.graphrag.multimodal.parser import DocumentParser
+
+            parser = DocumentParser(file_config)
+            for parse_result in parser.parse_stream(file_paths):
+                source_path = parse_result.get("input_file", "")
+                candidate = candidates_by_path.get(source_path)
+                if not candidate:
+                    logger.warning(f"batch MinerU result has unknown input: {parse_result}")
+                    continue
+
+                item = {
+                    "candidate": candidate,
+                    "file_path": source_path,
+                    "md_path": "",
+                    "server": parse_result.get("server", ""),
+                    "error": parse_result.get("error", ""),
+                }
+                source_md = parse_result.get("md_file")
+                if source_md:
+                    merged_md = _caption_and_merge_mineru_task_output(
+                        file_config,
+                        parse_result.get("output_dir", ""),
+                        source_md,
+                    )
+                    target_md = os.path.splitext(source_path)[0] + ".md"
+                    try:
+                        shutil.copy2(merged_md, target_md)
+                        item["md_path"] = target_md
+                        logger.info(
+                            f"batch MinerU markdown copied: original={source_path}, "
+                            f"md={target_md}, server={item['server']}"
+                        )
+                    except Exception as e:
+                        item["error"] = f"copy markdown failed: {e}"
+                        logger.error(f"copy batch MinerU markdown failed for {source_path}: {e}")
+                else:
+                    logger.warning(
+                        f"batch MinerU produced no markdown for "
+                        f"{candidate.get('filename')}: {item['error']}"
+                    )
+                loop.call_soon_threadsafe(result_queue.put_nowait, item)
+        except Exception as e:
+            logger.error(f"batch MinerU parsing failed, fallback to normal parsing: {e}")
+            for candidate in candidates:
+                loop.call_soon_threadsafe(result_queue.put_nowait, {
+                    "candidate": candidate,
+                    "file_path": candidate["file_path"],
+                    "md_path": "",
+                    "server": "",
+                    "error": str(e),
+                })
+        finally:
+            loop.call_soon_threadsafe(result_queue.put_nowait, None)
+
+    producer_task = asyncio.create_task(asyncio.to_thread(_producer))
+    produced = 0
+    matched = 0
+    while True:
+        item = await result_queue.get()
+        if item is None:
+            break
+        produced += 1
+        if item.get("md_path"):
+            matched += 1
+        yield item
+    await producer_task
+    logger.info(f"batch MinerU matched markdown: {matched}/{produced}")

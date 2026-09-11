@@ -21,8 +21,8 @@ See the Mulan PSL v2 for more details.
 import itertools
 import json
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, List, Optional, Union
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Callable, List, Optional, Tuple, Union
 
 from json_repair import repair_json
 from langchain_core.documents import Document
@@ -242,7 +242,7 @@ class LLMRelationExtractor:
             logger.warning(f"Failed to extract and modify info, retry {attempt}")
 
         logger.warning(f'extract and modify info failed after {max_retries} attempts.')
-        return "", []
+        return None
 
     @validate_params(
         docs=dict(
@@ -252,34 +252,37 @@ class LLMRelationExtractor:
             message="param must be a list of Document elements, length range [1, 1000000]",
         )
     )
-    def query(self, docs: List[Document]) -> List[dict]:
-        outputs = {key: [] for key in self.user_prompts}
+    def query(self, docs: List[Document]) -> Tuple[List[dict], List[Document]]:
+        keys = list(self.user_prompts.keys())
+        texts = [doc.page_content for doc in docs]
+        outputs = {key: [None] * len(texts) for key in keys}
 
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            for key, user_prompt in self.user_prompts.items():
-                texts = [doc.page_content for doc in docs]
-                outputs[key] = list(
-                    tqdm(
-                        executor.map(
-                            lambda text: self.extract_info_retry(f"{user_prompt}{text}", key), texts
-                        ),
-                        total=len(texts),
-                        desc=f"Processing {key}",
+            futures = {}
+            for i, text in enumerate(texts):
+                for key in keys:
+                    future = executor.submit(
+                        self.extract_info_retry, f"{self.user_prompts[key]}{text}", key
                     )
-                )
+                    futures[future] = (i, key)
 
-        # entity_relations = self._process_relations(
-        #     outputs["entity_relation"], fix_entity_relation_json_string
-        # )
-        # event_entity_relations = self._process_relations(
-        #     outputs["event_entity"], fix_entity_event_json_string
-        # )
-        # event_relations = self._process_relations(
-        #     outputs["event_relation"], fix_event_relation_json_string
-        # )
+            failed_indices = set()
+            for future in tqdm(as_completed(futures), total=len(futures), desc="Processing"):
+                i, key = futures[future]
+                result = future.result()
+                if result is None:
+                    outputs[key][i] = ("", [])
+                    failed_indices.add(i)
+                else:
+                    outputs[key][i] = result
 
-        return [
-            {
+        results = []
+        failed_docs = []
+        for i, doc in enumerate(docs):
+            if i in failed_indices:
+                failed_docs.append(doc)
+                continue
+            result = {
                 "raw_text": doc.page_content,
                 "file_id": doc.metadata["source"],
                 "entity_relations": outputs["entity_relation"][i][1],
@@ -289,8 +292,9 @@ class LLMRelationExtractor:
                 "llm_output_event_entity": outputs["event_entity"][i][0],
                 "llm_output_event_event": outputs["event_relation"][i][0],
             }
-            for i, doc in enumerate(docs)
-        ]
+            results.append(result)
+
+        return results, failed_docs
 
     def _process_relations(
             self, outputs: List[str], repair_function: Callable, llm: Optional[Text2TextLLM] = None
