@@ -1,4 +1,4 @@
-"""文档加载器注册及文档加载、切分流程。"""
+"""文档加载器注册及文档加载、切分与结果整理流程。"""
 
 import os
 from pathlib import Path
@@ -126,3 +126,28 @@ def _load_and_split_documents(file_obj: Path, converted_md: bool = False):
         return loader.load_and_split(splitter)
     # 图片降级路径：无 splitter，直接加载（ImageLoader 返回单个 base64 Document）
     return loader.load()
+
+
+def _log_split_chunks(docs: list):
+    """打印切分文档片段信息（验证埋点）。"""
+    logger.info(f"文档切分完成，共 {len(docs)} 个片段")
+    for idx, doc in enumerate(docs[:5]):
+        content_preview = doc.page_content[:200].replace("\n", " ")
+        logger.info(f"片段 {idx + 1}: {content_preview}")
+        logger.info(f"片段 {idx + 1} 元数据: {doc.metadata}")
+    image_caption_count = sum(
+        1 for doc in docs
+        if "![](" in doc.page_content or "图片描述：" in doc.page_content
+    )
+    logger.info(f"包含图片描述的片段数量: {image_caption_count}")
+
+
+def _prepare_texts_and_metadata(docs: list):
+    """提取切分文本与元数据，返回 (texts, meta_data)。"""
+    texts = [doc.page_content for doc in docs if doc.page_content]
+    # 视频片段保留 type="video"；其余（文档/图片）维持 type="text"
+    meta_data = [
+        {**doc.metadata, "type": "video" if doc.metadata.get("type") == "video" else "text"}
+        for doc in docs if doc.page_content
+    ]
+    return texts, meta_data

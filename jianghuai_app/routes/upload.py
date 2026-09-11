@@ -1,0 +1,584 @@
+"""普通上传与后台会话上传接口。"""
+
+import asyncio
+import os
+import time
+from copy import deepcopy
+from http import HTTPStatus
+from typing import Dict, List, Optional
+
+from fastapi import APIRouter, File, UploadFile
+from loguru import logger
+from starlette.responses import JSONResponse
+
+from ..archive_processing import _is_archive_file
+from ..ingest import (
+    _PENDING_INGEST,
+    _PENDING_INGEST_LOCK,
+    _cleanup_stale_pending_ingest,
+    _pending_add_parse_result,
+    _pending_finish,
+    _pending_snapshot,
+    _preview_parse_result,
+    _progress_file_done,
+    _progress_finish,
+    _progress_init,
+    _progress_step,
+)
+from ..ingestion_service import _ingest_file
+from ..multimodal_processing import (
+    _is_mineru_batch_candidate,
+    _process_mineru_batch_to_markdown_stream,
+)
+from ..runtime import _config_manager
+from ..upload_service import (
+    _extract_archive,
+    _parse_file_from_disk,
+    _parse_semaphore,
+    _save_upload_file_to_disk,
+)
+from ..upload_utils import (
+    UploadError,
+    _repair_filename_encoding,
+    _validate_upload_extension,
+    upload_file_dir,
+)
+
+
+router = APIRouter()
+
+
+@router.post("/upload_file")
+async def upload_file(files: List[UploadFile]= File(...),
+                      knowledge_name: str = "test",
+                      force_reprocess: Optional[str] = None,
+                      ingest_mode: str = "auto",
+                      progress_id: Optional[str] = None,
+                      strict_mineru: bool = False):
+    """批量上传文件解析并入库构建图谱。
+
+    采用分阶段并行策略提升解析效率：
+      阶段1（并行）：所有文件并行解析（VLM/MinerU/切分），受 _parse_semaphore 限流
+      阶段2（串行）：解析成功的文件顺序入库（build_graph 共享 pipeline，需 _ingest_lock 保护）
+
+    单个文件失败不影响其余文件；压缩包自动解压后对包内文件同样并行解析。
+    返回每个文件的处理结果。
+
+    Args:
+        force_reprocess: 可选，逗号分隔的文件名列表。对这些文件跳过
+            check_document_exist 检查，强制重新执行 add_file + build_graph。
+            用于前端检测到重复文件后用户确认重新处理的场景。
+        ingest_mode: "auto"=解析后直接入库（原行为，保持兼容）；
+            "manual"=两阶段上传：仅解析+切分，结果暂存并返回 task_id 与切分片段，
+            由前端展示后调用 /confirm_ingest 确认入库或 /cancel_ingest 取消。
+        strict_mineru: True 时，适合 MinerU 批处理的文件如果 MinerU 失败则直接返回失败，
+            不再 fallback 到普通解析。主要用于性能压测，避免服务异常被误判为提速。
+    """
+    logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
+                f"knowledge_name={knowledge_name}, "
+                f"force_reprocess_raw={force_reprocess!r}, "
+                f"ingest_mode={ingest_mode}, "
+                f"strict_mineru={strict_mineru}")
+    logger.info(f"[/upload_file] 上传文件清单: {[(f.filename, f.size) for f in files]}")
+
+    if not files:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error_info": "No files provided"},
+        )
+    _progress_init(
+        progress_id,
+        total_files=len(files),
+        message=f"准备处理 {len(files)} 个文件",
+    )
+
+    # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
+    force_reprocess_set = set()
+    if force_reprocess:
+        force_reprocess_set = {
+            os.path.basename(name.strip())
+            for name in force_reprocess.split(",")
+            if name.strip()
+        }
+    logger.info(f"[/upload_file] force_reprocess_set={force_reprocess_set}")
+
+    total = len(files)
+    results = []
+
+    # ===== 分类：压缩包 vs 普通文件 =====
+    archive_files = []
+    normal_files = []
+    for file in files:
+        # 修复 multipart 上传时中文文件名编码错误
+        # requests 库将中文文件名编码为 GBK 字节，python-multipart 按 latin-1/CP437 解码导致乱码
+        file.filename = _repair_filename_encoding(file.filename)
+        logger.info(f"[DIAG] processing file: filename='{file.filename}', "
+                    f"content_type='{file.content_type}'")
+        if _is_archive_file(file.filename):
+            archive_files.append(file)
+        else:
+            normal_files.append(file)
+
+    # ===== 阶段1A：普通文件并行保存 + MinerU 文档批量解析 =====
+    async def _save_upload_candidate(file: UploadFile) -> dict:
+        """保存文件到磁盘，返回后续解析需要的候选信息。
+
+        磁盘复用：若 /home/data/files/{filename} 已存在且大小一致，跳过写盘直接复用。
+        """
+        try:
+            file_ext = _validate_upload_extension(file.filename)
+            filename = file.filename
+            _progress_step(
+                progress_id,
+                stage="保存文件",
+                current_file=filename,
+                message=f"正在保存文件：{filename}",
+            )
+
+            # ===== 磁盘复用判断：避免重复文件重复写盘 =====
+            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+            upload_dir_abs = os.path.abspath(upload_file_dir)
+            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
+            reuse_disk = disk_exists and disk_size_match
+
+            logger.info(f"[_save_and_parse] file={filename}, upload_size={file.size}, "
+                        f"disk_exists={disk_exists}, "
+                        f"disk_size_actual={os.path.getsize(disk_path) if disk_exists else -1}, "
+                        f"disk_size_match={disk_size_match}, reuse_disk={reuse_disk}")
+
+            if reuse_disk:
+                # 磁盘已存在相同文件（同名同大小），跳过写盘直接复用
+                logger.info(f"[_save_and_parse] reuse existing disk file, skip write: {disk_path}")
+                file_path, file_size = disk_path, os.path.getsize(disk_path)
+                file.file.close()
+            else:
+                try:
+                    file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+                except UploadError:
+                    raise
+                except Exception as e:
+                    logger.error(f"write file {filename} failed: {e}")
+                    raise UploadError(HTTPStatus.INTERNAL_SERVER_ERROR, "Something went wrong when upload file")
+                finally:
+                    file.file.close()
+
+            return {
+                "filename": filename,
+                "file_path": file_path,
+                "file_size": file_size,
+                "error_info": None,
+            }
+        except UploadError as e:
+            if ingest_mode == "manual":
+                _progress_file_done(
+                    progress_id,
+                    filename=file.filename,
+                    success=False,
+                    message=f"解析失败: {e.error_info}",
+                )
+            return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
+        except Exception as e:
+            logger.exception(f"save upload candidate failed for {file.filename}: {e}")
+            if ingest_mode == "manual":
+                _progress_file_done(
+                    progress_id,
+                    filename=file.filename,
+                    success=False,
+                    message=f"解析失败: {e}",
+                )
+            return {"filename": file.filename, "error_info": f"解析失败: {e}"}
+
+    async def _parse_saved_candidate(candidate: dict, preprocessed_md_map: Dict[str, str]) -> dict:
+        """解析已保存文件；MinerU batch 成功的文件直接使用预处理 md。"""
+        if candidate.get("error_info"):
+            candidate["_upload_index"] = candidate.get("index", 10 ** 9)
+            return candidate
+
+        filename = candidate["filename"]
+        file_path = candidate["file_path"]
+        file_size = candidate["file_size"]
+        try:
+            async with _parse_semaphore:
+                force = os.path.basename(filename) in force_reprocess_set
+                preprocessed_md = preprocessed_md_map.get(file_path)
+                logger.info(f"[_save_and_parse] enter parse stage: file={filename}, "
+                            f"force_reprocess={force}, "
+                            f"in_force_set={os.path.basename(filename) in force_reprocess_set}, "
+                            f"preprocessed_md={preprocessed_md}")
+                result = await _parse_file_from_disk(
+                    file_path, file_size, knowledge_name, filename,
+                    force_reprocess=force,
+                    progress_id=progress_id,
+                    preprocessed_md=preprocessed_md,
+                )
+                result["_upload_index"] = candidate.get("index", 10 ** 9)
+                return result
+        except UploadError as e:
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e.error_info}",
+            }
+        except Exception as e:
+            logger.exception(f"parse stage failed for {filename}: {e}")
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e}",
+            }
+
+    normal_parse_results = []
+    if normal_files:
+        logger.info(f"parallel saving {len(normal_files)} normal file(s)...")
+        saved_candidates = await asyncio.gather(*[_save_upload_candidate(f) for f in normal_files])
+        for idx, item in enumerate(saved_candidates):
+            item["index"] = idx
+
+        mm_cfg = _config_manager.get_multimodal_config()
+        mineru_enabled = bool(mm_cfg.get("enabled", False))
+        mineru_candidates = [
+            item for item in saved_candidates
+            if mineru_enabled and not item.get("error_info") and _is_mineru_batch_candidate(item["file_path"])
+        ]
+        mineru_candidate_paths = {item["file_path"] for item in mineru_candidates}
+
+        parse_tasks = []
+        immediate_parse_results = []
+        for item in saved_candidates:
+            if item.get("error_info") or item["file_path"] not in mineru_candidate_paths:
+                parse_tasks.append(asyncio.create_task(_parse_saved_candidate(item, {})))
+
+        async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+            candidate = mineru_item["candidate"]
+            md_path = mineru_item.get("md_path")
+            preprocessed_md_map = {candidate["file_path"]: md_path} if md_path else {}
+            logger.info(
+                f"pipeline scheduling parse after MinerU: file={candidate['filename']}, "
+                f"md={md_path}, server={mineru_item.get('server')}, error={mineru_item.get('error')}"
+            )
+            if strict_mineru and not md_path:
+                error = mineru_item.get("error") or "MinerU produced no markdown"
+                logger.error(
+                    f"strict MinerU enabled, mark file failed instead of fallback: "
+                    f"file={candidate['filename']}, server={mineru_item.get('server')}, error={error}"
+                )
+                immediate_parse_results.append({
+                    "filename": candidate["filename"],
+                    "_upload_index": candidate.get("index", 10 ** 9),
+                    "error_info": f"MinerU解析失败: {error}",
+                })
+                continue
+            parse_tasks.append(asyncio.create_task(_parse_saved_candidate(candidate, preprocessed_md_map)))
+
+        normal_parse_results = list(immediate_parse_results)
+        if parse_tasks:
+            normal_parse_results.extend(await asyncio.gather(*parse_tasks))
+        normal_parse_results.sort(key=lambda item: item.get("_upload_index", 10 ** 9))
+
+    # ===== 阶段1B：压缩包解压 + 包内文件并行解析 =====
+    archive_results = []
+    archive_pending_results = []
+    for file in archive_files:
+        logger.info(f"extracting archive: {file.filename}")
+        _progress_step(
+            progress_id,
+            stage="解压压缩包",
+            current_file=file.filename,
+            message=f"正在解压压缩包：{file.filename}",
+        )
+        sub_results, sub_pending = await _extract_archive(file, knowledge_name, ingest_mode, progress_id)
+        archive_results.extend(sub_results)
+        archive_pending_results.extend(sub_pending)
+
+    # ===== 两阶段上传（manual）：仅解析，暂存供前端确认入库 =====
+    if ingest_mode == "manual":
+        _cleanup_stale_pending_ingest()
+        import uuid as _uuid
+        task_id = _uuid.uuid4().hex
+        all_parse_results = list(normal_parse_results) + list(archive_pending_results)
+        # 组装前端预览：每文件的切分片段（docs 已切分）
+        files_info = []
+        for pr in all_parse_results:
+            files_info.append(_preview_parse_result(pr))
+        with _PENDING_INGEST_LOCK:
+            _PENDING_INGEST[task_id] = {
+                "knowledge_name": knowledge_name,
+                "status": "complete",
+                "total_files": len(all_parse_results),
+                "parsed_files": len(all_parse_results),
+                "failed_files": sum(1 for pr in all_parse_results if pr.get("error_info")),
+                "results": all_parse_results,
+                "files": deepcopy(files_info),
+                "message": f"解析完成：{len(all_parse_results)} 个文件待确认",
+                "created_at": time.time(),
+                "updated_at": time.time(),
+            }
+        # 压缩包展示信息：头部/汇总条目键名为 "file"（非 "filename"），直接追加进
+        # files_info 会导致前端取 filename 为空、渲染出"（0 个片段）"假条目，
+        # 因此仅把压缩包摘要并入 info 文本，不追加进逐文件预览列表
+        archive_summary = next((r.get("info") for r in archive_results if r.get("archive_details")), "")
+        info_suffix = f"｜{archive_summary}" if archive_summary else ""
+        success_count = sum(1 for f in files_info if not f.get("error_info"))
+        logger.info(f"manual upload parsed: {success_count}/{len(files_info)} file(s) ready, "
+                    f"task_id={task_id}")
+        _progress_finish(
+            progress_id,
+            success=success_count == len(files_info),
+            message=f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
+        )
+        return JSONResponse(content={
+            "task_id": task_id,
+            "info": f"解析完成：{success_count}/{len(files_info)} 个文件可入库（待确认）{info_suffix}",
+            "files": files_info,
+        })
+
+    # ===== 阶段2：串行入库（_ingest_lock 保护） =====
+    logger.info(f"sequential ingesting {len(normal_parse_results)} parsed file(s)...")
+    for parse_result in normal_parse_results:
+        ingest_result = await _ingest_file(parse_result, knowledge_name, progress_id=progress_id)
+        results.append(ingest_result)
+
+    # 压缩包结果（已在 _extract_archive 内完成入库）
+    results.extend(archive_results)
+
+    success_count = sum(1 for r in results if r.get("error_info") is None)
+    logger.info(f"batch upload finished: {success_count}/{total} succeeded")
+    _progress_finish(
+        progress_id,
+        success=success_count == len(results),
+        message=f"批量入库完成：{success_count}/{len(results)} 个文件成功",
+    )
+    return JSONResponse(content={
+        "info": f"batch upload finished: {success_count}/{total} succeeded",
+        "details": results,
+    })
+
+
+async def _run_upload_file_session(task_id: str, candidates: List[dict],
+                                   knowledge_name: str, force_reprocess_set: set,
+                                   progress_id: Optional[str] = None) -> None:
+    """后台解析会话：每完成一个文件就放入 pending，供前端确认入库。"""
+    result_queue = asyncio.Queue()
+    parse_tasks = []
+
+    async def _parse_candidate(candidate: dict, preprocessed_md: Optional[str] = None) -> dict:
+        filename = candidate["filename"]
+        try:
+            async with _parse_semaphore:
+                force = os.path.basename(filename) in force_reprocess_set
+                logger.info(
+                    f"[/upload_file_session] enter parse stage: file={filename}, "
+                    f"force_reprocess={force}, preprocessed_md={preprocessed_md}"
+                )
+                result = await _parse_file_from_disk(
+                    candidate["file_path"], candidate["file_size"], knowledge_name, filename,
+                    force_reprocess=force, progress_id=progress_id,
+                    preprocessed_md=preprocessed_md,
+                )
+                result["_upload_index"] = candidate.get("index", 10 ** 9)
+                _progress_file_done(
+                    progress_id,
+                    filename=filename,
+                    success=result.get("error_info") is None,
+                    message=result.get("error_info") or f"解析完成：{filename}",
+                )
+                return result
+        except Exception as e:
+            logger.exception(f"pipeline parse stage failed for {filename}: {e}")
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=f"解析失败: {e}",
+            )
+            return {
+                "filename": filename,
+                "_upload_index": candidate.get("index", 10 ** 9),
+                "error_info": f"解析失败: {e}",
+            }
+
+    async def _run_and_queue(candidate: dict, preprocessed_md: Optional[str] = None) -> None:
+        await result_queue.put(await _parse_candidate(candidate, preprocessed_md))
+
+    async def _scheduler() -> None:
+        scheduled_paths = set()
+        try:
+            mm_cfg = _config_manager.get_multimodal_config()
+            mineru_enabled = bool(mm_cfg.get("enabled", False))
+            mineru_candidates = [
+                item for item in candidates
+                if mineru_enabled and _is_mineru_batch_candidate(item["file_path"])
+            ]
+            mineru_candidate_paths = {item["file_path"] for item in mineru_candidates}
+
+            for item in candidates:
+                if item["file_path"] not in mineru_candidate_paths:
+                    task = asyncio.create_task(_run_and_queue(item))
+                    parse_tasks.append(task)
+                    scheduled_paths.add(item["file_path"])
+
+            async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+                candidate = mineru_item["candidate"]
+                md_path = mineru_item.get("md_path")
+                logger.info(
+                    f"pipeline scheduling parse after MinerU: file={candidate['filename']}, "
+                    f"md={md_path}, server={mineru_item.get('server')}, error={mineru_item.get('error')}"
+                )
+                task = asyncio.create_task(_run_and_queue(candidate, md_path if md_path else None))
+                parse_tasks.append(task)
+                scheduled_paths.add(candidate["file_path"])
+
+        except Exception as e:
+            logger.exception(f"[/upload_file_session] scheduler failed: {e}")
+            for candidate in candidates:
+                if candidate["file_path"] in scheduled_paths:
+                    continue
+                await result_queue.put({
+                    "filename": candidate["filename"],
+                    "_upload_index": candidate.get("index", 10 ** 9),
+                    "error_info": f"解析失败: {e}",
+                })
+        finally:
+            if parse_tasks:
+                await asyncio.gather(*parse_tasks, return_exceptions=True)
+            await result_queue.put(None)
+
+    scheduler_task = asyncio.create_task(_scheduler())
+    try:
+        while True:
+            parse_result = await result_queue.get()
+            if parse_result is None:
+                break
+            _pending_add_parse_result(task_id, parse_result)
+        await scheduler_task
+        snapshot = _pending_snapshot(task_id) or {}
+        parsed = snapshot.get("parsed_files", 0)
+        failed = snapshot.get("failed_files", 0)
+        status = "error" if failed and failed == parsed else "complete"
+        message = f"解析完成：{parsed - failed}/{parsed} 个文件可入库"
+        _pending_finish(task_id, status, message)
+        _progress_finish(progress_id, success=status == "complete", message=message)
+        logger.info(f"[/upload_file_session] finished task={task_id}, {message}")
+    except Exception as e:
+        logger.exception(f"[/upload_file_session] task failed: task={task_id}, error={e}")
+        _pending_finish(task_id, "error", f"解析任务失败: {e}")
+        _progress_finish(progress_id, success=False, message=f"解析任务失败: {e}")
+
+
+@router.post("/upload_file_session")
+async def upload_file_session(files: List[UploadFile] = File(...),
+                              knowledge_name: str = "test",
+                              force_reprocess: Optional[str] = None,
+                              progress_id: Optional[str] = None):
+    """启动批量解析会话，立即返回 task_id；文件解析完成后可逐个确认入库。"""
+    if not files:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error_info": "No files provided"},
+        )
+
+    _cleanup_stale_pending_ingest()
+    import uuid as _uuid
+    task_id = _uuid.uuid4().hex
+    force_reprocess_set = {
+        os.path.basename(name.strip())
+        for name in (force_reprocess or "").split(",")
+        if name.strip()
+    }
+    _progress_init(
+        progress_id,
+        total_files=len(files),
+        message=f"准备流水线解析 {len(files)} 个文件",
+    )
+
+    now = time.time()
+    with _PENDING_INGEST_LOCK:
+        _PENDING_INGEST[task_id] = {
+            "knowledge_name": knowledge_name,
+            "status": "running",
+            "total_files": len(files),
+            "parsed_files": 0,
+            "failed_files": 0,
+            "results": [],
+            "files": [],
+            "message": f"已创建解析任务：{len(files)} 个文件",
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    candidates = []
+    for idx, file in enumerate(files):
+        file.filename = _repair_filename_encoding(file.filename)
+        filename = file.filename
+        try:
+            if _is_archive_file(filename):
+                raise UploadError(HTTPStatus.BAD_REQUEST, "流水线解析暂不支持压缩包，请使用普通上传流程")
+            file_ext = _validate_upload_extension(filename)
+            _progress_step(
+                progress_id,
+                stage="保存文件",
+                current_file=filename,
+                message=f"正在保存文件：{filename}",
+            )
+            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+            upload_dir_abs = os.path.abspath(upload_file_dir)
+            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
+            if disk_exists and disk_size_match:
+                logger.info(f"[/upload_file_session] reuse existing disk file: {disk_path}")
+                file_path, file_size = disk_path, os.path.getsize(disk_path)
+                file.file.close()
+            else:
+                try:
+                    file_path, file_size = await _save_upload_file_to_disk(file, file_ext)
+                finally:
+                    file.file.close()
+            candidates.append({
+                "index": idx,
+                "filename": filename,
+                "file_path": file_path,
+                "file_size": file_size,
+            })
+        except UploadError as e:
+            parse_result = {
+                "filename": filename,
+                "_upload_index": idx,
+                "error_info": f"解析失败: {e.error_info}",
+            }
+            _pending_add_parse_result(task_id, parse_result)
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=parse_result["error_info"],
+            )
+        except Exception as e:
+            logger.exception(f"[/upload_file_session] save failed for {filename}: {e}")
+            parse_result = {
+                "filename": filename,
+                "_upload_index": idx,
+                "error_info": f"解析失败: {e}",
+            }
+            _pending_add_parse_result(task_id, parse_result)
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=False,
+                message=parse_result["error_info"],
+            )
+
+    if candidates:
+        asyncio.create_task(_run_upload_file_session(
+            task_id, candidates, knowledge_name, force_reprocess_set, progress_id
+        ))
+    else:
+        snapshot = _pending_snapshot(task_id) or {}
+        failed = snapshot.get("failed_files", 0)
+        _pending_finish(task_id, "error", f"解析任务失败：{failed} 个文件保存失败")
+        _progress_finish(progress_id, success=False, message=f"解析任务失败：{failed} 个文件保存失败")
+
+    return JSONResponse(content={
+        "task_id": task_id,
+        "message": "解析任务已启动",
+    })
