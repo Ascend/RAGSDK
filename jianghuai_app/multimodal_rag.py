@@ -297,7 +297,7 @@ def _normalize_source(content: str, metadata: Optional[dict], score: float,
     source = {
         "file_name": os.path.basename(str(source_name)) or (
             "语音片段" if source_type == "audio" else
-            "视频片段" if source_type == "video" else metadata.get("image_alt", "图片素材")
+            "视频片段" if source_type == "video" else metadata.get("image_alt", "文本内容")
         ),
         "source_type": source_type,
         "ref_id": ref_id,
