@@ -114,6 +114,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
 
     async with _ingest_lock:
+        _t_ingest0 = time.time()  # 入库阶段起点（[LV-E2E-INGEST] 的 ingest 分项）
         _progress_step(
             progress_id,
             stage="抽取实体关系",
@@ -258,6 +259,18 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                     "metrics": metrics,
                 }
             logger.info(f"ingest file {filename} to knowledge successfully")
+            # 长视频端到端观测（仅视频文件携带锚点时打印；含人工确认等待的完整口径）
+            _lv_start_ts = parse_result.get("lv_e2e_start_ts")
+            if _lv_start_ts is not None:
+                _t_now = time.time()
+                _lv_parse_done = parse_result.get("lv_parse_done_ts", _lv_start_ts)
+                logger.info(
+                    f"[LV-E2E-INGEST] file={filename}, "
+                    f"total_sec(进入LV-Service到入库完成的总耗时)={_t_now - _lv_start_ts:.1f}, "
+                    f"parse_sec(解析阶段:LV-Service分段+VLM段描述+切分准备)={_lv_parse_done - _lv_start_ts:.1f}, "
+                    f"confirm_wait_sec(解析完成到开始入库的等待,manual模式含人工确认间隔,auto模式≈0)={_t_ingest0 - _lv_parse_done:.1f}, "
+                    f"ingest_sec(入库阶段:文本embedding+向量写入+知识图谱构建)={_t_now - _t_ingest0:.1f}"
+                )
             _progress_file_done(
                 progress_id,
                 filename=filename,

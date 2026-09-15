@@ -53,6 +53,11 @@ from .video_processing import (
 VIDEO_UPLOAD_CONCURRENCY = int(os.environ.get("VIDEO_UPLOAD_CONCURRENCY", "3"))
 _video_upload_semaphore = asyncio.Semaphore(VIDEO_UPLOAD_CONCURRENCY)
 
+# 长视频端到端观测锚点：file_path -> 进入 LV-Service 的时刻（time.time()）。
+# 解析阶段写入 → parse_result 携带（lv_e2e_start_ts / lv_parse_done_ts）→
+# 入库完成时结算 [LV-E2E-INGEST] 总耗时（含解析、人工确认等待、入库三个分项）。
+_LV_PARSE_START_TS: dict = {}
+
 # ── 批量上传并行控制 ──
 # 解析阶段并行度：限制同时解析（VLM/MinerU/切分）的文件数，防止内存/VLM服务过载
 # 可通过环境变量 PARSE_CONCURRENCY 调整
@@ -100,6 +105,11 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
             file_path, docs = preprocessed_md, None
         else:
             file_path, docs = await _process_multimodal_upload(file_path, file_size)
+            # 长视频端到端锚点接取：进入 LV-Service 的时刻（视频分支才有；文档/图片分支为 None）
+            _lv_start_ts = _LV_PARSE_START_TS.pop(original_path, None) or _LV_PARSE_START_TS.pop(file_path, None)
+            if _lv_start_ts is not None:
+                result["lv_e2e_start_ts"] = _lv_start_ts
+                result["lv_parse_done_ts"] = time.time()  # 解析阶段（含LV分段+VLM描述）完成时刻
         file_obj = Path(file_path)
         # 判断是否为多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频 → {stem}.md）：
         # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
@@ -220,9 +230,20 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
                     f"Video upload concurrency limit reached (max {VIDEO_UPLOAD_CONCURRENCY}), please retry later",
                 )
             async with _video_upload_semaphore:
-                docs = await _process_long_video_to_documents(file_path, file_size)
-            logger.info(f"long-video-to-documents completed, {len(docs)} segments from: {file_path}")
-            return file_path, docs
+                _t_lv0 = time.time()
+                # 端到端锚点：记录进入 LV-Service 的时刻，供入库完成时结算总耗时
+                # （[LV-E2E-INGEST] 行；跨"解析"与"确认入库"两阶段经 parse_result 传递）
+                _LV_PARSE_START_TS[file_path] = _t_lv0
+                try:
+                    docs = await _process_long_video_to_documents(file_path, file_size)
+                except Exception:
+                    _LV_PARSE_START_TS.pop(file_path, None)  # 失败清锚点，避免残留误导
+                    raise
+                logger.info(
+                    f"long-video-to-documents completed, {len(docs)} segments from: {file_path}, "
+                    f"[LV-PIPELINE] stage_elapsed_sec(长视频分支编排总耗时:LV-Service分段+VLM段描述)={time.time() - _t_lv0:.1f}"
+                )
+                return file_path, docs
         # 旧视频分支（废弃保留）：并发控制：信号量已占满时直接拒绝
         if _video_upload_semaphore.locked():
             raise UploadError(

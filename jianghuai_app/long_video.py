@@ -16,6 +16,7 @@
 
 import asyncio
 import base64
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
@@ -198,7 +199,10 @@ async def process_long_video(
             f"请将上传目录配置到共享根之内：{exc}"
         ) from exc
 
+    # 端到端观测计时（[LV-E2E] 日志的各分项时间戳）
+    _t_e2e0 = time.monotonic()
     task_id = await client.submit(video_relpath)
+    _t_submitted = time.monotonic()
     logger.info(
         f"long-video segment task submitted: task_id={task_id}, "
         f"relpath={video_relpath}, size={file_size}"
@@ -212,6 +216,7 @@ async def process_long_video(
             logger.warning(f"long-video branch failed (task={task_id}), falling back to legacy video service")
             return await legacy_fallback(file_path, file_size)
         raise
+    _t_segmented = time.monotonic()
 
     segments = result.get("segments") or []
     if not segments:
@@ -241,5 +246,17 @@ async def process_long_video(
         f"long-video processing completed: {len(docs)}/{len(segments)} segments described, "
         f"task_id={task_id}, duration={result.get('video_duration_sec', 0.0):.1f}s, "
         f"processing={result.get('processing_time_sec', 0.0):.1f}s"
+    )
+    # 端到端观测日志（带识别 tag；key 后括号内为该值含义，grep 关键字 [LV-E2E]）
+    _t_described = time.monotonic()
+    logger.info(
+        f"[LV-E2E] task_id={task_id}, video={video_relpath}, "
+        f"e2e_sec(RAG侧长视频编排端到端总耗时:提交+等待分段+VLM描述)={_t_described - _t_e2e0:.3f}, "
+        f"submit_sec(提交分段请求耗时)={_t_submitted - _t_e2e0:.3f}, "
+        f"wait_sec(轮询等待LV-Service分段完成耗时,含服务端排队)={_t_segmented - _t_submitted:.3f}, "
+        f"describe_sec(VLM段描述耗时,并发度={cfg.describe_concurrency})={_t_described - _t_segmented:.3f}, "
+        f"lv_processing_sec(LV-Service服务端分段耗时,服务自报)={result.get('processing_time_sec', 0.0):.3f}, "
+        f"segments_described(成功描述段数/总段数)={len(docs)}/{len(segments)}, "
+        f"video_duration_sec(视频时长)={result.get('video_duration_sec', 0.0):.3f}"
     )
     return docs
