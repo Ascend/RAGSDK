@@ -36,7 +36,7 @@ async def get_config():
 @router.post("/update_config")
 async def update_config(param: UpdateConfigParam):
     """更新指定 section 的运行时配置，校验后持久化并热生效。"""
-    valid_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
+    valid_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm", "long_video"}
     if param.section not in valid_sections:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,

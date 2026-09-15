@@ -135,6 +135,8 @@ class MilvusDB(VectorStore):
         self._filter_dict = None
         self._auto_flush = auto_flush
         self.score_scale = self.SCALE_MAP.get(self._metric_type)
+        # refresh_load 失败降级开关（milvus-lite 不支持该操作，见 flush 注释）
+        self._skip_refresh_load = False
 
     @property
     def search_mode(self):
@@ -206,6 +208,9 @@ class MilvusDB(VectorStore):
     def create_collection(self, x_dim: Optional[int] = None, params=None):
         if self._client.has_collection(self._collection_name):
             logger.warning(f"Collection {self._collection_name} already exists")
+            # 同 document_store：milvus-lite / Milvus 重启后既有集合处于 released 态，
+            # 查询前必须 load（幂等），否则检索报 code=101
+            self._client.load_collection(self._collection_name)
             return
 
         if (self.search_mode == SearchMode.DENSE or self.search_mode == SearchMode.HYBRID) and x_dim is None:
@@ -440,7 +445,15 @@ class MilvusDB(VectorStore):
         return self.client.has_collection(collection_name)
 
     def flush(self):
-        self.client.refresh_load(collection_name=self.collection_name)
+        # 同 document_store.MilvusDocstore.flush：milvus-lite 不支持 refresh_load
+        # 且默认无超时会永久阻塞；带超时调用 + 失败后实例级降级跳过。
+        if self._skip_refresh_load:
+            return
+        try:
+            self.client.refresh_load(collection_name=self._collection_name, timeout=30)
+        except Exception as exc:
+            self._skip_refresh_load = True
+            logger.warning(f"refresh_load failed, skip afterwards ({self._collection_name}): {exc}")
 
     def _create_schema_dense(self, x_dim):
         builder = SchemaBuilder(self._auto_id)

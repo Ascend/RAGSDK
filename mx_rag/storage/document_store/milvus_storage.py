@@ -63,10 +63,16 @@ class MilvusDocstore(Docstore):
         self._auto_flush = auto_flush
         self.encrypt_fn = encrypt_fn
         self.decrypt_fn = decrypt_fn
+        # refresh_load 失败降级开关（milvus-lite 不支持该操作，见 flush 注释）
+        self._skip_refresh_load = False
         if not self._client.has_collection(self._collection_name):
             self._create_collection()
         else:
             logger.warning(f"Collection {self._collection_name} already exists")
+            # milvus-lite / Milvus 重启后，已存在的集合处于 released 态，直接查询会报
+            # code=101 "call load() before search/get/query"。此处显式 load（幂等：
+            # 已加载时无副作用；不影响上一分支的新建路径）。
+            self._client.load_collection(self._collection_name)
 
     @property
     def client(self):
@@ -277,7 +283,19 @@ class MilvusDocstore(Docstore):
             logger.warning(f"chunk_ids {chunk_ids} not found in MilvusDocstore")
 
     def flush(self):
-        self.client.refresh_load(collection_name=self.collection_name)
+        # refresh_load 仅完整版 Milvus 需要（flush 后刷新集合可搜索状态）；
+        # milvus-lite 官方限制表明确不支持该操作（get_load_state/refresh_load 均不支持），
+        # 且默认无超时会永久阻塞在 wait_for_loading_collection（实测 pymilvus 2.5.18
+        # + milvus-lite 3.2.1，py-spy 证据：ingest 线程卡死于 refresh_load）。
+        # 处置：带 30s 超时调用，首次超时/失败后本实例降级跳过（milvus-lite 为进程内
+        # 嵌入引擎，写入即可查，跳过 refresh 无影响；完整版 Milvus 下 refresh 正常时无感知）。
+        if self._skip_refresh_load:
+            return
+        try:
+            self.client.refresh_load(collection_name=self.collection_name, timeout=30)
+        except Exception as exc:
+            self._skip_refresh_load = True
+            logger.warning(f"refresh_load failed, skip afterwards ({self._collection_name}): {exc}")
 
     def _do_bm25_search(self, query, top_k, search_params, doc_filter):
         search_kwargs = {
@@ -303,8 +321,12 @@ class MilvusDocstore(Docstore):
         schema.add_field(field_name="id", datatype=DataType.INT64, is_primary=True)
         schema.add_field(field_name="document_id", datatype=DataType.INT64)
         if self._enable_bm25:
+            # 分词器用 jieba 而非 chinese：文件型 milvus-lite 只支持 standard/jieba 两种
+            # 分词器（chinese 仅完整版 Milvus 服务端支持），用 chinese 会在全新部署首次
+            # 建集合时直接报 MilvusException: unknown tokenizer type: 'chinese'。
+            # jieba 同为中文分词器，milvus-lite 与完整版 Milvus 均支持，检索行为等价。
             analyzer_params_built_in = {
-                "type": "chinese",
+                "type": "jieba",
                 "filter": ["cnalphanumonly"],
             }
             schema.add_field(field_name="page_content", datatype=DataType.VARCHAR, max_length=60 * KB,
