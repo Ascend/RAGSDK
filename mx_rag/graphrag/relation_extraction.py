@@ -252,11 +252,27 @@ class LLMRelationExtractor:
             message="param must be a list of Document elements, length range [1, 1000000]",
         )
     )
-    def query(self, docs: List[Document]) -> Tuple[List[dict], List[Document]]:
+    def query(
+            self, docs: List[Document],
+            on_document_complete: Optional[Callable[[dict], None]] = None,
+    ) -> Tuple[List[dict], List[Document]]:
         keys = list(self.user_prompts.keys())
         texts = [doc.page_content for doc in docs]
         outputs = {key: [None] * len(texts) for key in keys}
 
+        def make_result(i, doc):
+            return {
+                "raw_text": doc.page_content,
+                "file_id": doc.metadata["source"],
+                "entity_relations": outputs["entity_relation"][i][1],
+                "event_entity_relations": outputs["event_entity"][i][1],
+                "event_relations": outputs["event_relation"][i][1],
+                "llm_output_entity_entity": outputs["entity_relation"][i][0],
+                "llm_output_event_entity": outputs["event_entity"][i][0],
+                "llm_output_event_event": outputs["event_relation"][i][0],
+            }
+
+        completed_counts = [0] * len(docs)
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             futures = {}
             for i, text in enumerate(texts):
@@ -275,6 +291,10 @@ class LLMRelationExtractor:
                     failed_indices.add(i)
                 else:
                     outputs[key][i] = result
+                completed_counts[i] += 1
+                if (on_document_complete is not None
+                        and completed_counts[i] == len(keys) and i not in failed_indices):
+                    on_document_complete(make_result(i, docs[i]))
 
         results = []
         failed_docs = []
@@ -282,16 +302,7 @@ class LLMRelationExtractor:
             if i in failed_indices:
                 failed_docs.append(doc)
                 continue
-            result = {
-                "raw_text": doc.page_content,
-                "file_id": doc.metadata["source"],
-                "entity_relations": outputs["entity_relation"][i][1],
-                "event_entity_relations": outputs["event_entity"][i][1],
-                "event_relations": outputs["event_relation"][i][1],
-                "llm_output_entity_entity": outputs["entity_relation"][i][0],
-                "llm_output_event_entity": outputs["event_entity"][i][0],
-                "llm_output_event_event": outputs["event_relation"][i][0],
-            }
+            result = make_result(i, doc)
             results.append(result)
 
         return results, failed_docs

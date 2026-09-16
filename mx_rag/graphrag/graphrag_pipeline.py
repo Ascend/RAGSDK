@@ -39,6 +39,7 @@ from mx_rag.storage.vectorstore import VectorStorageFactory
 from mx_rag.storage.vectorstore.vectorstore import VectorStore
 from mx_rag.utils import Lang
 from mx_rag.graphrag.relation_extraction import LLMRelationExtractor
+from mx_rag.graphrag.extraction_checkpoint import ExtractionCheckpoint
 from mx_rag.graphrag.graph_merger import GraphMerger
 from mx_rag.graphrag.concept_graph_merger import ConceptGraphMerger
 from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
@@ -306,6 +307,11 @@ class GraphRAGPipeline:
             pad_token: str = "",
             **kwargs,
     ) -> list[Document]:
+        # Opt in so existing callers retain the current extraction behavior.
+        resume_checkpoint = kwargs.pop("resume_checkpoint", False)
+        checkpoint_interval = kwargs.pop("checkpoint_interval", 32)
+        checkpoint_namespace = kwargs.pop("checkpoint_namespace", "")
+        checkpoint = None
         max_workers = kwargs.pop("max_workers", 5)
         top_k = kwargs.pop("top_k", 5)
         batch_size = kwargs.pop("batch_size", 32)
@@ -323,7 +329,28 @@ class GraphRAGPipeline:
                 max_workers=max_workers,
                 triple_instructions=self.triple_instructions,
             )
-            relations, failed_docs = extractor.query(self.docs)
+            if resume_checkpoint:
+                checkpoint = ExtractionCheckpoint(
+                    self.relations_save_path + ".checkpoint",
+                    context={"prompts": extractor.user_prompts, "language": str(lang),
+                             "namespace": checkpoint_namespace},
+                    interval=checkpoint_interval,
+                    encrypt_fn=self.encrypt_fn, decrypt_fn=self.decrypt_fn,
+                )
+                pending_docs = [doc for doc in self.docs if not checkpoint.contains(doc)]
+                logger.info("Graph extraction checkpoint: reused {} records, pending {}/{} documents",
+                            len(self.docs) - len(pending_docs), len(pending_docs), len(self.docs))
+                failed_docs = []
+                if pending_docs:
+                    try:
+                        _, failed_docs = extractor.query(
+                            pending_docs, on_document_complete=checkpoint.add,
+                        )
+                    finally:
+                        checkpoint.flush()
+                relations = checkpoint.results(self.docs)
+            else:
+                relations, failed_docs = extractor.query(self.docs)
             self.docs = []
             write_to_json(self.relations_save_path, relations, self.encrypt_fn)
             logger.info(f"Relations saved: {self.relations_save_path}")
@@ -348,6 +375,8 @@ class GraphRAGPipeline:
 
             self._init_vector_db(batch_size)
             self._clear_rag_model_cache()
+            if checkpoint is not None and not failed_docs:
+                checkpoint.clear()
 
         except ConnectionError as e:
             logger.error(f"Connection error: {e}")
