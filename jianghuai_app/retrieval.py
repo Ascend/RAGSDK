@@ -166,6 +166,11 @@ def _fallback_contexts(final_contexts: list, raw_chunks: list, scores, mode: str
 def _rerank_contexts(query: str, chunks: List[str], top_k: int,
                      score_threshold: float, mode: str, *, reranker) -> list:
     """重排召回片段并按阈值筛选；空分数时沿用全部片段回退规则。"""
+    if not chunks:
+        # 空召回（知识库无数据/集合未加载/召回分均低于阈值）：rerank 参数校验不允许
+        # 空列表（length >= 1），直接跳过重排返回空上下文，避免检索接口 500
+        logger.warning(f"[{mode}] 召回结果为空（0 个片段），跳过重排，返回空上下文")
+        return []
     scores = reranker.rerank(query, chunks)
     final_contexts = []
     for idx, score in enumerate(scores):
