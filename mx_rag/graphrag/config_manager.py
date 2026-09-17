@@ -81,6 +81,8 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     "vlm_timeout": 300,
     "image_parser": "mineru",  # 内部配置：独立图片文件的解析引擎（mineru/vlm），仅后端使用，前端不暴露
     "output_folder": "./multimodal_output",
+    "save_mineru_zip": True,
+    "mineru_zip_dir": "./mineru_results",
     "vlm_token": "",  # VLM 服务 token（留空不使用 Authorization 头；适配第三方 API 鉴权）
 }
 
@@ -609,6 +611,11 @@ class ConfigManager:
         elif section == "multimodal":
             mm = config.get("multimodal", {})
             mm["enabled"] = True
+            if not isinstance(mm.get("save_mineru_zip", True), bool):
+                raise ValueError("multimodal.save_mineru_zip 必须为布尔值")
+            zip_dir = mm.get("mineru_zip_dir", "./mineru_results")
+            if not isinstance(zip_dir, str) or not zip_dir.strip() or "\x00" in zip_dir:
+                raise ValueError("multimodal.mineru_zip_dir 必须为非空目录路径")
             parser_servers = mm.get("parser_servers") or []
             if parser_servers:
                 if not isinstance(parser_servers, list):

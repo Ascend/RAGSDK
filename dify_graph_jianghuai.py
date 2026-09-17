@@ -67,6 +67,7 @@ from jianghuai_app.routes.graph_management import (
     merged_list_router as merged_graph_list_router,
 )
 from jianghuai_app.routes.assets import router as assets_router
+from jianghuai_app.routes.mineru_results import router as mineru_results_router
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -108,6 +109,7 @@ app.include_router(file_deletion_router)
 app.include_router(graph_delete_router)
 app.include_router(merged_graph_list_router)
 app.include_router(assets_router)
+app.include_router(mineru_results_router)
 
 if __name__ == '__main__':
     # 后端端口指定优先级：--port 命令行参数 > 环境变量 RAG_BACKEND_PORT > 默认 8039

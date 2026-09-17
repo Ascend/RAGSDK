@@ -53,8 +53,16 @@ class MultimodalConfig:
     vlm_result_name: str = "tmp"
     device: str = "npu:0"
     timeout: int = 300
+    save_mineru_zip: bool = True
+    mineru_zip_dir: str = "./mineru_results"
 
     def __post_init__(self):
+        if not isinstance(self.save_mineru_zip, bool):
+            raise ValueError("save_mineru_zip must be a bool")
+        if (not isinstance(self.mineru_zip_dir, str) or not self.mineru_zip_dir.strip()
+                or "\x00" in self.mineru_zip_dir):
+            raise ValueError("mineru_zip_dir must be a non-empty path")
+        self.mineru_zip_dir = os.path.abspath(os.path.expanduser(self.mineru_zip_dir))
         if not self.output_folder:
             self.output_folder = os.path.join(os.path.dirname(__file__), "multimodal_output")
             os.makedirs(self.output_folder, 0o750, exist_ok=True)

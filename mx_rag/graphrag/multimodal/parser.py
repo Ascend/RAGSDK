@@ -33,6 +33,7 @@ from loguru import logger
 from tqdm import tqdm
 
 from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
+from mx_rag.utils.mineru_results import MineruResultStore
 
 
 class DocumentParser:
@@ -93,6 +94,8 @@ class DocumentParser:
             "md_file": "",
             "output_dir": "",
             "error": "",
+            "zip_file": "",
+            "zip_record_id": "",
         }
         task_id = None
         start_time = time.time()
@@ -154,6 +157,18 @@ class DocumentParser:
                 verify=False
             )
             resp.raise_for_status()
+
+            # Retain the exact response before extraction (including malformed ZIPs).
+            if self._config.save_mineru_zip:
+                try:
+                    store = MineruResultStore(self._config.mineru_zip_dir)
+                    record_id, zip_path = store.save(resp.content, input_file, server, task_id)
+                    result.update(zip_file=zip_path, zip_record_id=record_id)
+                    logger.info("MinerU ZIP saved: input={}, task_id={}, path={}",
+                                input_file, task_id, zip_path)
+                except Exception as exc:
+                    logger.warning("MinerU ZIP save failed: input={}, task_id={}, error={}",
+                                   input_file, task_id, exc)
 
             # Step 4: extract ZIP to output folder
             with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
@@ -219,6 +234,14 @@ class DocumentParser:
             )
             result["error"] = str(e)
             return result
+
+        finally:
+            if result["zip_record_id"]:
+                try:
+                    store.finish(result["zip_record_id"], result["error"])
+                except Exception as exc:
+                    logger.warning("MinerU ZIP metadata update failed: record={}, error={}",
+                                   result["zip_record_id"], exc)
 
     def _server_inference(self, server: str, work_queue, progress_bar, progress_lock, result_queue):
         while True:

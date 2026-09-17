@@ -56,6 +56,8 @@ def _get_multimodal_config():
         vlm_model_name=mm_cfg["vlm_model_name"],
         vlm_token=mm_cfg.get("vlm_token", ""),
         output_folder=output_folder,
+        save_mineru_zip=mm_cfg.get("save_mineru_zip", True),
+        mineru_zip_dir=mm_cfg.get("mineru_zip_dir", "./mineru_results"),
         merge_type=mm_cfg.get("merge_type", "replace"),
         # 以下为可选配置项，若 CONFIG 未设置则使用 MultimodalConfig 默认值
         vlm_model_path=mm_cfg.get("vlm_model_path"),

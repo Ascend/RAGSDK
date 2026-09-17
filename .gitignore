@@ -50,3 +50,6 @@ coverage.xml
 
 # Sphinx documentation
 docs/_build/
+
+# Persisted MinerU diagnostic archives
+/mineru_results/

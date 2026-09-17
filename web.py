@@ -2456,7 +2456,11 @@ with st.sidebar:
         )
         parser_url = normalized_parser_servers[0] if normalized_parser_servers else ""
         output_dir = st.text_input("输出目录", value=mm.get("output_folder", "./multimodal_output"), key=f"output_dir_{_cfg_ver}")
-        st.caption("MinerU 解析 PDF 时自动提取嵌入图片，交由下方 VLM 服务生成描述文本。")
+        save_mineru_zip = st.checkbox("保存 MinerU 原始 ZIP", value=mm.get("save_mineru_zip", True),
+                                        key=f"save_mineru_zip_{_cfg_ver}")
+        mineru_zip_dir = st.text_input("MinerU ZIP 保存目录", value=mm.get("mineru_zip_dir", "./mineru_results"),
+                                      key=f"mineru_zip_dir_{_cfg_ver}")
+        st.caption("每次解析独立保存，可在 MinerU 解析记录中下载。历史结果可在记录页删除；相对目录以服务器工作目录为准。")
 
         st.caption("VLM 推理")
         # 增加 VLM 服务URL 输入框，并支持拉取模型列表自动填充
@@ -2491,6 +2495,8 @@ with st.sidebar:
                     "parser_server": parser_url,
                     "parser_servers": normalized_parser_servers,
                     "output_folder": output_dir,
+                    "save_mineru_zip": save_mineru_zip,
+                    "mineru_zip_dir": mineru_zip_dir,
                     "vlm_servers": [[_normalize_service_url(vlm_url, "/v1/chat/completions")]] if vlm_url else [],
                     "vlm_model_name": vlm_model,
                     "vlm_token": vlm_token,
@@ -3102,7 +3108,7 @@ st.markdown(f"""
     </div>
 """, unsafe_allow_html=True)
 
-tab1, tab2, tab3, tab4 = st.tabs(["文件上传", "知识检索与问答", "子图谱浏览", "图谱合并管理"])
+tab1, tab2, tab3, tab4, tab_mineru = st.tabs(["文件上传", "知识检索与问答", "子图谱浏览", "图谱合并管理", "MinerU 解析记录"])
 tab_upload, tab_query, tab_files, tab_manage = tab1, tab2, tab3, tab4
 
 
@@ -5457,6 +5463,14 @@ with tab_manage:
             st.info("请先点击「加载合并图谱列表」获取合并图谱。")
 
     # （原「知识库删除」栏目已完整移除：知识库删除统一收敛至左侧控制台「删除知识库」模块）
+
+# -----------------------------------------------------------------------------
+# MinerU archives are independent of ingestion and knowledge-base selection.
+# -----------------------------------------------------------------------------
+with tab_mineru:
+    from jianghuai_app.mineru_results_ui import render_mineru_results
+
+    render_mineru_results(request, api_base)
 
 # -----------------------------------------------------------------------------
 # 隐藏触发器按钮（放在最后，确保 DOM 中存在）
