@@ -7,7 +7,7 @@ from copy import deepcopy
 from http import HTTPStatus
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, File, UploadFile
+from fastapi import APIRouter, File, UploadFile, Request
 from loguru import logger
 from starlette.responses import JSONResponse
 
@@ -54,7 +54,8 @@ async def upload_file(files: List[UploadFile]= File(...),
                       force_reprocess: Optional[str] = None,
                       ingest_mode: str = "auto",
                       progress_id: Optional[str] = None,
-                      strict_mineru: bool = False):
+                      strict_mineru: bool = False,
+                      request: Request = None):
     """批量上传文件解析并入库构建图谱。
 
     采用分阶段并行策略提升解析效率：
@@ -74,6 +75,15 @@ async def upload_file(files: List[UploadFile]= File(...),
         strict_mineru: True 时，适合 MinerU 批处理的文件如果 MinerU 失败则直接返回失败，
             不再 fallback 到普通解析。主要用于性能压测，避免服务异常被误判为提速。
     """
+    # 参数来源兼容（优先级 query > form > 默认）：File 端点中的裸标量参数按 FastAPI
+    # 规则是 query 参数，但 API 客户端常以 multipart form-data 发送同名参数（requests/
+    # httpx 的 data= 字段），后端收不到会静默落入默认值——曾致 24 个评测视频全部误入
+    # 默认知识库 test。query 未显式传入时读 form 字段兜底。
+    _form = await request.form() if request is not None else None
+    if _form:
+        knowledge_name = _form.get("knowledge_name") or knowledge_name
+        ingest_mode = _form.get("ingest_mode") or ingest_mode
+        force_reprocess = _form.get("force_reprocess") or force_reprocess
     logger.info(f"[/upload_file] 收到请求: file_count={len(files)}, "
                 f"knowledge_name={knowledge_name}, "
                 f"force_reprocess_raw={force_reprocess!r}, "
@@ -470,8 +480,14 @@ async def _run_upload_file_session(task_id: str, candidates: List[dict],
 async def upload_file_session(files: List[UploadFile] = File(...),
                               knowledge_name: str = "test",
                               force_reprocess: Optional[str] = None,
-                              progress_id: Optional[str] = None):
+                              progress_id: Optional[str] = None,
+                              request: Request = None):
     """启动批量解析会话，立即返回 task_id；文件解析完成后可逐个确认入库。"""
+    # 参数来源兼容（query > form > 默认）：原因与 upload_file 相同，form 字段兜底
+    _form = await request.form() if request is not None else None
+    if _form:
+        knowledge_name = _form.get("knowledge_name") or knowledge_name
+        force_reprocess = _form.get("force_reprocess") or force_reprocess
     if not files:
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
