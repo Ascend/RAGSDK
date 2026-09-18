@@ -4675,6 +4675,20 @@ def _render_multimodal_answer(markdown_text: str, sources: list) -> str:
     return re.sub(r"(?m)^\s*(?:相关图片证据|图片证据)\s*[：:。]?\s*$", "", markdown_text)
 
 
+def _render_frame_thumbnails(source: dict) -> None:
+    """渲染长视频片段代表帧缩略图（数据来自 /video_frames 端点，未注册则跳过）。"""
+    try:
+        frame_count = int(source.get("frame_count") or 0)
+    except (TypeError, ValueError):
+        return
+    ref_id = str(source.get("ref_id") or "")
+    if frame_count <= 0 or not ref_id.startswith("video_"):
+        return
+    api_base = st.session_state.get("api_base", API_BASE_DEFAULT).rstrip("/")
+    st.caption(f"片段关键帧（{frame_count} 帧）")
+    st.image([f"{api_base}/video_frames/{ref_id}/{i}" for i in range(frame_count)])
+
+
 def _render_multimodal_response(markdown_text: str, sources: list) -> None:
     """Render Markdown and media evidence in their original answer order."""
     markdown_text = _render_multimodal_answer(markdown_text, sources)
@@ -4768,6 +4782,7 @@ def _render_multimodal_response(markdown_text: str, sources: list) -> None:
             start_seconds = max(0, int(parse_media_time(source.get("start_time")) or 0))
             # The backend serves the clipped chunk, so playback starts at 0.
             st.video(video_urls[ref_id])
+            _render_frame_thumbnails(source)
             label = video_labels.get(ref_id, "视频片段")
         else:
             cursor = match.end()
@@ -4814,6 +4829,7 @@ def _render_source_item(item: dict, index: int) -> None:
                 st.audio(asset_url)
             elif source_type == "video":
                 st.video(asset_url)
+                _render_frame_thumbnails(source)
         elif source_type in {"image", "audio", "video"}:
             st.info("原始素材当前不可访问，已保留文本描述和溯源信息。")
 

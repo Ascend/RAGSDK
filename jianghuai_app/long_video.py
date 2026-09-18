@@ -16,6 +16,8 @@
 
 import asyncio
 import base64
+import json
+import os
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -24,6 +26,8 @@ from langchain_core.documents import Document
 from loguru import logger
 
 from jianghuai_app.runtime import _config_manager
+
+from .frame_assets import register_frames, video_ref_id
 from mx_rag.long_video import (
     LongVideoBadRequestError,
     LongVideoConcurrencyError,
@@ -143,19 +147,34 @@ def _segment_to_document(
     description: str,
     result: Dict[str, Any],
     video_relpath: str,
+    video_abspath: str,
 ) -> Document:
-    """分段 + 描述 → 带时间戳元数据的 Document（RFC §5.4 元数据约定）。"""
+    """分段 + 描述 → 带时间戳元数据的 Document。
+
+    metadata 对齐多模态输出协议（youzhen multimodal_rag 消费口径）：
+    - ``source_type`` 使用协议白名单值 ``video``（原 ``long_video_kts`` 挪至
+      ``pipeline`` 字段保留溯源）；
+    - ``source``/``video_path`` 存绝对路径（协议按 ``os.path.isfile`` 校验）；
+    - 预写 ``ref_id``（协议 explicit 优先，youzhen 入库侧直接沿用）；
+    - ``frame_relpaths`` 随 chunk 持久化（帧文件本体在 shared_root 下由
+      LV-Service 写入，检索时经 /video_frames 端点按 ref_id 取回）。
+    """
     start_time = float(segment.get("start_time", 0.0))
     end_time = float(segment.get("end_time", 0.0))
+    segment_index = int(segment.get("segment_index", 0) or 0)
     metadata = {
-        "source": video_relpath,
+        "source": video_abspath,
         "type": "video",
-        "source_type": "long_video_kts",
+        "source_type": "video",
+        "pipeline": "long_video_kts",
+        "video_path": video_abspath,
         "video_relpath": video_relpath,
+        "ref_id": video_ref_id(video_abspath, segment_index),
+        "frame_relpaths": segment.get("frame_relpaths") or [],
         "total_segments": result.get("total_segments", 0),
         "total_duration": result.get("video_duration_sec", 0.0),
         "processing_time": result.get("processing_time_sec", 0.0),
-        "segment_index": segment.get("segment_index", 0),
+        "segment_index": segment_index,
         "start_time": start_time,
         "end_time": end_time,
         "start_time_str": _format_timestamp(start_time),
@@ -201,6 +220,8 @@ async def process_long_video(
 
     # 端到端观测计时（[LV-E2E] 日志的各分项时间戳）
     _t_e2e0 = time.monotonic()
+    # 协议对齐用绝对路径（ref_id 哈希源 / youzhen isfile 校验链均使用该值）
+    video_abspath = os.path.abspath(str(file_path))
     task_id = await client.submit(video_relpath)
     _t_submitted = time.monotonic()
     logger.info(
@@ -231,7 +252,7 @@ async def process_long_video(
             if not description:
                 logger.warning(f"empty description for segment {segment.get('segment_index')}, skipping")
                 return None
-            return _segment_to_document(segment, description, result, video_relpath)
+            return _segment_to_document(segment, description, result, video_relpath, video_abspath)
         except Exception as exc:  # noqa: BLE001  段级失败容忍（其余段继续），汇总日志定位
             logger.warning(f"describe segment {segment.get('segment_index')} failed, skipping: {exc}")
             return None
@@ -259,4 +280,32 @@ async def process_long_video(
         f"segments_described(成功描述段数/总段数)={len(docs)}/{len(segments)}, "
         f"video_duration_sec(视频时长)={result.get('video_duration_sec', 0.0):.3f}"
     )
+
+    # 帧资产注册 + LV 结果落盘（best-effort：失败仅告警，不影响入库主流程）。
+    # 注册后 /video_frames/{ref_id} 端点即可按 chunk metadata 中的 ref_id 取回
+    # 片段代表帧；{视频}.lv_result.json 留存 LV-Service 完整结果（溯源/调试用）。
+    try:
+        registered = await asyncio.to_thread(
+            register_frames, cfg.shared_root, video_abspath, video_relpath, segments
+        )
+        logger.info(f"[LV-FRAMES] 帧索引注册完成: {registered}/{len(segments)} segments, "
+                    f"video={video_relpath}")
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[LV-FRAMES] 帧索引注册失败（不影响入库）: {exc}")
+    try:
+        await asyncio.to_thread(
+            _persist_lv_result, video_abspath, task_id, result
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[LV-FRAMES] LV 结果落盘失败（不影响入库）: {exc}")
     return docs
+
+
+def _persist_lv_result(video_abspath: str, task_id: str, result: Dict[str, Any]) -> None:
+    """LV-Service 完整结果写入 {视频绝对路径}.lv_result.json（共享目录内，双容器可见）。"""
+    sidecar = f"{os.path.abspath(str(video_abspath))}.lv_result.json"
+    payload = {"task_id": task_id, "lv_result": result}
+    tmp = f"{sidecar}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp, sidecar)

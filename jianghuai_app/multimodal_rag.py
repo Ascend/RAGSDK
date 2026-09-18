@@ -17,6 +17,7 @@ from loguru import logger
 from .model_clients import get_reranker
 from .retrieval import _rerank_contexts
 from .runtime import _config_manager
+from .frame_assets import list_frames
 from .upload_utils import AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, upload_file_dir
 
 
@@ -108,10 +109,26 @@ def _asset_url(knowledge_name: str, ref_id: str, metadata: dict) -> str:
     source = (_SOURCE_ASSETS.get(ref_id) or metadata.get("asset_path")
               or metadata.get("video_path") or metadata.get("source"))
     if not source and str(ref_id).startswith(("audio_", "video_")):
+        # 长视频片段：优先查帧索引（{shared_root}/.lv_frame_index.json，
+        # long_video 入库时注册），一次 JSON 读取即可恢复路径与时间段，
+        # 避免落入下方对上传目录的全量扫描。
+        if str(ref_id).startswith("video_"):
+            try:
+                lv_root = (_config_manager.get_long_video_config() or {}).get("shared_root") or ""
+            except Exception:
+                lv_root = ""
+            if lv_root:
+                entry = list_frames(lv_root, str(ref_id))
+                if entry and entry.get("video_path"):
+                    source = str(entry["video_path"])
+                    _SOURCE_ASSETS[ref_id] = os.path.abspath(source)
+                    if metadata.get("start_time") is None and entry.get("start_time") is not None:
+                        metadata["start_time"] = entry.get("start_time")
+                        metadata["end_time"] = entry.get("end_time")
         # Graph nodes only retain the stable audio ref. Rebuild the in-memory
         # registry after a service restart by matching the hashed upload path.
         asset_root = Path(upload_file_dir)
-        if asset_root.is_dir():
+        if not source and asset_root.is_dir():
             try:
                 extensions = AUDIO_EXTENSIONS if str(ref_id).startswith("audio_") else VIDEO_EXTENSIONS
                 prefix = "audio_" if str(ref_id).startswith("audio_") else "video_"
@@ -303,15 +320,22 @@ def _normalize_source(content: str, metadata: Optional[dict], score: float,
         "ref_id": ref_id,
         "asset_url": external_asset_url or (_asset_url(knowledge_name, ref_id, metadata) if ref_id else ""),
         "page": metadata.get("page") or metadata.get("page_num"),
-        "start_time": (metadata.get("start_time_str") or metadata.get("start_time")
-                       or audio_segment.get("start_time")),
-        "end_time": (metadata.get("end_time_str") or metadata.get("end_time")
-                     or audio_segment.get("end_time")),
+        "start_time": (metadata.get("start_time") if metadata.get("start_time") is not None
+                       else (metadata.get("start_time_str") or audio_segment.get("start_time"))),
+        "end_time": (metadata.get("end_time") if metadata.get("end_time") is not None
+                     else (metadata.get("end_time_str") or audio_segment.get("end_time"))),
         "chunk_index": metadata.get("segment_index", audio_segment.get("segment_index")),
         "chunk_total": metadata.get("segment_total", audio_segment.get("segment_total")),
         "metadata": {**public_metadata, "image_alt": metadata.get("image_alt", ""),
                       "image_reference": metadata.get("image_reference", "")},
     }
+    # 长视频片段代表帧：chunk metadata 携带 frame_relpaths（long_video 入库时
+    # 写入），据此向前端暴露帧数量与取帧端点；非长视频/无帧来源不生成字段。
+    if source_type == "video" and ref_id:
+        frame_relpaths = metadata.get("frame_relpaths")
+        if isinstance(frame_relpaths, list) and frame_relpaths:
+            source["frame_count"] = len(frame_relpaths)
+            source["frame_url"] = f"/video_frames/{ref_id}"
     asset_path = (
         metadata.get("asset_path")
         or metadata.get("video_path")
