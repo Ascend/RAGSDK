@@ -178,6 +178,11 @@ def _prepare_texts_and_metadata(docs: list):
             marker_label = "音频证据" if source_type == "audio" else "视频证据"
             if f"{source_type}://{ref_id}" not in content:
                 content = f"{marker_label}：{source_type}://{ref_id}\n{content}"
+                # 标记同步写回 doc：构图（pipeline.set_docs → relation_extraction 的
+                # raw_text 节点名 = page_content）与 chunk 库（texts）共用同一内容，
+                # 否则 graph/fusion 检索的图谱节点无标记，_normalize_source 无法从
+                # content 恢复 ref_id，视频/音频片段会退化为纯文本输出
+                doc.page_content = content
             if source_type == "audio" and metadata.get("start_time") is not None:
                 _AUDIO_SEGMENTS[ref_id] = {
                     "path": os.path.abspath(str(asset_path)),

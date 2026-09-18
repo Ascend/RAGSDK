@@ -298,6 +298,19 @@ def _normalize_source(content: str, metadata: Optional[dict], score: float,
         source_type = "text"
     ref_id = _source_ref_id(metadata, content) if source_type in {"image", "video", "audio"} else ""
     audio_segment = _AUDIO_SEGMENTS.get(ref_id, {}) if source_type == "audio" else {}
+    # 图谱节点稀疏 metadata 统一兜底：从帧索引恢复时间段。_asset_url 的恢复分支
+    # 仅在 _SOURCE_ASSETS 未命中（如后端重启后）执行；同进程入库后直接命中内存
+    # 注册表会跳过该分支，导致时间段丢失（播放退化为全片），故在此统一补齐。
+    if source_type == "video" and ref_id and metadata.get("start_time") is None:
+        try:
+            _lv_root = (_config_manager.get_long_video_config() or {}).get("shared_root") or ""
+        except Exception:
+            _lv_root = ""
+        if _lv_root:
+            _frame_entry = list_frames(_lv_root, ref_id)
+            if _frame_entry and _frame_entry.get("start_time") is not None:
+                metadata["start_time"] = _frame_entry["start_time"]
+                metadata["end_time"] = _frame_entry["end_time"]
     external_asset_url = metadata.get("asset_url", "")
     # Video/audio graph metadata may not have a display name, while the
     # resolved local asset path still contains the original uploaded name.

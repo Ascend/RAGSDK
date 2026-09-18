@@ -139,3 +139,31 @@ def test_restart_recovery_via_frame_index(protocol_env):
     # 时间段从帧索引恢复（切片可用），并回写 metadata
     assert sparse["start_time"] == 62.0
     assert sparse["end_time"] == 87.5
+
+
+def test_graph_node_content_carries_marker(protocol_env):
+    """图谱路径回归：标记须写回 doc.page_content（图谱 raw_text 节点名），
+    否则 graph/fusion 检索的节点无标记，_normalize_source 判为 text（纯文本输出）。
+    """
+    env = protocol_env
+    doc = lv._segment_to_document(env["segment"], "片段描述", LV_RESULT,
+                                  "videos/demo.mp4", env["video"])
+    original_content = doc.page_content
+    texts, meta = documents._prepare_texts_and_metadata([doc])
+
+    # 标记已写回 doc（图谱节点与 chunk 库内容一致）
+    assert doc.page_content == texts[0]
+    assert doc.page_content != original_content
+
+    # 模拟 graph_query：节点内容 + 空 metadata（retrieve_graph_with_ppr 的
+    # chunks_info 不带 metadata）→ 靠 content 标记 + 帧索引恢复视频源
+    graph_chunk_content = doc.page_content
+    item = mr._normalize_source(graph_chunk_content, {}, 0.8, 1, "kb1")
+    src = item["source"]
+    assert src["source_type"] == "video"
+    assert src["ref_id"] == env["ref"]
+    assert src["asset_url"] == f"/multimodal_asset/kb1/{env['ref']}"
+    assert src["start_time"] == 62.0
+    assert src["end_time"] == 87.5
+    assert src.get("frame_count") == 2
+    assert src.get("frame_url") == f"/video_frames/{env['ref']}"
