@@ -329,13 +329,19 @@ def _normalize_source(content: str, metadata: Optional[dict], score: float,
         "metadata": {**public_metadata, "image_alt": metadata.get("image_alt", ""),
                       "image_reference": metadata.get("image_reference", "")},
     }
-    # 长视频片段代表帧：chunk metadata 携带 frame_relpaths（long_video 入库时
-    # 写入），据此向前端暴露帧数量与取帧端点；非长视频/无帧来源不生成字段。
+    # 长视频片段代表帧：帧信息以 {shared_root}/.lv_frame_index.json 为单一真源
+    # （mx_rag add_file 校验要求 metadata 值为标量，列表不可入库），按 ref_id
+    # 查询帧索引获取帧数并暴露取帧端点；未注册（非长视频/注册失败）不生成字段。
     if source_type == "video" and ref_id:
-        frame_relpaths = metadata.get("frame_relpaths")
-        if isinstance(frame_relpaths, list) and frame_relpaths:
-            source["frame_count"] = len(frame_relpaths)
-            source["frame_url"] = f"/video_frames/{ref_id}"
+        try:
+            _lv_root = (_config_manager.get_long_video_config() or {}).get("shared_root") or ""
+        except Exception:
+            _lv_root = ""
+        if _lv_root:
+            _frame_entry = list_frames(_lv_root, ref_id)
+            if _frame_entry and _frame_entry.get("frame_count"):
+                source["frame_count"] = _frame_entry["frame_count"]
+                source["frame_url"] = f"/video_frames/{ref_id}"
     asset_path = (
         metadata.get("asset_path")
         or metadata.get("video_path")

@@ -155,9 +155,12 @@ def _segment_to_document(
     - ``source_type`` 使用协议白名单值 ``video``（原 ``long_video_kts`` 挪至
       ``pipeline`` 字段保留溯源）；
     - ``source``/``video_path`` 存绝对路径（协议按 ``os.path.isfile`` 校验）；
-    - 预写 ``ref_id``（协议 explicit 优先，youzhen 入库侧直接沿用）；
-    - ``frame_relpaths`` 随 chunk 持久化（帧文件本体在 shared_root 下由
-      LV-Service 写入，检索时经 /video_frames 端点按 ref_id 取回）。
+    - 预写 ``ref_id``（协议 explicit 优先，youzhen 入库侧直接沿用）。
+
+    注意：metadata 各值必须为标量（mx_rag add_file 的 validate_sequence 校验
+    嵌套深度不超过 1，列表值会被拒——曾致入库阶段 500）；帧路径不入 chunk，
+    以 ``{shared_root}/.lv_frame_index.json`` 帧索引为单一真源，检索时经
+    ``/video_frames`` 端点按 ref_id 取回。
     """
     start_time = float(segment.get("start_time", 0.0))
     end_time = float(segment.get("end_time", 0.0))
@@ -170,7 +173,6 @@ def _segment_to_document(
         "video_path": video_abspath,
         "video_relpath": video_relpath,
         "ref_id": video_ref_id(video_abspath, segment_index),
-        "frame_relpaths": segment.get("frame_relpaths") or [],
         "total_segments": result.get("total_segments", 0),
         "total_duration": result.get("video_duration_sec", 0.0),
         "processing_time": result.get("processing_time_sec", 0.0),

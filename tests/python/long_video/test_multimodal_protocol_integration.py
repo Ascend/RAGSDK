@@ -78,6 +78,11 @@ def test_ingest_injects_video_marker_and_registers_asset(protocol_env):
     assert texts[0].endswith("片段描述")
     assert meta[0]["ref_id"] == env["ref"]
     assert meta[0]["source_type"] == "video"
+    # 回归断言：metadata 值必须全为标量（mx_rag validate_sequence 拒绝嵌套列表，
+    # frame_relpaths 曾致 add_file 阶段 ValueError → 界面入库报错）
+    for value in meta[0].values():
+        assert value is None or isinstance(value, (str, int, float, bool)), \
+            f"metadata 含非标量值: {value!r}"
     # 入库时注册资产表（serve_multimodal_asset 的取片来源之一）
     assert mr._SOURCE_ASSETS[env["ref"]] == env["video"]
 

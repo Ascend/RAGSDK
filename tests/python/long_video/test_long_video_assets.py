@@ -95,12 +95,15 @@ def test_process_long_video_metadata_and_assets(env):
         assert md["video_path"] == os.path.abspath(video)
         assert md["video_relpath"] == "videos/long.mp4"
         assert md["ref_id"] == fa.video_ref_id(os.path.abspath(video), md["segment_index"])
-        assert isinstance(md["frame_relpaths"], list) and md["frame_relpaths"]
+        # 回归断言：metadata 值必须全为标量（mx_rag add_file 的 validate_sequence
+        # 拒绝嵌套序列——frame_relpaths 列表曾致入库阶段 ValueError）
+        for value in md.values():
+            assert value is None or isinstance(value, (str, int, float, bool)), \
+                f"metadata 含非标量值（会被 mx_rag 拒绝）: {value!r}"
         # 既有字段不回归
         assert "start_time_str" in md and "end_time_str" in md
         assert md["total_segments"] == 2 and md["kts_lambda"] == 0.42
 
-    assert docs[0].metadata["frame_relpaths"] == ["frames/d/f0.jpg", "frames/d/f1.jpg"]
     assert docs[0].metadata["ref_id"].endswith("_s0000")
     assert docs[1].metadata["ref_id"].endswith("_s0001")
 
