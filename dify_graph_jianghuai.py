@@ -1,3 +1,8 @@
+# zlib 单副本守门：CPython zlib 扩展须先绑定系统 libz，再加载 paddle——
+# 否则 paddle 的 .so 内嵌/捆绑的另一份 zlib 符号会被后续 import（requests →
+# charset_normalizer → zlib 解压）抢先解析，触发 "inconsistent stream state"
+# 或段错误。老入口的 zipfile 标准库导入顺序隐式承担此职责，重构后显式保留。
+import zlib  # noqa: F401  仅用于控制加载时机，不直接使用
 # Paddle 底层兼容导入：须早于 RAGSDK 相关模块加载。
 from paddle.base import libpaddle
 import uvicorn
