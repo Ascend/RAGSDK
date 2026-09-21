@@ -21,6 +21,7 @@ import copy
 import json
 import os
 import re
+import time
 from collections import defaultdict
 from typing import Dict, List, Optional, Callable, Tuple, Union
 from pathlib import Path
@@ -307,6 +308,14 @@ class GraphRAGPipeline:
             pad_token: str = "",
             **kwargs,
     ) -> list[Document]:
+        graph_started = time.perf_counter()
+        perf_metrics = kwargs.pop("perf_metrics", None)
+        joint_extraction = kwargs.pop("joint_extraction", False)
+        table_extraction = kwargs.pop("table_extraction", False)
+        if perf_metrics is not None:
+            perf_metrics["input_chunk_count"] = len(self.docs)
+            perf_metrics["joint_extraction"] = joint_extraction
+            perf_metrics["table_extraction"] = table_extraction
         # Opt in so existing callers retain the current extraction behavior.
         resume_checkpoint = kwargs.pop("resume_checkpoint", False)
         checkpoint_interval = kwargs.pop("checkpoint_interval", 32)
@@ -328,16 +337,23 @@ class GraphRAGPipeline:
                 language=lang,
                 max_workers=max_workers,
                 triple_instructions=self.triple_instructions,
+                joint_extraction=joint_extraction,
+                table_extraction=table_extraction,
             )
+            stage_started = time.perf_counter()
             if resume_checkpoint:
                 checkpoint = ExtractionCheckpoint(
                     self.relations_save_path + ".checkpoint",
                     context={"prompts": extractor.user_prompts, "language": str(lang),
-                             "namespace": checkpoint_namespace},
+                             "namespace": checkpoint_namespace,
+                             "joint_extraction": joint_extraction,
+                             "table_extraction": table_extraction},
                     interval=checkpoint_interval,
                     encrypt_fn=self.encrypt_fn, decrypt_fn=self.decrypt_fn,
                 )
                 pending_docs = [doc for doc in self.docs if not checkpoint.contains(doc)]
+                if perf_metrics is not None:
+                    perf_metrics["checkpoint_reused_chunk_count"] = len(self.docs) - len(pending_docs)
                 logger.info("Graph extraction checkpoint: reused {} records, pending {}/{} documents",
                             len(self.docs) - len(pending_docs), len(pending_docs), len(self.docs))
                 failed_docs = []
@@ -351,29 +367,55 @@ class GraphRAGPipeline:
                 relations = checkpoint.results(self.docs)
             else:
                 relations, failed_docs = extractor.query(self.docs)
+            if perf_metrics is not None:
+                perf_metrics["relation_extraction_seconds"] = round(time.perf_counter() - stage_started, 3)
+                perf_metrics["relation_extraction"] = dict(extractor.metrics)
+                perf_metrics["relation_result_count"] = len(relations)
+                perf_metrics["failed_chunk_count"] = len(failed_docs)
             self.docs = []
+            stage_started = time.perf_counter()
             write_to_json(self.relations_save_path, relations, self.encrypt_fn)
+            if perf_metrics is not None:
+                perf_metrics["relations_save_seconds"] = round(time.perf_counter() - stage_started, 3)
             logger.info(f"Relations saved: {self.relations_save_path}")
 
             self.clear_docs()
             # 构建每文件子知识图谱（失败不中断主图构建）
+            stage_started = time.perf_counter()
             try:
                 self.build_subgraphs(relations, lang)
             except Exception as e:
                 logger.warning(f"子图谱构建异常（不影响主图）: {e}")
+            if perf_metrics is not None:
+                perf_metrics["subgraph_build_seconds"] = round(time.perf_counter() - stage_started, 3)
 
+            stage_started = time.perf_counter()
             merger = GraphMerger(self.graph)
             merger.merge(relations, lang)
+            if perf_metrics is not None:
+                perf_metrics["main_graph_merge_seconds"] = round(time.perf_counter() - stage_started, 3)
+            stage_started = time.perf_counter()
             merger.save_graph(self.graph_save_path, self.encrypt_fn)
+            if perf_metrics is not None:
+                perf_metrics["main_graph_save_seconds"] = round(time.perf_counter() - stage_started, 3)
 
+            stage_started = time.perf_counter()
             self._setup_save_path(self.graph_name)
             self._setup_graph()
+            if perf_metrics is not None:
+                perf_metrics["main_graph_reload_seconds"] = round(time.perf_counter() - stage_started, 3)
 
             if self.conceptualize:
+                stage_started = time.perf_counter()
                 self._process_concepts_and_clusters(lang, top_k, threshold, max_workers, batch_size)
+                if perf_metrics is not None:
+                    perf_metrics["conceptualize_seconds"] = round(time.perf_counter() - stage_started, 3)
             logger.info("Graph built successfully")
 
+            stage_started = time.perf_counter()
             self._init_vector_db(batch_size)
+            if perf_metrics is not None:
+                perf_metrics["graph_vector_index_seconds"] = round(time.perf_counter() - stage_started, 3)
             self._clear_rag_model_cache()
             if checkpoint is not None and not failed_docs:
                 checkpoint.clear()
@@ -387,6 +429,11 @@ class GraphRAGPipeline:
         except Exception as e:
             raise GraphRAGError("Graph building failed") from e
 
+        if perf_metrics is not None:
+            perf_metrics["graph_build_total_seconds"] = round(time.perf_counter() - graph_started, 3)
+            perf_metrics["final_graph_node_count"] = self.graph.number_of_nodes()
+            perf_metrics["final_graph_edge_count"] = self.graph.number_of_edges()
+            logger.info("[PERF] graph_build metrics={}", perf_metrics)
         return failed_docs
 
     def build_subgraphs(self, relations: List[dict], lang: Lang = Lang.CH) -> dict:

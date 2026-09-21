@@ -76,7 +76,8 @@ class Text2TextLLM(LLM):
     def chat(self, query: str,
              sys_messages: Optional[List[dict]] = None,
              role: str = "user",
-             llm_config: Optional[LLMParameterConfig] = None):
+             llm_config: Optional[LLMParameterConfig] = None,
+             response_format: Optional[dict] = None):
         ans = ""
         if sys_messages is None:
             sys_messages = []
@@ -85,6 +86,8 @@ class Text2TextLLM(LLM):
             llm_config = self.llm_config
         request_body = self._get_request_body(query, sys_messages, role, llm_config)
         request_body["stream"] = False
+        if response_format is not None:
+            request_body["response_format"] = response_format
         response = self._client.post(url=self.base_url, body=json.dumps(request_body),
                                      headers={"Content-Type": "application/json",
                                               "Authorization": f"Bearer {self.token}"})

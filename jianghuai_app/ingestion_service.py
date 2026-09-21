@@ -94,6 +94,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
     返回 {filename, info, error_info}。
     """
     filename = parse_result["filename"]
+    ingest_started = time.perf_counter()
     # 跳过入库的情况（文件已存在）
     if parse_result.get("skipped"):
         _progress_file_done(
@@ -113,7 +114,9 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         )
         return {"file": filename, "info": None, "error_info": parse_result["error_info"]}
 
+    lock_started = time.perf_counter()
     async with _ingest_lock:
+        lock_wait_seconds = round(time.perf_counter() - lock_started, 3)
         _t_ingest0 = time.time()  # 入库阶段起点（[LV-E2E-INGEST] 的 ingest 分项）
         _progress_step(
             progress_id,
@@ -125,6 +128,8 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         texts = parse_result["texts"]
         meta_data = parse_result["meta_data"]
         docs = parse_result["docs"]
+        input_chunk_count = len(docs)
+        input_text_character_count = sum(len(text) for text in texts)
         # 嵌入长度兜底：超长片段按行分片（信息零丢失），meta_data 同步扩展；
         # 正常片段不受影响，避免嵌入请求 400 整体失败。
         # 注意：必须在此处（_do_ingest 定义之前）处理并赋值——若在闭包内
@@ -134,6 +139,12 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
 
         def _do_ingest():
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
+            metrics = {
+                "lock_wait_seconds": lock_wait_seconds,
+                "input_chunk_count": input_chunk_count,
+                "input_text_character_count": input_text_character_count,
+                "parse": parse_result.get("metrics", {}),
+            }
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
             doc_exists = knowledge_db.check_document_exist(file_obj.name)
@@ -150,7 +161,8 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                         f"knowledge={knowledge_name}, document={file_obj.name}"
                     )
                     return {
-                        "embedding_seconds": 0.0,
+                        **metrics,
+                        "document_embedding_seconds": 0.0,
                         "skipped": True,
                         "info": "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）",
                     }
@@ -163,11 +175,11 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             # 触发 document_table UNIQUE constraint failed。
             def embed_fn(texts, bs=8):
                 nonlocal embedding_seconds
-                start = time.time()
+                start = time.perf_counter()
                 try:
                     return emb.embed_documents(texts, batch_size=bs)
                 finally:
-                    embedding_seconds += time.time() - start
+                    embedding_seconds += time.perf_counter() - start
 
             _progress_step(
                 progress_id,
@@ -175,7 +187,10 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 current_file=filename,
                 message=f"正在写入向量索引：{filename}",
             )
+            stage_started = time.perf_counter()
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
+            metrics["document_store_seconds"] = round(time.perf_counter() - stage_started, 3)
+            metrics["document_embedding_seconds"] = round(embedding_seconds, 3)
             pipeline = get_pipeline(knowledge_name)
             pipeline.set_docs(docs)
 
@@ -211,22 +226,47 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 current_file=filename,
                 message=f"正在构建知识图谱：{filename}",
             )
+            # Production default: complete tables use deterministic structural
+            # extraction; other chunks use one structured request for all three
+            # relation categories. Legacy mode remains available for rollback.
+            default_extraction_mode = "table_joint_guarded"
+            extraction_mode = os.environ.get(
+                "GRAPH_EXTRACTION_MODE", default_extraction_mode,
+            ).lower()
+            if extraction_mode not in ("legacy", "joint", "table_generic", "table_joint_guarded"):
+                logger.warning("[图谱抽取模式] 未知模式 {}，使用 {}",
+                               extraction_mode, default_extraction_mode)
+                extraction_mode = default_extraction_mode
+            joint_extraction = extraction_mode in ("joint", "table_joint_guarded")
+            table_extraction = extraction_mode in ("table_generic", "table_joint_guarded")
+            logger.info("[图谱抽取模式] {}", extraction_mode)
+            graph_metrics = {}
             failed_docs = pipeline.build_graph(
                 lang=Lang.CH,
                 batch_size=8,
                 max_workers=5,
                 triple_instructions=applied_prompts,
+                perf_metrics=graph_metrics,
+                joint_extraction=joint_extraction,
+                table_extraction=table_extraction,
             )
+            metrics["graph_build"] = graph_metrics
             # 尝试再次构建失败的文档， 如果还是失败， 则记录失败文档
             if failed_docs:
                 logger.info(f"构建知识图谱失败的文档：{len(failed_docs)}个")
                 pipeline.set_docs(failed_docs)
+                retry_graph_metrics = {}
                 failed_docs = pipeline.build_graph(
                     lang=Lang.CH,
                     batch_size=8,
                     max_workers=5,
                     triple_instructions=applied_prompts,
+                    perf_metrics=retry_graph_metrics,
+                    joint_extraction=joint_extraction,
+                    table_extraction=table_extraction,
                 )
+                metrics["retry_graph_build"] = retry_graph_metrics
+            metrics["remaining_failed_chunk_count"] = len(failed_docs)
 
             relations_path = os.path.join(
                 pipeline.work_dir,
@@ -239,7 +279,7 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 ]
                 write_jsonl_to_file(serializable_docs, relations_path)
 
-            return {"embedding_seconds": embedding_seconds}
+            return metrics
 
         try:
             metrics = await asyncio.to_thread(_do_ingest)
@@ -271,6 +311,8 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                     f"confirm_wait_sec(解析完成到开始入库的等待,manual模式含人工确认间隔,auto模式≈0)={_t_ingest0 - _lv_parse_done:.1f}, "
                     f"ingest_sec(入库阶段:文本embedding+向量写入+知识图谱构建)={_t_now - _t_ingest0:.1f}"
                 )
+            metrics["ingest_total_seconds"] = round(time.perf_counter() - ingest_started, 3)
+            logger.info("[PERF] ingest file={} knowledge={} metrics={}", filename, knowledge_name, metrics)
             _progress_file_done(
                 progress_id,
                 filename=filename,

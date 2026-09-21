@@ -1,0 +1,135 @@
+"""Generic one-call contract for the three existing graph relation categories.
+
+This module deliberately contains no document-type, domain-term, or keyword
+routing rules. It validates output structure only; semantic quality is measured
+with audits rather than encoded as brittle application rules.
+"""
+
+import json
+from typing import Optional, Tuple
+
+
+CATEGORIES = ("entity_relations", "event_entity_relations", "event_relations")
+EVENT_RELATIONS = ("在之前", "在之后", "同时", "因为", "结果")
+
+
+def build_prompt(text: str) -> str:
+    return (
+        "根据下方原文一次抽取三类知识图谱关系，并只返回符合 JSON Schema 的 JSON 对象。"
+        "对象必须包含 entity_relations、event_entity_relations、event_relations 三个数组。"
+        "请独立完成三类抽取，不要因为某项事实已经写入实体关系就省略事件类。"
+        "第一，提取原文明确表达的实体事实。"
+        "第二，只把原文明确发生或将要发生的动作、过程或状态变化作为事件，并列出参与实体；"
+        "定义、属性、能力、分类、引用和一般性静态陈述应保留为实体事实，不要改写成事件。"
+        "第三，只在原文明确信息支持时提取事件之间的时间或因果联系；"
+        "不能仅凭段落排列、代码排列、表格列顺序、并列、类比或共同出现推断事件关系。"
+        "事件关系只使用：在之前、在之后、同时、因为、结果。"
+        "方向必须满足：A在之前B表示A先发生；A在之后B表示A后发生；A同时B表示两者同时发生；"
+        "A因为B表示B导致A；A结果B表示A导致B。"
+        "event_relations 中的头事件和尾事件必须使用 event_entity_relations 中已经列出的同名事件。"
+        "事件可做简洁归纳，但要保留重要主体、条件、否定和不确定性。"
+        "三类结果都要尽量完整，但不能为了填满数组而编造；确实没有对应内容时才使用空数组。"
+        "不要输出解释、Markdown 或 JSON 之外的文字。\n原文：\n" + text
+    )
+
+
+def json_schema() -> dict:
+    def obj(properties: dict) -> dict:
+        return {"type": "object", "properties": properties,
+                "required": list(properties), "additionalProperties": False}
+
+    string = {"type": "string"}
+    return obj({
+        "entity_relations": {"type": "array", "items": obj({
+            "头实体": string, "关系": string, "尾实体": string,
+        })},
+        "event_entity_relations": {"type": "array", "items": obj({
+            "事件": string, "实体": {"type": "array", "items": string},
+        })},
+        "event_relations": {"type": "array", "items": obj({
+            "头事件": string,
+            "关系": {"type": "string", "enum": list(EVENT_RELATIONS)},
+            "尾事件": string,
+        })},
+    })
+
+
+def _nonempty_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def parse_response(response: str) -> Tuple[Optional[dict], str, dict]:
+    """Validate structure, merge duplicate participation, and deduplicate edges."""
+    dropped = {category: {} for category in CATEGORIES}
+    if not isinstance(response, str) or not response.strip():
+        return None, "empty_response", dropped
+    try:
+        data = json.loads(response)
+    except (json.JSONDecodeError, TypeError):
+        return None, "invalid_json", dropped
+    if not isinstance(data, dict) or set(data) != set(CATEGORIES):
+        return None, "invalid_categories", dropped
+    if any(not isinstance(data[category], list) for category in CATEGORIES):
+        return None, "category_not_list", dropped
+
+    cleaned = {category: [] for category in CATEGORIES}
+    specifications = {
+        "entity_relations": ("头实体", "关系", "尾实体"),
+        "event_relations": ("头事件", "关系", "尾事件"),
+    }
+    for category, fields in specifications.items():
+        seen = set()
+        for item in data[category]:
+            if (not isinstance(item, dict) or set(item) != set(fields)
+                    or any(not _nonempty_string(item[field]) for field in fields)):
+                dropped[category]["invalid_item"] = dropped[category].get("invalid_item", 0) + 1
+                continue
+            if item[fields[0]].strip() == item[fields[2]].strip():
+                dropped[category]["self_loop"] = dropped[category].get("self_loop", 0) + 1
+                continue
+            if category == "event_relations" and item["关系"] not in EVENT_RELATIONS:
+                dropped[category]["invalid_relation"] = dropped[category].get(
+                    "invalid_relation", 0) + 1
+                continue
+            key = tuple(item[field].strip() for field in fields)
+            if key in seen:
+                dropped[category]["duplicate"] = dropped[category].get("duplicate", 0) + 1
+                continue
+            seen.add(key)
+            cleaned[category].append({field: item[field].strip() for field in fields})
+
+    participation = {}
+    for item in data["event_entity_relations"]:
+        if (not isinstance(item, dict) or set(item) != {"事件", "实体"}
+                or not _nonempty_string(item.get("事件"))
+                or not isinstance(item.get("实体"), list)
+                or not item["实体"]
+                or any(not _nonempty_string(entity) for entity in item["实体"])):
+            category = "event_entity_relations"
+            dropped[category]["invalid_item"] = dropped[category].get("invalid_item", 0) + 1
+            continue
+        event = item["事件"].strip()
+        entities = participation.setdefault(event, [])
+        for entity in item["实体"]:
+            entity = entity.strip()
+            if entity not in entities:
+                entities.append(entity)
+            else:
+                category = "event_entity_relations"
+                dropped[category]["duplicate_entity"] = dropped[category].get(
+                    "duplicate_entity", 0) + 1
+    cleaned["event_entity_relations"] = [
+        {"事件": event, "实体": entities} for event, entities in participation.items()
+    ]
+    declared_events = set(participation)
+    linked_event_relations = []
+    for item in cleaned["event_relations"]:
+        if item["头事件"] not in declared_events or item["尾事件"] not in declared_events:
+            category = "event_relations"
+            dropped[category]["event_not_declared"] = dropped[category].get(
+                "event_not_declared", 0) + 1
+            continue
+        linked_event_relations.append(item)
+    cleaned["event_relations"] = linked_event_relations
+    reason = "ok" if any(cleaned.values()) else "all_categories_empty"
+    return cleaned, reason, dropped
