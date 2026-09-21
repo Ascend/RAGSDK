@@ -21,5 +21,14 @@ See the Mulan PSL v2 for more details.
 
 __all__ = ["GraphRAGPipeline", "GraphEvaluator"]
 
-from .graphrag_pipeline import GraphRAGPipeline
-from .graph_evaluator import GraphEvaluator
+
+def __getattr__(name):
+    # Importing a lightweight submodule such as relation_extraction should not
+    # eagerly load the whole pipeline (including PDF/OCR/Paddle native modules).
+    if name == "GraphRAGPipeline":
+        from .graphrag_pipeline import GraphRAGPipeline
+        return GraphRAGPipeline
+    if name == "GraphEvaluator":
+        from .graph_evaluator import GraphEvaluator
+        return GraphEvaluator
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

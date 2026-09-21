@@ -90,6 +90,8 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         "skipped": False,
         "force_reprocess": force_reprocess,
     }
+    parse_started = time.perf_counter()
+    parse_metrics = {}
     try:
         _progress_step(
             progress_id,
@@ -99,6 +101,7 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         )
         # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
         original_path = file_path
+        stage_started = time.perf_counter()
         if preprocessed_md:
             logger.info(f"[_parse_file_from_disk] use preprocessed markdown: "
                         f"original={file_path}, md={preprocessed_md}")
@@ -110,6 +113,9 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
             if _lv_start_ts is not None:
                 result["lv_e2e_start_ts"] = _lv_start_ts
                 result["lv_parse_done_ts"] = time.time()  # 解析阶段（含LV分段+VLM描述）完成时刻
+        parse_metrics["multimodal_preprocess_seconds"] = round(
+            time.perf_counter() - stage_started, 3,
+        )
         file_obj = Path(file_path)
         # 判断是否为多模态转换生成的 md（pdf/pptx/docx/xls/xlsx/图片/音频 → {stem}.md）：
         # 是则切分参数使用「通用文档」组（与界面默认分组对齐），直接上传的 .md 仍用 Markdown 组
@@ -121,6 +127,7 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         # 4. 加载并切分文档（视频分支跳过，docs 已就绪）
         #    _load_and_split_documents 是同步阻塞操作，用 to_thread 避免阻塞事件循环
         if docs is None:
+            stage_started = time.perf_counter()
             _progress_step(
                 progress_id,
                 stage="解析切分",
@@ -128,6 +135,9 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
                 message=f"正在加载并切分文档：{filename}",
             )
             docs = await asyncio.to_thread(_load_and_split_documents, file_obj, converted_md)
+            parse_metrics["load_and_split_seconds"] = round(
+                time.perf_counter() - stage_started, 3,
+            )
 
         _annotate_media_documents(docs, original_path)
 
@@ -141,7 +151,13 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
             current_file=filename,
             message=f"正在整理文本片段：{filename}",
         )
+        stage_started = time.perf_counter()
         texts, meta_data = _prepare_texts_and_metadata(docs)
+        parse_metrics["prepare_ingest_data_seconds"] = round(
+            time.perf_counter() - stage_started, 3,
+        )
+        parse_metrics["chunk_count"] = len(docs)
+        parse_metrics["text_character_count"] = sum(len(text) for text in texts)
         if not texts:
             result["error_info"] = "解析失败: 文件未产生有效文本片段，请检查文件内容"
             return result
@@ -178,6 +194,10 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         logger.exception(f"parse stage failed for {filename}: {e}")
         result["error_info"] = f"解析失败: {e}"
         return result
+    finally:
+        parse_metrics["parse_total_seconds"] = round(time.perf_counter() - parse_started, 3)
+        result["metrics"] = parse_metrics
+        logger.info("[PERF] parse file={} metrics={}", filename, parse_metrics)
 
 
 async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
