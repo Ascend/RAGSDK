@@ -11,9 +11,25 @@ from typing import Optional, Tuple
 
 CATEGORIES = ("entity_relations", "event_entity_relations", "event_relations")
 EVENT_RELATIONS = ("在之前", "在之后", "同时", "因为", "结果")
+EVENT_RELATIONS_EN = ("before", "after", "at the same time", "because", "as a result")
 
 
-def build_prompt(text: str) -> str:
+def build_prompt(text: str, chinese: bool = True) -> str:
+    if not chinese:
+        return (
+            "Extract all three knowledge-graph relation categories from the passage in one request "
+            "and return only a JSON object matching the supplied JSON Schema. The object must contain "
+            "entity_relations, event_entity_relations, and event_relations arrays. Extract explicit "
+            "entity facts; explicit actions, processes, or state changes with their participating "
+            "entities; and temporal or causal links that the passage explicitly states between events. "
+            "Definitions, attributes, capabilities, classifications, and citations are entity facts, "
+            "not events. Do not infer event links from paragraph order, code order, table columns, "
+            "co-occurrence, or common knowledge. Event relations may only be before, after, "
+            "at the same time, because, or as a result. Head and Tail events must exactly match events "
+            "already declared in event_entity_relations. Preserve important subjects, conditions, "
+            "negation, and uncertainty. Use empty arrays only when the passage truly has no supported "
+            "items. Do not invent facts or output explanations or Markdown.\nPassage:\n" + text
+        )
     return (
         "根据下方原文一次抽取三类知识图谱关系，并只返回符合 JSON Schema 的 JSON 对象。"
         "对象必须包含 entity_relations、event_entity_relations、event_relations 三个数组。"
@@ -33,23 +49,30 @@ def build_prompt(text: str) -> str:
     )
 
 
-def json_schema() -> dict:
+def json_schema(chinese: bool = True) -> dict:
     def obj(properties: dict) -> dict:
         return {"type": "object", "properties": properties,
                 "required": list(properties), "additionalProperties": False}
 
     string = {"type": "string"}
+    entity_fields = (("头实体", "关系", "尾实体") if chinese
+                     else ("Head", "Relation", "Tail"))
+    event_entity_fields = (("事件", "实体") if chinese else ("Event", "Entity"))
+    event_fields = (("头事件", "关系", "尾事件") if chinese
+                    else ("Head", "Relation", "Tail"))
+    event_relations = EVENT_RELATIONS if chinese else EVENT_RELATIONS_EN
     return obj({
         "entity_relations": {"type": "array", "items": obj({
-            "头实体": string, "关系": string, "尾实体": string,
+            entity_fields[0]: string, entity_fields[1]: string, entity_fields[2]: string,
         })},
         "event_entity_relations": {"type": "array", "items": obj({
-            "事件": string, "实体": {"type": "array", "items": string},
+            event_entity_fields[0]: string,
+            event_entity_fields[1]: {"type": "array", "items": string},
         })},
         "event_relations": {"type": "array", "items": obj({
-            "头事件": string,
-            "关系": {"type": "string", "enum": list(EVENT_RELATIONS)},
-            "尾事件": string,
+            event_fields[0]: string,
+            event_fields[1]: {"type": "string", "enum": list(event_relations)},
+            event_fields[2]: string,
         })},
     })
 
@@ -58,7 +81,7 @@ def _nonempty_string(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def parse_response(response: str) -> Tuple[Optional[dict], str, dict]:
+def parse_response(response: str, chinese: bool = True) -> Tuple[Optional[dict], str, dict]:
     """Validate structure, merge duplicate participation, and deduplicate edges."""
     dropped = {category: {} for category in CATEGORIES}
     if not isinstance(response, str) or not response.strip():
@@ -73,10 +96,14 @@ def parse_response(response: str) -> Tuple[Optional[dict], str, dict]:
         return None, "category_not_list", dropped
 
     cleaned = {category: [] for category in CATEGORIES}
-    specifications = {
+    specifications = ({
         "entity_relations": ("头实体", "关系", "尾实体"),
         "event_relations": ("头事件", "关系", "尾事件"),
-    }
+    } if chinese else {
+        "entity_relations": ("Head", "Relation", "Tail"),
+        "event_relations": ("Head", "Relation", "Tail"),
+    })
+    allowed_event_relations = EVENT_RELATIONS if chinese else EVENT_RELATIONS_EN
     for category, fields in specifications.items():
         seen = set()
         for item in data[category]:
@@ -87,7 +114,8 @@ def parse_response(response: str) -> Tuple[Optional[dict], str, dict]:
             if item[fields[0]].strip() == item[fields[2]].strip():
                 dropped[category]["self_loop"] = dropped[category].get("self_loop", 0) + 1
                 continue
-            if category == "event_relations" and item["关系"] not in EVENT_RELATIONS:
+            if (category == "event_relations"
+                    and item[fields[1]] not in allowed_event_relations):
                 dropped[category]["invalid_relation"] = dropped[category].get(
                     "invalid_relation", 0) + 1
                 continue
@@ -98,19 +126,20 @@ def parse_response(response: str) -> Tuple[Optional[dict], str, dict]:
             seen.add(key)
             cleaned[category].append({field: item[field].strip() for field in fields})
 
+    event_key, entity_key = ("事件", "实体") if chinese else ("Event", "Entity")
     participation = {}
     for item in data["event_entity_relations"]:
-        if (not isinstance(item, dict) or set(item) != {"事件", "实体"}
-                or not _nonempty_string(item.get("事件"))
-                or not isinstance(item.get("实体"), list)
-                or not item["实体"]
-                or any(not _nonempty_string(entity) for entity in item["实体"])):
+        if (not isinstance(item, dict) or set(item) != {event_key, entity_key}
+                or not _nonempty_string(item.get(event_key))
+                or not isinstance(item.get(entity_key), list)
+                or not item[entity_key]
+                or any(not _nonempty_string(entity) for entity in item[entity_key])):
             category = "event_entity_relations"
             dropped[category]["invalid_item"] = dropped[category].get("invalid_item", 0) + 1
             continue
-        event = item["事件"].strip()
+        event = item[event_key].strip()
         entities = participation.setdefault(event, [])
-        for entity in item["实体"]:
+        for entity in item[entity_key]:
             entity = entity.strip()
             if entity not in entities:
                 entities.append(entity)
@@ -119,12 +148,13 @@ def parse_response(response: str) -> Tuple[Optional[dict], str, dict]:
                 dropped[category]["duplicate_entity"] = dropped[category].get(
                     "duplicate_entity", 0) + 1
     cleaned["event_entity_relations"] = [
-        {"事件": event, "实体": entities} for event, entities in participation.items()
+        {event_key: event, entity_key: entities} for event, entities in participation.items()
     ]
     declared_events = set(participation)
     linked_event_relations = []
+    event_fields = specifications["event_relations"]
     for item in cleaned["event_relations"]:
-        if item["头事件"] not in declared_events or item["尾事件"] not in declared_events:
+        if item[event_fields[0]] not in declared_events or item[event_fields[2]] not in declared_events:
             category = "event_relations"
             dropped[category]["event_not_declared"] = dropped[category].get(
                 "event_not_declared", 0) + 1

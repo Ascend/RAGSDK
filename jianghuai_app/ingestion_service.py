@@ -233,12 +233,13 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             extraction_mode = os.environ.get(
                 "GRAPH_EXTRACTION_MODE", default_extraction_mode,
             ).lower()
-            if extraction_mode not in ("legacy", "joint", "table_generic", "table_joint_guarded"):
+            if extraction_mode not in ("legacy", "table_joint_guarded"):
                 logger.warning("[图谱抽取模式] 未知模式 {}，使用 {}",
                                extraction_mode, default_extraction_mode)
                 extraction_mode = default_extraction_mode
-            joint_extraction = extraction_mode in ("joint", "table_joint_guarded")
-            table_extraction = extraction_mode in ("table_generic", "table_joint_guarded")
+            use_optimized_extraction = extraction_mode == "table_joint_guarded"
+            joint_extraction = use_optimized_extraction
+            table_extraction = use_optimized_extraction
             logger.info("[图谱抽取模式] {}", extraction_mode)
             graph_metrics = {}
             failed_docs = pipeline.build_graph(

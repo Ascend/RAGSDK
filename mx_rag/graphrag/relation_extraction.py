@@ -42,9 +42,6 @@ from mx_rag.graphrag.utils.json_util import (
 )
 from mx_rag.llm import Text2TextLLM
 from mx_rag.generic_table_extraction import extract_generic_table
-from mx_rag.joint_extraction_contract import (build_joint_prompt, parse_joint_response_with_reason,
-                                               joint_json_schema, validate_joint_quality,
-                                               validate_joint_grounding)
 from mx_rag.joint_extraction_structured import (
     build_prompt as build_structured_joint_prompt,
     json_schema as structured_joint_json_schema,
@@ -325,25 +322,19 @@ class LLMRelationExtractor:
         return None
 
     def _joint_prompt(self, text: str) -> str:
-        if self.language == Lang.CH:
-            return build_structured_joint_prompt(text)
-        return build_joint_prompt(self.user_prompts, text, self.language == Lang.CH)
+        return build_structured_joint_prompt(text, chinese=self.language == Lang.CH)
 
     def _parse_joint_response_with_reason(self, response: str) -> Tuple[Optional[dict], str]:
-        if self.language == Lang.CH:
-            data, reason, _ = parse_structured_joint_response(response)
-            return data, reason
-        return parse_joint_response_with_reason(response, self.language == Lang.CH)
+        data, reason, _ = parse_structured_joint_response(
+            response, chinese=self.language == Lang.CH,
+        )
+        return data, reason
 
     def _joint_response_format(self) -> dict:
-        schema = (structured_joint_json_schema() if self.language == Lang.CH
-                  else joint_json_schema(chinese=False))
+        schema = structured_joint_json_schema(chinese=self.language == Lang.CH)
         return {"type": "json_schema", "json_schema": {
             "name": "joint_graph", "strict": True, "schema": schema,
         }}
-
-    def _parse_joint_response(self, response: str) -> Optional[dict]:
-        return self._parse_joint_response_with_reason(response)[0]
 
     def _extract_legacy_document(self, doc: Document) -> Optional[dict]:
         outputs = {}
@@ -378,14 +369,6 @@ class LLMRelationExtractor:
             response_format=self._joint_response_format(),
         )
         data, reason = self._parse_joint_response_with_reason(response)
-        if data is not None and self.language != Lang.CH:
-            reason = validate_joint_quality(data, self.language == Lang.CH)
-            if reason != "ok":
-                data = None
-        if data is not None and self.language != Lang.CH:
-            reason = validate_joint_grounding(data, doc.page_content, self.language == Lang.CH)
-            if reason != "ok":
-                data = None
         with self._metrics_lock:
             self._joint_completed_count += 1
             if data is None:
@@ -413,7 +396,7 @@ class LLMRelationExtractor:
             "llm_output_entity_entity": response,
             "llm_output_event_entity": response,
             "llm_output_event_event": response,
-            "extraction_method": "joint_structured" if self.language == Lang.CH else "joint",
+            "extraction_method": "joint_structured",
         }
 
     def _query_joint(self, docs: List[Document], on_document_complete=None):
@@ -453,6 +436,7 @@ class LLMRelationExtractor:
         for index, doc in enumerate(docs):
             result = extract_generic_table(
                 doc.page_content, doc.metadata["source"], doc.metadata,
+                chinese=self.language == Lang.CH,
             )
             if result is None:
                 llm_docs.append(doc)
@@ -502,7 +486,7 @@ class LLMRelationExtractor:
             self, docs: List[Document],
             on_document_complete: Optional[Callable[[dict], None]] = None,
     ) -> Tuple[List[dict], List[Document]]:
-        if self.table_extraction and self.language == Lang.CH:
+        if self.table_extraction:
             return self._query_generic_table(docs, on_document_complete)
         return self._query_standard(docs, on_document_complete)
 

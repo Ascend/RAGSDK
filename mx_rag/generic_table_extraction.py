@@ -32,7 +32,8 @@ def _is_separator(cells: list[str]) -> bool:
 
 
 def extract_generic_table(text: str, file_id: str,
-                          source_metadata: Optional[dict] = None) -> Optional[dict]:
+                          source_metadata: Optional[dict] = None,
+                          chinese: bool = True) -> Optional[dict]:
     """Extract an unambiguous table without interpreting any header wording."""
     if not isinstance(text, str) or not text.strip() or not isinstance(file_id, str):
         return None
@@ -82,6 +83,9 @@ def extract_generic_table(text: str, file_id: str,
         "rows": [],
     }
     relations = []
+    head_key, relation_key, tail_key = (("头实体", "关系", "尾实体") if chinese
+                                        else ("Head", "Relation", "Tail"))
+    section_relation = "所属章节" if chinese else "belongs to section"
     # Keep section context as ordinary graph facts.  This is deliberately
     # based only on Markdown structure: no document names, header vocabulary,
     # or business-specific labels are interpreted here.
@@ -89,26 +93,33 @@ def extract_generic_table(text: str, file_id: str,
     for row_index, row in enumerate(rows, start=1):
         preview = " / ".join(value[:40] for value in row if value)[:90]
         section_context = " > ".join(section_headings)
-        section_prefix = f"（章节：{section_context}）" if section_context else ""
+        if chinese:
+            section_prefix = f"（章节：{section_context}）" if section_context else ""
+            record = f"表格记录{section_prefix}：{preview} [{table_id}:行{row_index}]"
+        else:
+            section_prefix = f" (section: {section_context})" if section_context else ""
+            record = f"Table record{section_prefix}: {preview} [{table_id}:row{row_index}]"
         # Put structural context in the record node itself.  Every projected
         # cell triple then remains independently retrievable by both its
         # section and its row values; retrieval does not have to discover and
         # join a separate section edge before it can disambiguate equal row
         # numbers from different tables.
-        record = f"表格记录{section_prefix}：{preview} [{table_id}:行{row_index}]"
         cells = []
         for column_index, (column_name, value) in enumerate(zip(header, row), start=1):
             cells.append({"column_index": column_index, "header": column_name,
                           "value": value})
             if not value:
                 continue
-            relation = column_name or f"列{column_index}"
+            relation = column_name or (f"列{column_index}" if chinese else f"column {column_index}")
             # The graph is a DiGraph: role- and index-qualified tails prevent
             # different columns with the same value from overwriting an edge.
-            tail = f"列{column_index} {relation}：{value}"
-            relations.append({"头实体": record, "关系": relation, "尾实体": tail})
+            tail = ((f"列{column_index} {relation}：{value}") if chinese
+                    else f"column {column_index} {relation}: {value}")
+            relations.append({head_key: record, relation_key: relation, tail_key: tail})
         for heading in section_headings:
-            relations.append({"头实体": record, "关系": "所属章节", "尾实体": heading})
+            relations.append({
+                head_key: record, relation_key: section_relation, tail_key: heading,
+            })
         structure["rows"].append({"row_index": row_index, "record_node": record,
                                   "cells": cells})
     return {

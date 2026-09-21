@@ -180,6 +180,35 @@ class TestLLMRelationExtractor(unittest.TestCase):
         self.assertEqual(results[0]["event_relations"], [])
         self.assertEqual(extractor.metrics["joint_success_count"], 1)
 
+    def test_english_joint_query_uses_one_call_and_english_fields(self):
+        self.mock_llm.chat.return_value = json.dumps({
+            "entity_relations": [
+                {"Head": "Alice", "Relation": "joins", "Tail": "the team"},
+            ],
+            "event_entity_relations": [
+                {"Event": "Alice joins the team.", "Entity": ["Alice", "the team"]},
+            ],
+            "event_relations": [],
+        })
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.EN, max_workers=1, joint_extraction=True,
+        )
+        docs = [Document(
+            page_content="Alice joins the team.", metadata={"source": "english.pdf"},
+        )]
+
+        results, failed = extractor.query(docs)
+
+        self.assertEqual(failed, [])
+        self.assertEqual(self.mock_llm.chat.call_count, 1)
+        self.assertEqual(results[0]["entity_relations"][0]["Head"], "Alice")
+        self.assertEqual(results[0]["event_entity_relations"][0]["Entity"],
+                         ["Alice", "the team"])
+        schema = self.mock_llm.chat.call_args.kwargs["response_format"]["json_schema"]["schema"]
+        properties = schema["properties"]["entity_relations"]["items"]["properties"]
+        self.assertEqual(set(properties), {"Head", "Relation", "Tail"})
+        self.assertEqual(extractor.metrics["joint_success_count"], 1)
+
     def test_joint_invalid_result_falls_back_for_one_chunk(self):
         self.mock_llm.chat.return_value = '{"entity_relations": []}'
         extractor = LLMRelationExtractor(
@@ -343,6 +372,24 @@ class TestLLMRelationExtractor(unittest.TestCase):
         self.assertIn("列5 理论输出：Y=12", {r["尾实体"] for r in results[0]["entity_relations"]})
         self.assertIn("列6 实际输出：Y=10", {r["尾实体"] for r in results[0]["entity_relations"]})
 
+    def test_english_generic_table_skips_llm_and_uses_english_fields(self):
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.EN, max_workers=1,
+            table_extraction=True, joint_extraction=True,
+        )
+        table = Document(
+            page_content="| Name | Result |\n| --- | --- |\n| Case 1 | PASS |",
+            metadata={"source": "english.xlsx"},
+        )
+
+        results, failed = extractor.query([table])
+
+        self.assertEqual(failed, [])
+        self.mock_llm.chat.assert_not_called()
+        self.assertEqual(results[0]["extraction_method"], "generic_table")
+        self.assertEqual(set(results[0]["entity_relations"][0]),
+                         {"Head", "Relation", "Tail"})
+
     def test_generic_table_keeps_uncertain_chunk_on_legacy_path(self):
         extractor = LLMRelationExtractor(
             self.mock_llm, "<pad>", Lang.CH, max_workers=1, table_extraction=True,
@@ -427,8 +474,11 @@ class TestLLMRelationExtractor(unittest.TestCase):
         "event_relation": "extract event relations en"
     })
     def test_init_english_default_template(self):
-        extractor = LLMRelationExtractor(self.mock_llm, "<pad>", Lang.EN)
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.EN, joint_extraction=True,
+        )
         self.assertEqual(extractor.language, Lang.EN)
+        self.assertTrue(extractor.joint_extraction)
 
     @patch('mx_rag.graphrag.relation_extraction.generate_relations_cn')
     def test_process_relations_chinese(self, mock_generate_cn):

@@ -67,6 +67,32 @@ class TestJointExtractionStructured(unittest.TestCase):
         schema = json_schema()
         self.assertEqual(set(schema["required"]), set(CATEGORIES))
 
+    def test_english_uses_the_same_structured_contract(self):
+        response = {
+            "entity_relations": [
+                {"Head": "controller", "Relation": "closes", "Tail": "valve"},
+            ],
+            "event_entity_relations": [
+                {"Event": "The controller closes the valve", "Entity": ["controller", "valve"]},
+                {"Event": "The system raises an alarm", "Entity": ["system"]},
+            ],
+            "event_relations": [{
+                "Head": "The controller closes the valve",
+                "Relation": "before",
+                "Tail": "The system raises an alarm",
+            }],
+        }
+        parsed, reason, dropped = parse_response(json.dumps(response), chinese=False)
+
+        self.assertEqual(reason, "ok")
+        self.assertEqual(parsed, response)
+        self.assertFalse(any(dropped.values()))
+        self.assertIn("all three knowledge-graph relation categories",
+                      build_prompt("source text", chinese=False))
+        schema = json_schema(chinese=False)
+        entity_properties = schema["properties"]["entity_relations"]["items"]["properties"]
+        self.assertEqual(set(entity_properties), {"Head", "Relation", "Tail"})
+
 
 if __name__ == "__main__":
     unittest.main()

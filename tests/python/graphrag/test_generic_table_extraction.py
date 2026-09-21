@@ -14,6 +14,17 @@ TABLE = (
 
 
 class TestGenericTableExtraction(unittest.TestCase):
+    def test_english_table_uses_english_graph_fields(self):
+        result = extract_generic_table(
+            "| Name | Result |\n| --- | --- |\n| Case 1 | PASS |",
+            "report.xlsx",
+            chinese=False,
+        )
+
+        self.assertIsNotNone(result)
+        self.assertEqual(set(result["entity_relations"][0]), {"Head", "Relation", "Tail"})
+        self.assertIn("Table record", result["entity_relations"][0]["Head"])
+
     def test_preserves_grid_and_duplicate_headers_without_domain_rules(self):
         result = extract_generic_table(TABLE, "file.xlsx", {"sheet": "Sheet1"})
 
