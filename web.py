@@ -2518,116 +2518,12 @@ with st.sidebar:
                 st.session_state.pop("_init_config", None)
                 st.rerun()
 
-        # ===== 视频解析服务配置（VideoRAG）=====
-        # 视频文件走独立 VideoRAG 服务：后端调用 {service_url}/video_summarize，
-        # 服务内部可结合 VLM/ASR 完成抽帧、理解、转写和分段摘要。
-        st.divider()
-        st.caption("视频解析（VideoRAG）— 负责视频分段解析，后端调用 /video_summarize 后将结果入库")
-        video_configs = st.session_state.get("video_configs") or []
-        video_cfg = video_configs[0] if video_configs and isinstance(video_configs[0], dict) else {}
-        video_url = st.text_input(
-            "VideoRAG 服务URL",
-            value=video_cfg.get("service_url", ""),
-            key=f"video_url_{_cfg_ver}",
-        )
-        vc1, vc2 = st.columns(2)
-        with vc1:
-            video_base_timeout = st.number_input(
-                "base_timeout(秒)", 1, 7200,
-                value=int(video_cfg.get("base_timeout", 300)),
-                key=f"video_base_timeout_{_cfg_ver}",
-            )
-            video_max_timeout = st.number_input(
-                "max_timeout(秒)", 1, 14400,
-                value=int(video_cfg.get("max_timeout", 3600)),
-                key=f"video_max_timeout_{_cfg_ver}",
-            )
-            video_segment_interval = st.number_input(
-                "segment_interval(秒)", 1.0, 3600.0,
-                value=float(video_cfg.get("segment_interval", 60.0)),
-                key=f"video_segment_interval_{_cfg_ver}",
-            )
-        with vc2:
-            video_per_mb_timeout = st.number_input(
-                "per_mb_timeout(秒/MB)", 0.0, 60.0,
-                value=float(video_cfg.get("per_mb_timeout", 0.5)),
-                key=f"video_per_mb_timeout_{_cfg_ver}",
-            )
-            video_max_retries = st.number_input(
-                "max_retries", 0, 10,
-                value=int(video_cfg.get("max_retries", 2)),
-                key=f"video_max_retries_{_cfg_ver}",
-            )
-            video_sample_fps = st.number_input(
-                "sample_fps", 0.1, 30.0,
-                value=float(video_cfg.get("sample_fps", 1.0)),
-                key=f"video_sample_fps_{_cfg_ver}",
-            )
-        video_retry_delay = st.number_input(
-            "retry_delay(秒)", 0.0, 120.0,
-            value=float(video_cfg.get("retry_delay", 5.0)),
-            key=f"video_retry_delay_{_cfg_ver}",
-        )
-        path_mapping = video_cfg.get("path_mapping", {}) if isinstance(video_cfg.get("path_mapping", {}), dict) else {}
-        vp1, vp2 = st.columns(2)
-        with vp1:
-            video_local_prefix = st.text_input(
-                "local_prefix",
-                value=path_mapping.get("local_prefix", "/home/data/files"),
-                key=f"video_local_prefix_{_cfg_ver}",
-            )
-        with vp2:
-            video_remote_prefix = st.text_input(
-                "remote_prefix",
-                value=path_mapping.get("remote_prefix", "/home/data/files"),
-                key=f"video_remote_prefix_{_cfg_ver}",
-            )
-
-        col_s3v, col_r3v = st.columns(2)
-        with col_s3v:
-            if st.button("保存视频配置", key="save_video", use_container_width=True):
-                video_data = []
-                if video_url.strip():
-                    video_data.append({
-                        "service_url": _normalize_service_url(video_url, ""),
-                        "base_timeout": video_base_timeout,
-                        "per_mb_timeout": video_per_mb_timeout,
-                        "max_timeout": video_max_timeout,
-                        "max_retries": video_max_retries,
-                        "retry_delay": video_retry_delay,
-                        "segment_interval": video_segment_interval,
-                        "sample_fps": video_sample_fps,
-                        "path_mapping": {
-                            "local_prefix": video_local_prefix.strip(),
-                            "remote_prefix": video_remote_prefix.strip(),
-                        },
-                    })
-                resp = request("POST", "/update_config",
-                               json={"section": "video", "data": video_data}, timeout=30)
-                if resp and resp.status_code < 300:
-                    st.session_state["video_configs"] = video_data
-                    _invalidate_runtime_config_cache()
-                    st.success("视频解析配置已保存并生效")
-                elif resp:
-                    st.error(f"保存失败: {resp.text[:200]}")
-        with col_r3v:
-            if st.button("清空视频配置", key="reset_video", use_container_width=True):
-                resp = request("POST", "/update_config", json={"section": "video", "data": []}, timeout=30)
-                if resp and resp.status_code < 300:
-                    st.session_state["video_configs"] = []
-                    st.session_state.pop("_init_config", None)
-                    _invalidate_runtime_config_cache()
-                    st.success("视频解析配置已清空")
-                    st.rerun()
-                elif resp:
-                    st.error(f"清空失败: {resp.text[:200]}")
-
         # ===== 长视频理解服务配置（LV-Service，KTS 语义分段）=====
-        # 配置 service_url 即接管全部视频格式（旧 VideoRAG 分支废弃保留为应急回退）；
-        # 清空 service_url 即回退旧分支，无 enabled 开关。shared_root 为 RAG 与
-        # LV-Service 的共享根目录（同机为本地目录，跨机为 NFS 挂载点）。
+        # 配置 service_url 即接管全部视频格式（旧 VideoRAG 分支已从界面移除，
+        # 后端分支保留为应急回退）；清空 service_url 即回退旧分支，无 enabled 开关。
+        # shared_root 为 RAG 与 LV-Service 的共享根目录（同机为本地目录，跨机为 NFS 挂载点）。
         st.divider()
-        st.caption("长视频理解（LV-Service）— KTS 语义分段；配置 service_url 即接管全部视频（优先于 VideoRAG）")
+        st.caption("长视频理解（LV-Service）— KTS 语义分段；配置 service_url 即接管全部视频")
         lv = st.session_state.get("long_video_config", {})
         lv_url = st.text_input(
             "LV-Service 服务URL",
