@@ -188,18 +188,9 @@ class MilvusDocstore(Docstore):
         Returns:
 
         """
-        try:
-            res = self.client.delete(collection_name=self.collection_name, filter=f"document_id == {document_id}")
-            if self._auto_flush:
-                self.flush()
-            if isinstance(res, dict):
-                return res.get("delete_count")
-            if isinstance(res, list):
-                return res
-            return []
-        except Exception as e:
-            logger.debug(f"MilvusDocstore delete by filter failed, fallback to ids: {e}")
-
+        # The vector store needs the chunk IDs to remove the corresponding vectors.
+        # Milvus filter-delete returns a delete count, not the deleted IDs, so query
+        # IDs first and delete by ID to preserve the Docstore.delete contract.
         res = self.client.query(
             collection_name=self.collection_name,
             filter=f"document_id == {document_id}",
@@ -326,7 +317,7 @@ class MilvusDocstore(Docstore):
             # 建集合时直接报 MilvusException: unknown tokenizer type: 'chinese'。
             # jieba 同为中文分词器，milvus-lite 与完整版 Milvus 均支持，检索行为等价。
             analyzer_params_built_in = {
-                "type": "jieba",
+                "tokenizer": "jieba",
                 "filter": ["cnalphanumonly"],
             }
             schema.add_field(field_name="page_content", datatype=DataType.VARCHAR, max_length=60 * KB,

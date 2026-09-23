@@ -44,11 +44,25 @@ _VIDEO_SEGMENTS: Dict[str, dict] = {}
 def _annotate_image_evidence(docs: list) -> None:
     """Attach image provenance to chunks containing a preserved evidence block."""
     for doc in docs:
-        match = _IMAGE_REFERENCE_RE.search(doc.page_content or "")
+        content = doc.page_content or ""
+        match = _IMAGE_REFERENCE_RE.search(content)
+        reference = match.group(1).strip() if match else ""
         if not match:
+            # Raw MinerU output may still contain a real Markdown image link
+            # when caption merging is disabled or uses append mode.
+            markdown_match = _IMAGE_MARKDOWN_RE.search(content)
+            if markdown_match:
+                candidate = markdown_match.group(2).strip()
+                normalized = candidate.split("?", 1)[0].split("#", 1)[0].lower()
+                if (normalized.startswith(("http://", "https://", "data:image/", "ref://"))
+                        or "/" in normalized or "\\" in normalized
+                        or Path(normalized).suffix in IMAGE_EXTENSIONS):
+                    reference = candidate
+        if not reference:
             continue
-        reference = match.group(1).strip()
-        description_match = re.search(r"图片描述\s*[:：]\s*(.*?)(?:\n\n|$)", doc.page_content or "", flags=re.DOTALL)
+        description_match = re.search(
+            r"图片描述\s*[:：]\s*(.*?)(?:\n\n|$)", content, flags=re.DOTALL
+        )
         doc.metadata.update({
             "type": "image", "source_type": "image", "image_reference": reference,
             "image_description": description_match.group(1).strip() if description_match else "",
@@ -450,6 +464,7 @@ def _citation_prompt(contexts: list, question: str, rag_template: str) -> str:
 3. 含媒体的内容优先采用“短标题＋短段落＋媒体”的布局，避免播放器和图片嵌在长列表、表格或代码块中。无媒体的并列项可以使用简洁列表；只有用户需要比较且证据字段充分时才用短表格。
 4. 有部分证据时先回答已支持的部分，再简短指出未覆盖的子问题。完全无相关证据时只说明无法据此回答以及缺少什么资料，不输出空章节、不强行附媒体。
 5. 不在答案末尾重复生成来源清单，前端已展示“引用与原始来源”。不要输出推理过程、检查清单、JSON 或包裹整篇答案的代码围栏。
+6. 如果某个 source_type=image 的证据中的图片描述直接用于回答，必须同时引用该证据的 citation_id；不能只引用同主题的文字证据而遗漏图片证据。
 
 输出前自行核对：主体是否一致、每个事实是否有直接证据、引用与媒体是否去重、媒体是否紧邻相关段落、标点是否留在正文。只输出最终 Markdown 答案。
 """
@@ -566,6 +581,40 @@ def _finalize_answer(answer: str, contexts: list) -> tuple[str, list]:
         return match.group(0)
 
     answer = _VIDEO_REF_RE.sub(clean_video_ref, answer)
+
+    # If the model used the image description but omitted the image citation,
+    # keep the top ranked renderable image attached to the first cited
+    # paragraph. This is a defensive fallback for models that follow the
+    # factual citation rule but drop the multimodal marker.
+    omitted_images = [
+        item for item in contexts
+        if item.get("citation_id") not in seen_citations
+        and item.get("source", {}).get("source_type") == "image"
+        and item.get("source", {}).get("ref_id")
+        and item.get("source", {}).get("asset_url")
+    ]
+    if omitted_images:
+        image_number = omitted_images[0]["citation_id"]
+        image_inserted = False
+
+        def attach_image_citation(match):
+            nonlocal image_inserted
+            if image_inserted:
+                return match.group(0)
+            numbers = [int(raw.strip()) for raw in match.group(1).split(",")]
+            if image_number not in numbers:
+                numbers.append(image_number)
+            image_inserted = True
+            seen_citations.add(image_number)
+            used.add(image_number)
+            return f"[{','.join(str(number) for number in numbers)}]"
+
+        answer = _CITATION_RE.sub(attach_image_citation, answer, count=1)
+        if not image_inserted:
+            answer = f"{answer.rstrip()} [{image_number}]" if answer.strip() else f"[{image_number}]"
+            image_inserted = True
+            seen_citations.add(image_number)
+            used.add(image_number)
 
     def is_image_source(source: dict) -> bool:
         metadata = source.get("metadata") or {}
@@ -689,6 +738,8 @@ async def serve_multimodal_asset(knowledge_name: str, ref_id: str):
     if not path or not os.path.isfile(path):
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="素材不存在或当前不可访问")
     media_types = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+        ".gif": "image/gif", ".webp": "image/webp",
         ".mp3": "audio/mpeg", ".wav": "audio/wav", ".aac": "audio/aac", ".acc": "audio/aac",
         ".m4a": "audio/mp4", ".mp4": "video/mp4", ".avi": "video/x-msvideo",
         ".mov": "video/quicktime", ".mkv": "video/x-matroska", ".webm": "video/webm",

@@ -357,6 +357,22 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
                 # 复制解析结果到持久化目录，避免临时目录清理后丢失
                 target_md = os.path.splitext(file_path)[0] + ".md"
                 shutil.copy2(selected_md, target_md)
+                # Markdown 中的图片引用仍使用 images/<name>。解析临时目录会在
+                # finally 中删除，因此把图片资产复制到上传目录下的持久化资产区，
+                # 供 _infer_image_metadata 在入库和后续检索时恢复 asset_path。
+                asset_root = os.path.join(upload_file_dir, "_multimodal_assets", Path(per_file_output).name)
+                copied_assets = 0
+                for asset in Path(per_file_output).rglob("*"):
+                    if not asset.is_file() or asset.suffix.lower() not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
+                        continue
+                    relative_asset = asset.relative_to(per_file_output)
+                    destination = Path(asset_root) / relative_asset
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(asset, destination)
+                    copied_assets += 1
+                logger.info(
+                    f"multimodal assets persisted: root={asset_root}, count={copied_assets}"
+                )
                 logger.info(f"multimodal markdown copied to: {target_md}")
                 return target_md, None
             logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")

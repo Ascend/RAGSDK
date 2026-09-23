@@ -373,6 +373,32 @@ def _normalize_image_semantic_description(text: str) -> str:
     return f"图片描述：{description}" if description else ""
 
 
+def _replace_caption_preserving_image_reference(markdown: str, image_reference: str,
+                                                caption: str) -> str:
+    """Replace a MinerU image placeholder without losing its asset reference.
+
+    Replacing only ``images/foo.jpg`` inside ``![](images/foo.jpg)`` produces
+    ``![](caption)``. The splitter keeps that as a caption block, but the
+    ingestion metadata can no longer locate or render the original image.
+    Store an explicit evidence block instead so both the path and description
+    survive chunking.
+    """
+    reference = str(image_reference or "").strip()
+    description = str(caption or "").strip()
+    if not reference:
+        return markdown
+    evidence = f"图片证据：{reference}\n图片描述：{description}\n\n"
+    image_pattern = re.compile(
+        r"!\[[^\]]*\]\(\s*" + re.escape(reference) + r"\s*\)"
+    )
+    updated, replacements = image_pattern.subn(evidence.rstrip("\n"), markdown)
+    if replacements:
+        return updated
+    # Fallback for MinerU output that stores the target without Markdown
+    # parentheses, while still preserving the reference in the chunk.
+    return markdown.replace(reference, evidence.rstrip("\n"), 1)
+
+
 async def _generate_image_semantic_description(file_path: str) -> str:
     """为独立图片生成整图语义描述，用于补齐 MinerU 表格解析缺失的图片说明。"""
     try:
@@ -576,7 +602,9 @@ def _merge_caption_for_task_output(path: str, captions: List[dict], merge_type: 
                             f"{len(caption_text)} -> {max_replace_caption_chars} chars"
                         )
                         caption_text = caption_text[:max_replace_caption_chars] + "\n[图片描述过长，已截断]"
-                    content = content.replace(ori_text, caption_text)
+                    content = _replace_caption_preserving_image_reference(
+                        content, ori_text, caption_text
+                    )
         elif merge_type == "append":
             for c in captions:
                 image_path = Path(c["id"])

@@ -21,6 +21,7 @@ See the Mulan PSL v2 for more details.
 import asyncio
 import json
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -166,8 +167,10 @@ class MultimodalPrepare:
                     image_path = Path(c["id"])
                     if len(image_path.parts) >= 4 and image_path.parts[-4] == md_path.parts[-3]:
                         ori_text = "images/" + image_path.parts[-1]
-                        new_text = c["text"]
-                        content = content.replace(ori_text, new_text)
+                        new_text = str(c.get("text", ""))
+                        content = self._replace_caption_preserving_image_reference(
+                            content, ori_text, new_text
+                        )
             elif merge_type == "append":
                 for c in captions:
                     image_path = Path(c["id"])
@@ -212,6 +215,23 @@ class MultimodalPrepare:
                     w_file.write(content)
             except Exception as e:
                 logger.error("Failed to write merged text file {}: {}", dest_path, e)
+
+    @staticmethod
+    def _replace_caption_preserving_image_reference(markdown: str, image_reference: str,
+                                                    caption: str) -> str:
+        """Replace a Markdown image target while retaining its asset reference."""
+        reference = str(image_reference or "").strip()
+        description = str(caption or "").strip()
+        if not reference:
+            return markdown
+        evidence = f"图片证据：{reference}\n图片描述：{description}\n\n"
+        image_pattern = re.compile(
+            r"!\[[^\]]*\]\(\s*" + re.escape(reference) + r"\s*\)"
+        )
+        updated, replacements = image_pattern.subn(evidence.rstrip("\n"), markdown)
+        if replacements:
+            return updated
+        return markdown.replace(reference, evidence.rstrip("\n"), 1)
 
     @staticmethod
     def _load_captions(file_path: str) -> List[dict]:
