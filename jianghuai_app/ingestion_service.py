@@ -11,10 +11,13 @@ from mx_rag.utils import Lang
 from mx_rag.utils.file_operate import write_jsonl_to_file
 
 from .ingest import _progress_file_done, _progress_step
+from .image_ingestion import index_uploaded_image
+from .video_ingestion import index_uploaded_video
 from .model_clients import get_embedding
 from .pipelines import get_pipeline
 from .resources import get_knowledge_db
 from .runtime import _config_manager
+from .upload_utils import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
 
 
 # 嵌入模型输入长度兜底上限（字符数）：
@@ -269,6 +272,26 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 metrics["retry_graph_build"] = retry_graph_metrics
             metrics["remaining_failed_chunk_count"] = len(failed_docs)
 
+            # 仅独立上传图片和视频建立视觉索引。它是文本/图谱入库后的附加步骤；
+            # 失败必须反馈，但不能把已经成功的文本入库误报为全部失败。
+            original_path = parse_result.get("original_path", "")
+            if original_path and os.path.splitext(original_path)[1].lower() in IMAGE_EXTENSIONS:
+                try:
+                    metrics["visual_index_count"] = index_uploaded_image(
+                        knowledge_name, file_obj.name, original_path, knowledge_db,
+                    )
+                except Exception as exc:
+                    metrics["visual_index_error"] = str(exc)
+                    logger.exception("独立图片视觉索引未完成: {}", exc)
+            elif original_path and os.path.splitext(original_path)[1].lower() in VIDEO_EXTENSIONS:
+                try:
+                    metrics["visual_index_count"] = index_uploaded_video(
+                        knowledge_name, file_obj.name, original_path, knowledge_db, docs,
+                    )
+                except Exception as exc:
+                    metrics["visual_index_error"] = str(exc)
+                    logger.exception("独立视频视觉索引未完成: {}", exc)
+
             relations_path = os.path.join(
                 pipeline.work_dir,
                 f"{pipeline.graph_name}_failed_chunks.jsonl",
@@ -314,15 +337,20 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 )
             metrics["ingest_total_seconds"] = round(time.perf_counter() - ingest_started, 3)
             logger.info("[PERF] ingest file={} knowledge={} metrics={}", filename, knowledge_name, metrics)
+            visual_warning = bool(metrics.get("visual_index_error"))
             _progress_file_done(
                 progress_id,
                 filename=filename,
                 success=True,
-                message=f"入库完成：{filename}",
+                message=(f"文本入库完成，视觉索引未完成：{filename}" if visual_warning
+                         else f"入库完成：{filename}"),
             )
+            info = f"upload file:{filename} successfully"
+            if visual_warning:
+                info += "；文本已入库，但媒体视觉索引未完成，需检查失败原因并在修复后回填"
             return {
                 "file": filename,
-                "info": f"upload file:{filename} successfully",
+                "info": info,
                 "error_info": None,
                 "metrics": metrics or {},
             }

@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
 from ..pipelines import get_pipeline, remove_pipeline_cache
+from ..media_lifecycle import drop_visual_knowledge
 from ..resources import (
     get_all_vector_store,
     get_chunk_store,
@@ -15,6 +16,7 @@ from ..resources import (
     get_knowledge_db,
     get_knowledge_store,
 )
+from .route_locks import with_ingest_lock
 
 
 # 分别在知识库列表接口前后注册，保持原有路由顺序。
@@ -55,6 +57,7 @@ async def create_knowledge_base(param: CreateKBParam):
 
 
 @delete_router.delete("/delete_knowledge_base")
+@with_ingest_lock
 async def delete_knowledge_base(knowledge_name: str):
     """删除知识图谱数据库：清理图谱、向量、元数据。"""
     logger.info(f"delete knowledge base: {knowledge_name}")
@@ -66,6 +69,8 @@ async def delete_knowledge_base(knowledge_name: str):
             content={"error": f"知识库 '{knowledge_name}' 不存在"},
         )
     try:
+        # 视觉集合先删除，避免文本数据清理期间仍可召回旧媒体。
+        drop_visual_knowledge(knowledge_name)
         # 删除图谱与向量集合
         pipeline = get_pipeline(knowledge_name)
         pipeline.delete_graph()

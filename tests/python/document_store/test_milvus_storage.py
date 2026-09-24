@@ -51,6 +51,18 @@ class TestMilvusDocStore(unittest.TestCase):
         self.mock_client.has_collection.return_value = False
         self.store_bm25.drop_collection()
 
+    def test_bm25_uses_jieba_as_tokenizer_not_builtin_analyzer(self):
+        with patch.object(MilvusClient, "create_schema") as create_schema:
+            self.store_bm25._create_collection()
+        page_content = next(
+            call.kwargs for call in create_schema.return_value.add_field.call_args_list
+            if call.kwargs.get("field_name") == "page_content"
+        )
+        self.assertEqual(
+            page_content["analyzer_params"],
+            {"tokenizer": "jieba", "filter": ["cnalphanumonly"]},
+        )
+
     def test_add_documents(self):
         documents = [self.mock_document]
 

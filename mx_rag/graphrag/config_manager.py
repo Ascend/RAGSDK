@@ -84,6 +84,11 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     "save_mineru_zip": True,
     "mineru_zip_dir": "./mineru_results",
     "vlm_token": "",  # VLM 服务 token（留空不使用 Authorization 头；适配第三方 API 鉴权）
+    # 独立视觉向量服务；不复用文本 Embedding，也不参与现有多模态解析。
+    "visual_embedding_url": "",
+    "visual_embedding_model_id": "",
+    "visual_embedding_token": "",
+    "visual_embedding_timeout": 60,
 }
 
 # —— 视频处理服务默认配置（List[Dict]，支持多实例并发） ——
@@ -649,6 +654,18 @@ class ConfigManager:
             # vlm_token 为可选字段，存在时校验（留空表示不使用 Authorization 头）
             if "vlm_token" in mm and not _VALIDATORS["token"](mm["vlm_token"]):
                 raise ValueError("multimodal.vlm_token 值不合法（长度≤128）")
+            visual_url = mm.get("visual_embedding_url", "")
+            if visual_url and not _VALIDATORS["base_url"](visual_url):
+                raise ValueError("multimodal.visual_embedding_url 格式不合法")
+            visual_model = mm.get("visual_embedding_model_id", "")
+            if (not isinstance(visual_model, str) or len(visual_model) > 256
+                    or (visual_model and not visual_model.strip())):
+                raise ValueError("multimodal.visual_embedding_model_id 值不合法")
+            if not _VALIDATORS["token"](mm.get("visual_embedding_token", "")):
+                raise ValueError("multimodal.visual_embedding_token 值不合法（长度≤128）")
+            visual_timeout = mm.get("visual_embedding_timeout", 60)
+            if isinstance(visual_timeout, bool) or not isinstance(visual_timeout, (int, float)) or not 1 <= visual_timeout <= 300:
+                raise ValueError("multimodal.visual_embedding_timeout 须为 1～300 秒")
 
         elif section == "video":
             video_list = config.get("video", [])

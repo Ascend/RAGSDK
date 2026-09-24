@@ -101,6 +101,7 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
         )
         # 3. 多模态预处理（视频直接生成 docs；图片/文档更新 file_path）
         original_path = file_path
+        result["original_path"] = original_path
         stage_started = time.perf_counter()
         if preprocessed_md:
             logger.info(f"[_parse_file_from_disk] use preprocessed markdown: "

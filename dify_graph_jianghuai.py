@@ -74,6 +74,8 @@ from jianghuai_app.routes.graph_management import (
 from jianghuai_app.routes.assets import router as assets_router
 from jianghuai_app.routes.video_frames import router as video_frames_router
 from jianghuai_app.routes.mineru_results import router as mineru_results_router
+from jianghuai_app.routes.visual_lifecycle import router as visual_lifecycle_router
+from jianghuai_app.routes.multimodal_query import router as multimodal_query_router
 
 # --------------------------- API ---------------------------
 app = FastAPI()
@@ -117,6 +119,8 @@ app.include_router(merged_graph_list_router)
 app.include_router(assets_router)
 app.include_router(video_frames_router)
 app.include_router(mineru_results_router)
+app.include_router(visual_lifecycle_router)
+app.include_router(multimodal_query_router)
 
 if __name__ == '__main__':
     # 后端端口指定优先级：--port 命令行参数 > 环境变量 RAG_BACKEND_PORT > 默认 8039

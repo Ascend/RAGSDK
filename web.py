@@ -4730,6 +4730,45 @@ def _render_source_item(item: dict, index: int) -> None:
             st.info("原始素材当前不可访问，已保留文本描述和溯源信息。")
 
 
+def _render_visual_match(item: dict, index: int) -> None:
+    """渲染纯视觉召回结果，不影响原有文本来源展示。"""
+    match_labels = {
+        "exact": "完全相同",
+        "near_duplicate": "近重复",
+        "visual": "视觉相似",
+    }
+    source_type = str(item.get("source_type") or "image")
+    filename = str(item.get("source_file") or "未知素材")
+    match_type = str(item.get("match_type") or "visual")
+    score = float(item.get("score") or 0)
+    title = f"[{index}] {filename} · {match_labels.get(match_type, match_type)} · {score:.4f}"
+
+    with st.expander(title, expanded=index == 1):
+        asset_url = str(item.get("asset_url") or "")
+        if asset_url and not asset_url.startswith(("http://", "https://")):
+            asset_url = f"{api_base()}{asset_url}"
+
+        if source_type == "video":
+            segment_index = item.get("segment_index")
+            start_time = item.get("start_time")
+            end_time = item.get("end_time")
+            details = []
+            if segment_index is not None:
+                details.append(f"片段 {int(segment_index) + 1}")
+            if start_time is not None and end_time is not None:
+                details.append(f"{float(start_time):.2f}s - {float(end_time):.2f}s")
+            if details:
+                st.caption(" · ".join(details))
+            if asset_url:
+                st.video(asset_url)
+            else:
+                st.info("视频素材当前不可访问。")
+        elif asset_url:
+            st.image(asset_url, caption=filename, use_container_width=True)
+        else:
+            st.info("图片素材当前不可访问。")
+
+
 # ===================== Tab 2: 知识问答 =====================
 with tab_query:
     # —— 智能混合检索卡片（布局对齐骨架 app.py 知识检索与问答界面）——
@@ -4746,16 +4785,38 @@ with tab_query:
             # 检索模式改为下拉框选择形式
             mode = st.selectbox(
                 "检索策略",
-                options=["graph_query", "normal_query", "fusion_query"],
+                options=["graph_query", "normal_query", "fusion_query", "multimodal_query"],
                 format_func=lambda x: {
                     "graph_query": "图谱检索 (graph_query)",
                     "normal_query": "普通检索 (normal_query)",
                     "fusion_query": "融合检索 (fusion_query)",
+                    "multimodal_query": "视觉检索与问答",
                 }[x],
                 label_visibility="collapsed",
             )
 
-        ask_btn = st.button("执行查询", type="primary", disabled=not query.strip())
+        uploaded_query_media = None
+        generate_visual_answer = True
+        if mode == "multimodal_query":
+            uploaded_query_media = st.file_uploader(
+                "上传查询图片或视频",
+                type=["jpg", "jpeg", "png", "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm"],
+                accept_multiple_files=False,
+                help="图片最大 50 MiB；视频最大 100 MiB、最长 30 秒。问题可留空，仅执行相似素材检索。",
+                key="multimodal_query_media",
+            )
+            generate_visual_answer = st.checkbox(
+                "生成自然语言回答",
+                value=True,
+                help="关闭后只执行视觉召回，不调用 VLM。问题留空时也不会生成回答。",
+            )
+
+        query_disabled = (
+            uploaded_query_media is None
+            if mode == "multimodal_query"
+            else not query.strip()
+        )
+        ask_btn = st.button("执行查询", type="primary", disabled=query_disabled)
 
     # 高级检索参数：常驻展开（取消折叠），三个参数竖向依次排列、统一左对齐、间距均匀
     with st.container(border=True):
@@ -4772,6 +4833,78 @@ with tab_query:
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
+        elif mode == "multimodal_query":
+            uploaded_query_media.seek(0)
+            form_data = {
+                "knowledge_name": kn,
+                "query": query.strip(),
+                "answer": str(bool(generate_visual_answer)).lower(),
+                "top_k": str(top_k),
+                "score_threshold": str(score_threshold),
+            }
+            upload_type = uploaded_query_media.type or "application/octet-stream"
+            files = {
+                "file": (
+                    uploaded_query_media.name,
+                    uploaded_query_media,
+                    upload_type,
+                )
+            }
+            with st.spinner("正在执行视觉检索..."):
+                resp = request(
+                    "POST",
+                    "/multimodal_query",
+                    data=form_data,
+                    files=files,
+                    timeout=QUERY_TIMEOUT,
+                )
+
+            if resp is None:
+                pass
+            elif resp.status_code < 300:
+                try:
+                    data = resp.json()
+                except ValueError:
+                    st.error(f"响应解析失败：{resp.text}")
+                    data = {}
+
+                answer = data.get("answer_markdown") or ""
+                answer_basis = data.get("answer_basis") or "none"
+                matches = data.get("matches") or []
+
+                if answer.strip():
+                    st.markdown(
+                        f'#### {icon("message-circle", 16, THEME["primary"])} 回答',
+                        unsafe_allow_html=True,
+                    )
+                    st.markdown(answer)
+                    if answer_basis == "query_media":
+                        st.caption("回答仅依据本次上传的图片或视频；知识库中未找到匹配素材。")
+                    elif answer_basis == "visual_and_linked_context":
+                        st.caption("回答结合了本次上传媒体、视觉命中素材及其直接关联资料。")
+
+                st.markdown(
+                    f'#### {icon("image", 16, THEME["primary"])} 视觉匹配结果',
+                    unsafe_allow_html=True,
+                )
+                if matches:
+                    st.caption(f"共找到 {len(matches)} 个匹配素材")
+                    for i, item in enumerate(matches, start=1):
+                        _render_visual_match(item, i)
+                else:
+                    st.info("未在知识库中找到达到当前分数阈值的相似素材。")
+            else:
+                try:
+                    err_json = resp.json()
+                    err = (
+                        err_json.get("detail")
+                        or err_json.get("error_info")
+                        or err_json.get("error")
+                        or resp.text
+                    )
+                except ValueError:
+                    err = resp.text
+                st.error(f"查询失败 (HTTP {resp.status_code})：{err}")
         else:
             payload = {
                 "query": query.strip(),

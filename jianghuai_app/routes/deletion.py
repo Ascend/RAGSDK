@@ -1,7 +1,6 @@
 """图谱清空与单文件删除接口。"""
 
 import os
-import shutil
 from http import HTTPStatus
 
 from fastapi import APIRouter
@@ -9,6 +8,11 @@ from loguru import logger
 from starlette.responses import JSONResponse
 
 from ..pipelines import get_pipeline
+from ..media_lifecycle import (
+    delete_visual_files,
+    drop_visual_knowledge,
+    source_file_candidates,
+)
 from ..resources import (
     get_all_vector_store,
     get_chunk_store,
@@ -16,7 +20,8 @@ from ..resources import (
     get_knowledge_db,
 )
 from ..subgraphs import _remove_file_from_graph, _safe_filename
-from ..upload_utils import upload_file_dir
+from ..upload_utils import IMAGE_EXTENSIONS, upload_file_dir
+from .route_locks import with_ingest_lock
 
 
 # 两个路由需在主程序原有位置分别注册，以保持接口顺序。
@@ -25,6 +30,7 @@ file_router = APIRouter()
 
 
 @graph_router.delete("/delete_graph")
+@with_ingest_lock
 async def delete_graph(knowledge_name: str="test"):
     logger.info(f"doing delete graph, knowledge_name: {knowledge_name}")
     pipeline = get_pipeline(knowledge_name)
@@ -33,6 +39,8 @@ async def delete_graph(knowledge_name: str="test"):
 
     knowledge_db = get_knowledge_db(knowledge_name)
     try:
+        # 先删除视觉集合，避免文本删除后仍可从视觉索引召回旧媒体。
+        drop_visual_knowledge(knowledge_name)
         knowledge_db.delete_all()
 
         vector_store = get_chunk_vector_store(knowledge_name)
@@ -41,12 +49,9 @@ async def delete_graph(knowledge_name: str="test"):
         vector_store.drop_collection()
         chunk_store.drop_collection()
 
-        # 删除从文件解析出来的图片
-        try:
-            if os.path.exists(upload_file_dir):
-                shutil.rmtree(upload_file_dir)
-        except Exception as e:
-            logger.info(f"delete directories failed: {e}")
+        # upload_file_dir 是全部知识库共享目录，不能在清理单个知识库时递归删除。
+        # 当前知识库的隔离视觉素材已由 drop_visual_knowledge 精确清理；无法可靠
+        # 归属的历史共享原文件保留，避免误删其他知识库仍在使用的文件。
 
     except Exception as e:
         logger.error(f"delete all files failed: {e}")
@@ -59,6 +64,7 @@ async def delete_graph(knowledge_name: str="test"):
 
 
 @file_router.delete("/delete_file")
+@with_ingest_lock
 async def delete_file(knowledge_name: str, file_name: str):
     """删除指定文件及其关联的所有数据（磁盘文件、知识库记录、子图谱、向量索引）。
 
@@ -68,10 +74,26 @@ async def delete_file(knowledge_name: str, file_name: str):
     """
     logger.info(f"delete file: {file_name} from knowledge: {knowledge_name}")
 
-    # 1. 删除知识库文档记录（含 chunks + vectors）
     knowledge_db = get_knowledge_db(knowledge_name)
+    visual_candidates = source_file_candidates(file_name)
+    document_names = {doc.document_name for doc in knowledge_db.get_all_documents()}
+    document_file = next((name for name in visual_candidates if name in document_names), file_name)
+
+    # 1. 先取消视觉索引可见性；图片原文件名兼容同名 .md 入库记录。
     try:
-        knowledge_db.delete_file(file_name)
+        visual_deleted = delete_visual_files(
+            knowledge_name, visual_candidates,
+        )
+    except Exception as e:
+        logger.error(f"Failed to deactivate visual index: {e}")
+        return JSONResponse(
+            status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+            content={"error": f"删除视觉索引失败，未继续删除文档: {e}"},
+        )
+
+    # 2. 删除知识库文档记录（含 chunks + vectors）
+    try:
+        knowledge_db.delete_file(document_file)
     except Exception as e:
         logger.error(f"Failed to delete document record: {e}")
         return JSONResponse(
@@ -79,9 +101,9 @@ async def delete_file(knowledge_name: str, file_name: str):
             content={"error": f"删除文档记录失败: {e}"},
         )
 
-    # 2. 删除子图谱文件
+    # 3. 删除子图谱文件
     pipeline = get_pipeline(knowledge_name)
-    safe_name = _safe_filename(file_name)
+    safe_name = _safe_filename(document_file)
     subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
     subgraph_removed = False
     for suffix in ["_subgraph.json"]:
@@ -90,18 +112,23 @@ async def delete_file(knowledge_name: str, file_name: str):
             os.remove(sp)
             subgraph_removed = True
 
-    # 3. 从主图谱中移除该文件的节点和边
-    _remove_file_from_graph(pipeline, file_name)
+    # 4. 从主图谱中移除该文件的节点和边
+    _remove_file_from_graph(pipeline, document_file)
     pipeline.graph.save(pipeline.graph_save_path)
 
-    # 4. 清理磁盘文件
-    disk_removed = False
-    disk_path = os.path.join(upload_file_dir, file_name)
-    if os.path.exists(disk_path):
-        os.remove(disk_path)
-        disk_removed = True
+    # 5. 清理磁盘文件
+    removed_disk_files = []
+    disk_candidates = {file_name}
+    if document_file.endswith(".md") and document_file in visual_deleted["source_files"]:
+        disk_candidates.update(f"{os.path.splitext(document_file)[0]}{ext}"
+                               for ext in IMAGE_EXTENSIONS)
+    for candidate in disk_candidates:
+        disk_path = os.path.join(upload_file_dir, candidate)
+        if os.path.isfile(disk_path):
+            os.remove(disk_path)
+            removed_disk_files.append(candidate)
 
-    # 5. 重建向量索引（图谱结构变化后需重建）
+    # 6. 重建向量索引（图谱结构变化后需重建）
     try:
         pipeline.triples_chunks_store.delete(0)
     except Exception as e:
@@ -112,9 +139,11 @@ async def delete_file(knowledge_name: str, file_name: str):
         "message": "ok",
         "deleted": {
             "file": file_name,
-            "disk_removed": disk_removed,
+            "disk_removed": bool(removed_disk_files),
+            "removed_disk_files": sorted(removed_disk_files),
             "db_removed": True,
             "subgraph_removed": subgraph_removed,
             "vector_cleaned": True,
+            "visual_index": visual_deleted,
         },
     })
