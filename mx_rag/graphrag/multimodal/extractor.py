@@ -228,7 +228,8 @@ class MultimodalPrepare:
         image_pattern = re.compile(
             r"!\[[^\]]*\]\(\s*" + re.escape(reference) + r"\s*\)"
         )
-        updated, replacements = image_pattern.subn(evidence.rstrip("\n"), markdown)
+        # Captions may contain LaTeX or paths; preserve backslashes literally.
+        updated, replacements = image_pattern.subn(lambda _match: evidence.rstrip("\n"), markdown)
         if replacements:
             return updated
         return markdown.replace(reference, evidence.rstrip("\n"), 1)

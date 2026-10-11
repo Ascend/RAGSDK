@@ -391,7 +391,8 @@ def _replace_caption_preserving_image_reference(markdown: str, image_reference: 
     image_pattern = re.compile(
         r"!\[[^\]]*\]\(\s*" + re.escape(reference) + r"\s*\)"
     )
-    updated, replacements = image_pattern.subn(evidence.rstrip("\n"), markdown)
+    # Captions may contain LaTeX or paths; preserve backslashes literally.
+    updated, replacements = image_pattern.subn(lambda _match: evidence.rstrip("\n"), markdown)
     if replacements:
         return updated
     # Fallback for MinerU output that stores the target without Markdown
