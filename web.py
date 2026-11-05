@@ -1552,6 +1552,8 @@ def _summarize_confirm_response(resp, error: Optional[str]) -> tuple:
 def _start_confirm_ingest_job(task_id: str, file_names: Optional[List[str]] = None) -> None:
     """启动一个非阻塞入库任务；页面统一渲染第二阶段总进度。"""
     file_names = list(file_names or [])
+    # 在 Streamlit 脚本线程捕获地址，工作线程不读取 session_state。
+    confirm_url = f"{api_base()}/confirm_ingest"
     progress_id = _new_progress_id("confirm_ingest")
     job_id = progress_id
     target_text = f"{len(file_names)} 个选中文件" if file_names else "当前全部已解析文件"
@@ -1574,12 +1576,15 @@ def _start_confirm_ingest_job(task_id: str, file_names: Optional[List[str]] = No
         payload = {"task_id": task_id}
         if file_names:
             payload["file_names"] = file_names
-        result["resp"], result["error"] = _post_with_retry(
-            f"{api_base()}/confirm_ingest",
-            json=payload,
-            params={"progress_id": progress_id},
-            timeout=UPLOAD_TIMEOUT,
-        )
+        try:
+            result["resp"], result["error"] = _post_with_retry(
+                confirm_url,
+                json=payload,
+                params={"progress_id": progress_id},
+                timeout=UPLOAD_TIMEOUT,
+            )
+        except Exception as exc:
+            result["error"] = f"入库提交线程异常：{exc}"
 
     _register_ingest_progress(progress_id, file_names)
     t = threading.Thread(target=_do_post, daemon=True)
@@ -4195,10 +4200,10 @@ with tab_upload:
         st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
     # —— 两阶段上传：结果消息 + 切分片段预览（待确认入库）——
-    _render_ingest_result_message()
     _ingest_progress_slot = st.empty()
     with _ingest_progress_slot.container():
         _render_active_ingest_jobs()
+    _render_ingest_result_message()
 
     if st.session_state.get("_pending_task_id"):
         _task_id = st.session_state["_pending_task_id"]
@@ -4220,7 +4225,9 @@ with tab_upload:
             if _pending_progress_id:
                 _delete_task_progress(_pending_progress_id)
             if not _files_info:
-                _finish_ingest_cleanup()
+                # 文件已提交后会被隐藏；预览为空不代表后台入库完成。
+                # 真正成功后的清理由 _render_active_ingest_jobs 执行。
+                _clear_pending_task_state(clear_files=True)
                 st.rerun()
         elif _status == "running":
             _render_parse_progress(_pending_progress_id, _pending_data)
