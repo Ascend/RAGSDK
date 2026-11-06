@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 from copy import deepcopy
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List
 
@@ -419,6 +420,93 @@ async def _generate_image_semantic_description(file_path: str) -> str:
         return ""
 
 
+def _mask_markdown_code(markdown: str) -> str:
+    """Hide Markdown code from the HTML scanner, retaining source offsets."""
+    def mask(value):
+        return re.sub(r"[^\n]", " ", value)
+
+    lines = []
+    fence = ""
+    for line in markdown.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if fence:
+            lines.append(mask(line))
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) +
+                            "{" + str(len(fence)) + r",}\s*", line):
+                fence = ""
+        elif marker:
+            fence = marker.group(1)
+            lines.append(mask(line))
+        elif line.startswith(("    ", "\t")):
+            lines.append(mask(line))
+        else:
+            lines.append(line)
+    return re.sub(r"(`+)(.+?)\1(?!`)", lambda m: mask(m.group(0)),
+                  "".join(lines), flags=re.DOTALL)
+
+
+class _ImageDetailsScanner(HTMLParser):
+    def __init__(self, source: str):
+        super().__init__(convert_charrefs=False)
+        self.source = source
+        self.line_offsets = [0]
+        self.line_offsets.extend(m.end() for m in re.finditer("\n", source))
+        self.depth = 0
+        self.code_depth = 0
+        self.spans = []
+
+    def _record_tag(self):
+        line, column = self.getpos()
+        start = self.line_offsets[line - 1] + column
+        # HTMLParser has already recognized the tag; preserve every byte
+        # outside it, including Markdown escapes and HTML table attributes.
+        raw = self.get_starttag_text()
+        end = start + len(raw) if raw else self.source.index(">", start) + 1
+        self.spans.append((start, end))
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("pre", "code"):
+            self.code_depth += 1
+        if self.code_depth:
+            return
+        if tag == "details":
+            self.depth += 1
+            self._record_tag()
+        elif tag == "summary" and self.depth:
+            self._record_tag()
+
+    def handle_endtag(self, tag):
+        if tag in ("pre", "code"):
+            self.code_depth = max(0, self.code_depth - 1)
+            return
+        if not self.code_depth and self.depth and tag in ("details", "summary"):
+            line, column = self.getpos()
+            start = self.line_offsets[line - 1] + column
+            self.spans.append((start, self.source.index(">", start) + 1))
+            if tag == "details":
+                self.depth -= 1
+
+    def handle_startendtag(self, tag, attrs):
+        if not self.code_depth and (tag == "details" or (tag == "summary" and self.depth)):
+            self._record_tag()
+
+
+def _unwrap_mineru_image_details(markdown: str) -> str:
+    """Expose details/summary text for partition_md; retain all other markup.
+
+    Called only for standalone MinerU images. Summary text is retained too:
+    it can contain a meaningful caption rather than just 'natural_image'.
+    """
+    if not re.search(r"<details\b", markdown, re.IGNORECASE):
+        return markdown
+    scanner = _ImageDetailsScanner(_mask_markdown_code(markdown))
+    scanner.feed(scanner.source)
+    scanner.close()
+    for start, end in reversed(scanner.spans):
+        markdown = markdown[:start] + "\n\n" + markdown[end:]
+    return markdown
+
+
 async def _process_image_via_mineru(file_path: str):
     """使用 MinerU 服务解析图片为 Markdown（复用 8382 端口的 DocumentParser）。
 
@@ -488,6 +576,11 @@ async def _process_image_via_mineru(file_path: str):
         # 读取 MinerU 输出，复用现有清洗逻辑（HTML→Markdown、剥离思维链）
         with open(source_md, "r", encoding="utf-8") as f:
             raw_content = f.read()
+
+        # MinerU wraps natural-image captions in <details>, whose contents
+        # partition_md can silently discard. Keep this normalization local to
+        # standalone images; document, video and shared loader paths stay intact.
+        raw_content = _unwrap_mineru_image_details(raw_content)
 
         # 清洗：HTML 表格转 Markdown（MinerU 输出表格为 HTML 格式嵌入 Markdown）
         cleaned_content = _html_table_to_markdown(raw_content)
