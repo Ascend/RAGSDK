@@ -24,6 +24,7 @@ from unittest.mock import Mock, patch
 
 from langchain_core.documents import Document
 
+from mx_rag.graphrag.graph_merger import merge_relations_into_graph
 from mx_rag.graphrag.relation_extraction import (
     _parse_and_repair_json,
     generate_relations_cn,
@@ -228,6 +229,88 @@ class TestLLMRelationExtractor(unittest.TestCase):
         self.assertEqual(extractor.extract_info_retry.call_count, 3)
         self.assertEqual(results[0]["entity_relations"][0]["尾实体"], "乙")
         self.assertEqual(extractor.metrics["joint_fallback_count"], 1)
+
+    def test_video_lowercase_fields_keep_relations_and_original_response(self):
+        raw = json.dumps({
+            "entity_relations": [{"head": "木桌", "relation": "摆放", "tail": "饮料"}],
+            "event_entity_relations": [], "event_relations": [],
+        }, ensure_ascii=False)
+        self.mock_llm.chat.return_value = raw
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=True)
+        extractor.extract_info_retry = Mock()
+        results, failed = extractor.query([
+            Document(page_content="木桌上摆放着饮料。", metadata={"source": "video.mp4"})])
+        self.assertEqual(failed, [])
+        self.assertEqual(results[0]["entity_relations"],
+                         [{"头实体": "木桌", "关系": "摆放", "尾实体": "饮料"}])
+        self.assertEqual(results[0]["llm_output_entity_entity"], raw)
+        self.assertEqual(self.mock_llm.chat.call_count, 1)
+        extractor.extract_info_retry.assert_not_called()
+
+        graph = Mock()
+        graph.number_of_nodes.return_value = 3
+        graph.number_of_edges.return_value = 3
+        graph.density.return_value = 0.5
+        merge_relations_into_graph(graph, results, language=Lang.CH)
+        graph.add_edge.assert_any_call("木桌", "饮料", relation="摆放")
+
+    def test_structural_loss_falls_back_and_reports_dropped_items(self):
+        self.mock_llm.chat.return_value = json.dumps({
+            "entity_relations": [{"head": "甲", "tail": "乙"}],
+            "event_entity_relations": [], "event_relations": [],})
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=True)
+        extractor.extract_info_retry = Mock(side_effect=[
+            ("entities", [{"头实体": "甲", "关系": "连接", "尾实体": "乙"}]),
+            ("participation", []), ("events", []),])
+        results, failed = extractor.query([
+            Document(page_content="甲连接乙。", metadata={"source": "video.mp4"})])
+        self.assertEqual(failed, [])
+        self.assertEqual(len(results[0]["entity_relations"]), 1)
+        self.assertEqual(self.mock_llm.chat.call_count, 1)
+        self.assertEqual(extractor.extract_info_retry.call_count, 3)
+        self.assertEqual(extractor.metrics["joint_rejection_reasons"],
+                         {"invalid_relation_items": 1})
+        self.assertEqual(extractor.metrics["joint_dropped_items"],
+                         {"entity_relations": {"invalid_item": 1}})
+
+    def test_event_without_participants_falls_back_instead_of_succeeding_empty(self):
+        self.mock_llm.chat.return_value = json.dumps({
+            "entity_relations": [],
+            "event_entity_relations": [{"事件": "控制器启动", "实体": []}],
+            "event_relations": [],
+        })
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=True)
+        extractor.extract_info_retry = Mock(side_effect=[
+            ("entities", []),
+            ("participation", [{"事件": "控制器启动", "实体": ["控制器"]}]),
+            ("events", []),
+        ])
+        results, failed = extractor.query([
+            Document(page_content="控制器启动。", metadata={"source": "states.xlsx"})])
+        self.assertEqual(failed, [])
+        self.assertEqual(results[0]["event_entity_relations"],
+                         [{"事件": "控制器启动", "实体": ["控制器"]}])
+        self.assertEqual(extractor.extract_info_retry.call_count, 3)
+        self.assertEqual(extractor.metrics["joint_success_count"], 0)
+        self.assertEqual(extractor.metrics["joint_fallback_count"], 1)
+        self.assertEqual(extractor.metrics["joint_dropped_items"],
+                         {"event_entity_relations": {"invalid_item": 1}})
+
+    def test_explicit_empty_joint_response_does_not_retry(self):
+        self.mock_llm.chat.return_value = json.dumps({
+            "entity_relations": [], "event_entity_relations": [], "event_relations": []})
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=True)
+        extractor.extract_info_retry = Mock()
+        results, failed = extractor.query([
+            Document(page_content="无可提取关系。", metadata={"source": "empty.pdf"})])
+        self.assertEqual(failed, [])
+        self.assertEqual(results[0]["entity_relations"], [])
+        self.assertEqual(extractor.metrics["joint_success_count"], 1)
+        extractor.extract_info_retry.assert_not_called()
 
     def test_joint_request_exception_falls_back_without_joint_retry(self):
         self.mock_llm.chat.side_effect = RuntimeError("temporary failure")

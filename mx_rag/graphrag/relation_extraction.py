@@ -231,6 +231,7 @@ class LLMRelationExtractor:
             "joint_fallback_count": 0,
             "joint_skipped_count": 0,
             "joint_rejection_reasons": {},
+            "joint_dropped_items": {},
             "table_chunk_count": 0,
             "table_relation_count": 0,
             "table_fallback_chunk_count": 0,
@@ -325,9 +326,17 @@ class LLMRelationExtractor:
         return build_structured_joint_prompt(text, chinese=self.language == Lang.CH)
 
     def _parse_joint_response_with_reason(self, response: str) -> Tuple[Optional[dict], str]:
-        data, reason, _ = parse_structured_joint_response(
+        data, reason, dropped = parse_structured_joint_response(
             response, chinese=self.language == Lang.CH,
         )
+        if any(dropped.values()):
+            with self._metrics_lock:
+                totals = self.metrics["joint_dropped_items"]
+                for category, counts in dropped.items():
+                    for cause, count in counts.items():
+                        category_totals = totals.setdefault(category, {})
+                        category_totals[cause] = category_totals.get(cause, 0) + count
+            logger.warning("Joint extraction filtered items: reason={} dropped={}", reason, dropped)
         return data, reason
 
     def _joint_response_format(self) -> dict:

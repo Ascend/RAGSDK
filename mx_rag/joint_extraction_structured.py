@@ -13,6 +13,19 @@ CATEGORIES = ("entity_relations", "event_entity_relations", "event_relations")
 EVENT_RELATIONS = ("在之前", "在之后", "同时", "因为", "结果")
 EVENT_RELATIONS_EN = ("before", "after", "at the same time", "because", "as a result")
 
+# Aliases apply to field names only. Values and the event-relation vocabulary
+# still have to satisfy the selected language's existing contract.
+FIELD_ALIASES = {
+    "entity_relations": (("头实体", "Head", "head"),
+                         ("关系", "Relation", "relation"),
+                         ("尾实体", "Tail", "tail")),
+    "event_entity_relations": (("事件", "Event", "event"),
+                               ("实体", "Entity", "entity")),
+    "event_relations": (("头事件", "Head", "head"),
+                        ("关系", "Relation", "relation"),
+                        ("尾事件", "Tail", "tail")),
+}
+
 
 def build_prompt(text: str, chinese: bool = True) -> str:
     if not chinese:
@@ -81,8 +94,30 @@ def _nonempty_string(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
+def _normalize_item_fields(item: object, category: str, chinese: bool) -> Tuple[Optional[dict], str]:
+    """Normalize known aliases without guessing missing fields or coercing values."""
+    groups = FIELD_ALIASES[category]
+    if not isinstance(item, dict) or set(item) - {name for group in groups for name in group}:
+        return None, "invalid_item"
+    normalized = {}
+    for group in groups:
+        present = [name for name in group if name in item]
+        if not present:
+            return None, "invalid_item"
+        value = item[present[0]]
+        if any(type(item[name]) is not type(value) or item[name] != value for name in present[1:]):
+            return None, "conflicting_aliases"
+        normalized[group[0 if chinese else 1]] = value
+    return normalized, "ok"
+
+
 def parse_response(response: str, chinese: bool = True) -> Tuple[Optional[dict], str, dict]:
-    """Validate structure, merge duplicate participation, and deduplicate edges."""
+    """Normalize field aliases, validate structure, and deduplicate edges.
+
+    Explicitly empty results and semantic filtering remain valid. A nonempty
+    response lost to structural errors must trigger the caller's failure path,
+    rather than be recorded as a successful extraction with no relations.
+    """
     dropped = {category: {} for category in CATEGORIES}
     if not isinstance(response, str) or not response.strip():
         return None, "empty_response", dropped
@@ -107,9 +142,10 @@ def parse_response(response: str, chinese: bool = True) -> Tuple[Optional[dict],
     for category, fields in specifications.items():
         seen = set()
         for item in data[category]:
-            if (not isinstance(item, dict) or set(item) != set(fields)
-                    or any(not _nonempty_string(item[field]) for field in fields)):
-                dropped[category]["invalid_item"] = dropped[category].get("invalid_item", 0) + 1
+            item, item_reason = _normalize_item_fields(item, category, chinese)
+            if item is None or any(not _nonempty_string(item[field]) for field in fields):
+                reason = item_reason if item is None else "invalid_item"
+                dropped[category][reason] = dropped[category].get(reason, 0) + 1
                 continue
             if item[fields[0]].strip() == item[fields[2]].strip():
                 dropped[category]["self_loop"] = dropped[category].get("self_loop", 0) + 1
@@ -129,13 +165,15 @@ def parse_response(response: str, chinese: bool = True) -> Tuple[Optional[dict],
     event_key, entity_key = ("事件", "实体") if chinese else ("Event", "Entity")
     participation = {}
     for item in data["event_entity_relations"]:
-        if (not isinstance(item, dict) or set(item) != {event_key, entity_key}
+        item, item_reason = _normalize_item_fields(item, "event_entity_relations", chinese)
+        if (item is None
                 or not _nonempty_string(item.get(event_key))
                 or not isinstance(item.get(entity_key), list)
                 or not item[entity_key]
                 or any(not _nonempty_string(entity) for entity in item[entity_key])):
             category = "event_entity_relations"
-            dropped[category]["invalid_item"] = dropped[category].get("invalid_item", 0) + 1
+            reason = item_reason if item is None else "invalid_item"
+            dropped[category][reason] = dropped[category].get(reason, 0) + 1
             continue
         event = item[event_key].strip()
         entities = participation.setdefault(event, [])
@@ -161,5 +199,9 @@ def parse_response(response: str, chinese: bool = True) -> Tuple[Optional[dict],
             continue
         linked_event_relations.append(item)
     cleaned["event_relations"] = linked_event_relations
+    if not any(cleaned.values()) and any(
+            counts.get("invalid_item", 0) or counts.get("conflicting_aliases", 0)
+            for counts in dropped.values()):
+        return None, "invalid_relation_items", dropped
     reason = "ok" if any(cleaned.values()) else "all_categories_empty"
     return cleaned, reason, dropped
