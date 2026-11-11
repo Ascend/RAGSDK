@@ -1365,6 +1365,9 @@ def _store_ingest_progress_snapshot(progress_id: str, progress: Optional[dict],
                 for d in details
             ],
         }
+        if status == "warning":
+            progress_snapshot = {**progress_snapshot, "status": "warning", "stage": "部分完成",
+                                 "message": "文本已入库，视觉索引未完成"}
         item["status"] = progress_snapshot.get("status") or status
         item["total_files"] = int(progress_snapshot.get("total_files", len(file_names)) or 0)
         item["completed_files"] = int(progress_snapshot.get("completed_files", len(file_names)) or 0)
@@ -1427,7 +1430,7 @@ def _summarize_ingest_progress_records(progress_by_id: Optional[dict] = None) ->
             running += 1
             kept.append(item)
         else:
-            if batch_completed < batch_total and status in {"complete", "error"}:
+            if batch_completed < batch_total and status in {"complete", "warning", "error"}:
                 completed += max(batch_total - batch_completed, 0)
             kept.append(item)
     st.session_state["_ingest_progress_records"] = kept
@@ -1539,14 +1542,21 @@ def _summarize_confirm_response(resp, error: Optional[str]) -> tuple:
     details = data.get("details", [])
     remaining = data.get("remaining_files", [])
     task_running = data.get("task_status") == "running"
-    success_count = sum(1 for d in details if d.get("error_info") is None)
     fail_details = [d for d in details if d.get("error_info")]
+    partial = [d for d in details if not d.get("error_info")
+               and (d.get("metrics") or {}).get("visual_index_error")]
+    success_count = len(details) - len(fail_details) - len(partial)
     msg = f"入库完成：{success_count}/{len(details)} 个文件成功"
     if fail_details:
         msg += "；失败：" + "；".join(
             f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
         )
-    return "error" if fail_details else "complete", msg, details, remaining, task_running
+    if partial:
+        msg += "；文本已入库，视觉索引未完成：" + "；".join(
+            f"{d.get('file', '')}（{d['metrics']['visual_index_error']}）" for d in partial
+        ) + "。修复后可回填视觉索引。"
+    status = "error" if fail_details else "warning" if partial else "complete"
+    return status, msg, details, remaining, task_running
 
 
 def _start_confirm_ingest_job(task_id: str, file_names: Optional[List[str]] = None) -> None:
@@ -1627,10 +1637,10 @@ def _render_active_ingest_jobs() -> None:
             job["finished_at"] = time.time()
             job["finalized"] = True
             st.session_state["kb_list"] = []
-            if status == "complete" and not remaining and not task_running and not _has_other_running_ingest_job(job_id):
+            if status in ("complete", "warning") and not remaining and not task_running and not _has_other_running_ingest_job(job_id):
                 _finish_ingest_cleanup()
             st.session_state["_ingest_result_msg"] = (
-                "success" if status == "complete" else "error",
+                "success" if status == "complete" else status,
                 message,
             )
             _delete_task_progress(job.get("progress_id", ""))
@@ -3769,21 +3779,8 @@ def _do_upload_auto(files_to_upload, knowledge_name: str,
     resp = upload_result.get("resp")
 
     if resp is not None and resp.status_code < 300:
-        try:
-            data = resp.json()
-            details = data.get("details", [])
-            success_count = sum(1 for d in details if d.get("error_info") is None)
-            fail_details = [d for d in details if d.get("error_info")]
-            msg = f"批量入库完成：{success_count}/{len(details)} 个文件成功"
-            if fail_details:
-                msg += "；失败：" + "；".join(
-                    f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
-                )
-            st.session_state["_ingest_result_msg"] = (
-                "success" if not fail_details else "warning", msg
-            )
-        except ValueError:
-            st.session_state["_ingest_result_msg"] = ("success", f"批量入库完成：{resp.text[:200]}")
+        status, msg, _details, _remaining, _running = _summarize_confirm_response(resp, None)
+        st.session_state["_ingest_result_msg"] = ("success" if status == "complete" else status, msg)
     else:
         err_msg = "连接失败"
         if resp is not None:
@@ -4038,22 +4035,8 @@ def _do_confirm_single(task_id: str, fname: str):
     remaining = []
     task_running = False
     if resp is not None and resp.status_code < 300:
-        try:
-            data = resp.json()
-            details = data.get("details", [])
-            remaining = data.get("remaining_files", [])
-            task_running = data.get("task_status") == "running"
-            success_count = sum(1 for d in details if d.get("error_info") is None)
-            fail_details = [d for d in details if d.get("error_info")]
-            msg = f"「{fname}」入库完成"
-            if fail_details:
-                msg += "（失败：" + "；".join(
-                    f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details) + "）"
-            st.session_state["_ingest_result_msg"] = (
-                "success" if not fail_details else "warning", msg
-            )
-        except ValueError:
-            st.session_state["_ingest_result_msg"] = ("success", f"「{fname}」入库完成：{resp.text[:200]}")
+        status, msg, _details, remaining, task_running = _summarize_confirm_response(resp, None)
+        st.session_state["_ingest_result_msg"] = ("success" if status == "complete" else status, msg)
     else:
         err_msg = "连接失败"
         if resp is not None:
@@ -4159,7 +4142,10 @@ with tab_upload:
                 )
                 st.session_state["_pending_task_status"] = _url_pending_data.get("status", "")
                 st.session_state["_pending_skipped"] = []
-            else:
+            elif _url_pending_data and _url_pending_data.get("_not_found"):
+                st.session_state.setdefault("_ingest_result_msg", (
+                    "warning", "待入库任务已失效，请检查知识库文件列表并重新上传尚未入库的文件。"
+                ))
                 _clear_pending_task_from_url()
 
     _has_pending_task = bool(st.session_state.get("_pending_task_id"))
@@ -4209,6 +4195,10 @@ with tab_upload:
         _task_id = st.session_state["_pending_task_id"]
         _pending_data = _get_pending_ingest(_task_id)
         if _pending_data and _pending_data.get("_not_found"):
+            if _filter_unsubmitted_pending_files(st.session_state.get("_pending_task_files", [])):
+                st.session_state.setdefault("_ingest_result_msg", (
+                    "warning", "待入库任务已失效，请检查知识库文件列表并重新上传尚未入库的文件。"
+                ))
             _clear_pending_task_state(clear_files=True)
             st.rerun()
         elif _pending_data:

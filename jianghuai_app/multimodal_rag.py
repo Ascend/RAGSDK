@@ -14,6 +14,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse
 from loguru import logger
 
+from .media_store import MediaAssetStore, MediaStoreError
 from .model_clients import get_reranker
 from .retrieval import _rerank_contexts
 from .runtime import _config_manager
@@ -34,7 +35,9 @@ _LOCAL_IMAGE_REFERENCE_RE = re.compile(
     r"(?:^|[\s:：])(images[\\/][^\s)]+\.(?:png|jpg|jpeg|gif|webp))(?:\s|$)",
     re.IGNORECASE,
 )
+_UPLOADED_IMAGE_REF = re.compile(r"image_[0-9a-f]{64}\.(?:jpe?g|png)")
 _SOURCE_ASSETS: Dict[str, str] = {}
+_UPLOADED_IMAGE_PATHS: Dict[tuple[str, str], str] = {}
 _AUDIO_PLAYBACK_CACHE: Dict[str, str] = {}
 _AUDIO_SEGMENTS: Dict[str, dict] = {}
 _VIDEO_PLAYBACK_CACHE: Dict[str, str] = {}
@@ -118,10 +121,38 @@ def _source_ref_id(metadata: dict, content: str) -> str:
     return f"mm_{digest}"
 
 
+def _uploaded_image_path(knowledge_name: str, ref_id: str, original=None):
+    """优先使用本知识库的不可变素材；索引未完成时验证上传文件内容。"""
+    key = ref_id.removeprefix("image_")
+    try:
+        store = MediaAssetStore(knowledge_name)
+        try:
+            return str(store.resolve(key))
+        except MediaStoreError:
+            original = original or _UPLOADED_IMAGE_PATHS.get((knowledge_name, ref_id))
+            if not original:
+                return None
+        path = Path(original).resolve()
+        if (path.is_relative_to(store.upload_root)
+                and not path.is_relative_to(store.upload_root / "_visual_assets")
+                and path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
+                and f"{store.sha256_file(path)}{path.suffix.lower()}" == key):
+            _UPLOADED_IMAGE_PATHS[(knowledge_name, ref_id)] = str(path)
+            return str(path)
+    except (OSError, ValueError):
+        return None
+    return None
+
+
 def _asset_url(knowledge_name: str, ref_id: str, metadata: dict) -> str:
     """Expose a URL only when the referenced asset is a local file."""
     source = (_SOURCE_ASSETS.get(ref_id) or metadata.get("asset_path")
               or metadata.get("video_path") or metadata.get("source"))
+    if _UPLOADED_IMAGE_REF.fullmatch(ref_id):
+        source = _uploaded_image_path(knowledge_name, ref_id, metadata.get("asset_path"))
+        if not source:
+            return ""
+        return f"/multimodal_asset/{knowledge_name}/{ref_id}"
     if not source and str(ref_id).startswith(("audio_", "video_")):
         # 长视频片段：优先查帧索引（{shared_root}/.lv_frame_index.json，
         # long_video 入库时注册），一次 JSON 读取即可恢复路径与时间段，
@@ -190,6 +221,11 @@ def _infer_image_metadata(content: str, metadata: dict) -> dict:
     """Recover image provenance from legacy chunks containing Markdown links."""
     metadata = dict(metadata or {})
     content = content or ""
+    upload_marker = re.match(rf"^图片证据：ref://({_UPLOADED_IMAGE_REF.pattern})(?:\n|$)", content)
+    if upload_marker:
+        metadata.update(type="image", source_type="image", ref_id=upload_marker.group(1))
+        metadata.setdefault("image_reference", "ref://" + upload_marker.group(1))
+        return metadata
     match = _IMAGE_MARKDOWN_RE.search(content)
     if match:
         metadata.setdefault("image_alt", match.group(1).strip())
@@ -336,6 +372,8 @@ def _normalize_source(content: str, metadata: Optional[dict], score: float,
         or metadata.get("asset_path")
         or ""
     )
+    if _UPLOADED_IMAGE_REF.fullmatch(ref_id) and metadata.get("asset_path"):
+        source_name = metadata["asset_path"]
     if not source_name and metadata.get("image_reference"):
         source_name = metadata["image_reference"].split("?", 1)[0]
     source = {
@@ -375,7 +413,7 @@ def _normalize_source(content: str, metadata: Optional[dict], score: float,
         or metadata.get("source")
         or _SOURCE_ASSETS.get(ref_id)
     )
-    if ref_id and asset_path and os.path.isfile(str(asset_path)):
+    if ref_id and not _UPLOADED_IMAGE_REF.fullmatch(ref_id) and asset_path and os.path.isfile(str(asset_path)):
         _SOURCE_ASSETS[ref_id] = os.path.abspath(str(asset_path))
         if source_type in {"audio", "video"} and source.get("file_name") in {"音频片段", "视频片段"}:
             source["file_name"] = os.path.basename(str(asset_path))
@@ -732,9 +770,9 @@ def _query_response(answer: str, contexts: list, knowledge_name: str) -> dict:
 
 async def serve_multimodal_asset(knowledge_name: str, ref_id: str):
     """Serve a retrieved asset, clipping audio/video chunks when metadata allows."""
-    del knowledge_name
     segment = _AUDIO_SEGMENTS.get(ref_id, {}) or _VIDEO_SEGMENTS.get(ref_id, {})
-    path = segment.get("path") or _SOURCE_ASSETS.get(ref_id)
+    path = (_uploaded_image_path(knowledge_name, ref_id) if _UPLOADED_IMAGE_REF.fullmatch(ref_id)
+            else segment.get("path") or _SOURCE_ASSETS.get(ref_id))
     if not path or not os.path.isfile(path):
         raise HTTPException(status_code=HTTPStatus.NOT_FOUND, detail="素材不存在或当前不可访问")
     media_types = {

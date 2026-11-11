@@ -53,6 +53,19 @@ class HandoffTests(unittest.TestCase):
         job = self.start_job(post)
         self.assertIn('submit failed', job['result']['error'])
 
+    def test_confirm_preserves_visual_index_failure(self):
+        summarize = function('_summarize_confirm_response', {'Optional': Optional})
+        details = [{'file': 'manual.pdf', 'error_info': None}]
+        response = SimpleNamespace(status_code=200, json=lambda: {'details': details})
+        self.assertEqual(summarize(response, None)[0], 'complete')
+        details.append({'file': 'wheel.png', 'metrics': {'visual_index_error': 'timeout'}})
+        status, message, *_ = summarize(response, None)
+        self.assertEqual(status, 'warning')
+        for fragment in ('1/2', 'wheel.png', 'timeout'):
+            self.assertIn(fragment, message)
+        details.append({'file': 'broken.pdf', 'error_info': 'invalid file'})
+        self.assertEqual(summarize(response, None)[0], 'error')
+
     def test_empty_preview_does_not_drop_inflight_job(self):
         class Rerun(Exception):
             pass

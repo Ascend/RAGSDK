@@ -71,13 +71,13 @@ class MediaAssetStore:
         self.asset_root.mkdir(parents=True, exist_ok=True)
         if not self.asset_root.resolve().is_relative_to(self.upload_root):
             raise MediaStoreError("视觉素材目录越界")
-        sha256 = self._sha256_file(source)
+        sha256 = self.sha256_file(source)
         key = f"{sha256}{source.suffix.lower()}"
         destination = self.asset_root / key
         if destination.exists():
             if not destination.resolve().is_relative_to(self.asset_root.resolve()):
                 raise MediaStoreError("视觉素材路径越界")
-            if destination.stat().st_size != size or self._sha256_file(destination) != sha256:
+            if destination.stat().st_size != size or self.sha256_file(destination) != sha256:
                 raise MediaStoreError("已有同名视觉素材内容不一致")
             return StoredAsset(key, destination, sha256, size, False)
         if shutil.disk_usage(self.asset_root).free < size:
@@ -102,7 +102,7 @@ class MediaAssetStore:
             if destination.exists():
                 if not destination.resolve().is_relative_to(self.asset_root.resolve()):
                     raise MediaStoreError("视觉素材路径越界")
-                if destination.stat().st_size != copied or self._sha256_file(destination) != sha256:
+                if destination.stat().st_size != copied or self.sha256_file(destination) != sha256:
                     raise MediaStoreError("已有同名视觉素材内容不一致")
                 return StoredAsset(key, destination, sha256, copied, False)
             os.replace(temporary, destination)
@@ -156,7 +156,7 @@ class MediaAssetStore:
         shutil.rmtree(root)
 
     @staticmethod
-    def _sha256_file(path: Path) -> str:
+    def sha256_file(path: Path) -> str:
         digest = hashlib.sha256()
         with path.open("rb") as source:
             while chunk := source.read(_COPY_CHUNK_BYTES):

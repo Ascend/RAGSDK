@@ -96,13 +96,14 @@ class TestMineruImageDetails(unittest.TestCase):
             root = Path(directory)
             image = root / '2.PNG'
             image.write_bytes(b'fake-image-service-input')
-            source = root / 'mineru' / '2.md'
+            source = root / 'mineru' / 'full_dump.md'
             source.parent.mkdir()
+            (source.parent / "2.md").write_text("Stale caption from another task")
             table = '<table><tr><th>部件</th><th>数量</th></tr><tr><td>轮胎</td><td>4</td></tr></table>'
             source.write_text(WRAPPED + '\n' + table)
             parser_module = ModuleType('mx_rag.graphrag.multimodal.parser')
             parser_module.DocumentParser = lambda config: SimpleNamespace(
-                parse=lambda files: ([str(source)], []))
+                parse_stream=lambda files: iter([{"input_file": files[0], "md_file": str(source)}]))
             async def description(_):
                 return ''  # MinerU caption alone must remain usable.
             config = SimpleNamespace(output_folder=str(source.parent))
@@ -111,6 +112,10 @@ class TestMineruImageDetails(unittest.TestCase):
                           _generate_image_semantic_description=description)
             with patch.dict(NAMESPACE, values), patch.dict(sys.modules, {parser_module.__name__: parser_module}):
                 output = asyncio.run(NAMESPACE['_process_image_via_mineru'](str(image)))
+                self.assertTrue(output)
+                with patch.object(parser_module, 'DocumentParser', return_value=SimpleNamespace(
+                        parse_stream=lambda files: iter([{"input_file": files[0], "error": "failed"}]))):
+                    self.assertIsNone(asyncio.run(NAMESPACE['_process_image_via_mineru'](str(image))))
             self.assertEqual(output, str(image.with_suffix('.md')))
             text = Path(output).read_text()
             elements = partition_md(text=text)

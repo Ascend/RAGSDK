@@ -15,6 +15,8 @@ from mx_rag.document.loader import (
 )
 from mx_rag.document.splitter import MarkdownTextSplitter, MarkdownTableSplitter
 
+from .media_store import MediaAssetStore
+from .upload_utils import IMAGE_EXTENSIONS
 from .runtime import _config_manager, _log_config_if_changed
 from .multimodal_rag import _annotate_image_evidence, _annotate_audio_segments, _source_ref_id, _SOURCE_ASSETS, _AUDIO_SEGMENTS
 
@@ -146,6 +148,17 @@ def _log_split_chunks(docs: list):
 
 def _annotate_media_documents(docs: list, original_path: str = "") -> None:
     """Attach source provenance before text/metadata is handed to ingestion."""
+    original = Path(original_path)
+    if original.suffix.lower() in IMAGE_EXTENSIONS and original.is_file():
+        asset_path = str(original.resolve())
+        ref_id = f"image_{MediaAssetStore.sha256_file(original)}{original.suffix.lower()}"
+        for doc in docs:
+            doc.metadata.update(type="image", source_type="image", ref_id=ref_id,
+                                asset_path=asset_path, image_reference=original.name)
+            marker = f"图片证据：ref://{ref_id}\n"
+            if doc.page_content and not doc.page_content.startswith(marker):
+                doc.page_content = marker + doc.page_content
+        return
     _annotate_image_evidence(docs)
     if original_path and Path(original_path).suffix.lower() in {".aac", ".acc", ".mp3", ".wav"}:
         _annotate_audio_segments(docs, original_path)

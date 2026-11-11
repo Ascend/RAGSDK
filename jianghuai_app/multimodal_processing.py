@@ -542,32 +542,15 @@ async def _process_image_via_mineru(file_path: str):
         image_config.output_folder = image_output_folder
 
         # 复用 DocumentParser（MinerU 客户端，已封装任务提交/轮询/下载/解压）
-        # 注：parse 是同步阻塞操作（含 HTTP 轮询），用 asyncio.to_thread 包装避免阻塞事件循环
         from mx_rag.graphrag.multimodal.parser import DocumentParser
         parser = DocumentParser(image_config)
-        md_files, _image_files = await asyncio.to_thread(parser.parse, [file_path])
-
-        if not md_files:
-            logger.warning(f"MinerU produced no markdown for image: {file_path}")
+        # parse() 汇总整个输出目录；独立图片只能使用本次任务返回的 Markdown。
+        results = await asyncio.to_thread(list, parser.parse_stream([file_path]))
+        result = next((item for item in results if item.get("input_file") == file_path), {})
+        source_md = result.get("md_file")
+        if result.get("error") or not source_md:
+            logger.warning("MinerU produced no markdown for {}: {}", file_path, result.get("error"))
             return None
-
-        # 按 basename 精确匹配本次图片对应的 .md，避免取到 image_output_folder 中
-        # 上一次解析遗留的历史 .md 文件（image_output_folder 为共享目录，不会自动清理）
-        expected_md_name = Path(file_path).stem + ".md"
-        matched = [m for m in md_files if Path(m).name == expected_md_name]
-        if matched:
-            source_md = matched[0]
-            logger.info(f"MinerU image md matched by filename: {source_md} "
-                        f"(total candidates: {len(md_files)})")
-        else:
-            # 兜底：MinerU 偶发将 md 命名为 full_dump/model_output 等通用名时，
-            # 取 image_output_folder 下最新修改的 .md（按 mtime 排序）
-            md_files_by_mtime = sorted(md_files, key=lambda p: os.path.getmtime(p), reverse=True)
-            source_md = md_files_by_mtime[0]
-            logger.warning(
-                f"MinerU image md no match for '{expected_md_name}', "
-                f"using latest by mtime: {source_md}, all candidates: {md_files}"
-            )
 
         # MinerU 输出的 .md 文件名可能与原图片名不一致，统一重命名为 {图片名}.md
         # 以兼容下游 md_splitter 的 image_caption 保护逻辑（与 VLM 路径行为一致）

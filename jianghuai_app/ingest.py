@@ -123,7 +123,8 @@ def _cleanup_stale_pending_ingest() -> None:
     now = time.time()
     with _PENDING_INGEST_LOCK:
         stale = [tid for tid, rec in _PENDING_INGEST.items()
-                 if now - rec.get("created_at", 0) > _PENDING_INGEST_TTL_SECONDS]
+                 if now - max(rec.get("updated_at", rec.get("created_at", 0)),
+                              rec.get("last_accessed_at", 0)) > _PENDING_INGEST_TTL_SECONDS]
         for tid in stale:
             _PENDING_INGEST.pop(tid, None)
             logger.info(f"[_PENDING_INGEST] cleaned stale task: {tid}")
@@ -151,6 +152,7 @@ def _pending_snapshot(task_id: str) -> Optional[dict]:
         record = _PENDING_INGEST.get(task_id)
         if not record:
             return None
+        record["last_accessed_at"] = time.time()
         snapshot = {
             "task_id": task_id,
             "knowledge_name": record.get("knowledge_name"),

@@ -6,6 +6,7 @@
 """
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -167,3 +168,39 @@ def test_graph_node_content_carries_marker(protocol_env):
     assert src["end_time"] == 87.5
     assert src.get("frame_count") == 2
     assert src.get("frame_url") == f"/video_frames/{env['ref']}"
+
+
+def test_standalone_caption_resolves_original_image(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from jianghuai_app import media_store
+
+    image = tmp_path / "轮胎 展示.PNG"
+    image.write_bytes(b"test image")
+    source = str(image.with_suffix(".md"))
+    doc = SimpleNamespace(page_content="蓝色轮胎", metadata={"source": source})
+    monkeypatch.setattr(mr, "_UPLOADED_IMAGE_PATHS", {})
+    monkeypatch.setattr(media_store, "upload_file_dir", str(tmp_path))
+    documents._annotate_media_documents([doc], str(image))
+    texts, metadata = documents._prepare_texts_and_metadata([doc])
+    assert metadata[0]["source"] == source
+    evidence = mr._normalize_source(texts[0], metadata[0], 1.0, 1, "test")["source"]
+    assert evidence["source_type"] == "image"
+    assert evidence["file_name"] == image.name
+    assert evidence["asset_url"].endswith("/" + evidence["ref_id"])
+    response = asyncio.run(mr.serve_multimodal_asset("test", evidence["ref_id"]))
+    assert Path(response.path).read_bytes() == b"test image"
+
+    media_store.MediaAssetStore("test").put_file(image)
+    image.write_bytes(b"replacement")
+    mr._UPLOADED_IMAGE_PATHS.clear()
+    graph_hit = mr._normalize_source(doc.page_content, {}, 1.0, 1, "test")["source"]
+    assert graph_hit["asset_url"] == evidence["asset_url"]
+    response = asyncio.run(mr.serve_multimodal_asset("test", graph_hit["ref_id"]))
+    assert Path(response.path).read_bytes() == b"test image"
+    assert not mr._normalize_source(doc.page_content, {}, 1.0, 1, "other")["source"]["asset_url"]
+
+    embedded = SimpleNamespace(page_content="图片证据：images/wheel.png", metadata={})
+    documents._annotate_media_documents([embedded], str(tmp_path / "manual.docx"))
+    assert embedded.metadata["image_reference"] == "images/wheel.png"
+    assert "asset_path" not in embedded.metadata
