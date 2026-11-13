@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "stage": 0,
+  "date": "2026-10-19",
+  "workspace": "D:\\Ascend\\RAGSDK",
+  "branch": "jianghuai",
+  "head": "a5e2342faff08f285e51840fd0ba35c135a4b074",
+  "comparison_workspace": "D:\\Ascend\\RAGSDKjh",
+  "comparison_head": "94efeabac9f456c53cdf81dc04cb603befb18ed7",
+  "protected_files": {
+    "jianghuai_app/routes/retrieval.py": {
+      "sha256_raw": "676480bb125c4e35dbd1593ec8a2f632cb898d475b3751e1f815266871c24de3",
+      "sha256_lf": "cde7a64ff7ab0899a3527ef59250fc908831c17a7907ea8138878cb2e6718945"
+    },
+    "jianghuai_app/retrieval.py": {
+      "sha256_raw": "38fb9dbb5ecedcc91a3a3b9fae742201d72c1d457401838fad551062634558d5",
+      "sha256_lf": "9c679c27661d9da46cdc11c10f31e304b32f30ef5bb32e71c5c6ac9818d26a8b"
+    },
+    "jianghuai_app/pipelines.py": {
+      "sha256_raw": "78e5f3a93725a44bdcbe5c3dbb08c1db0e735f7398f1b70a77131a6abd6c25bc",
+      "sha256_lf": "fae329bd5331ec697ee3f9e9f3c0a7692cd4ef9d1956eef49a41c479d2dafc04"
+    },
+    "jianghuai_app/model_clients.py": {
+      "sha256_raw": "1f7f54c55c7e18ddeab300f85fe639d58c80a3635167e3f537ba65084735355d",
+      "sha256_lf": "3e3cf22478e54282109efad5bd0f5dcf7ec6e49a28a7c171dc93674bbd3b32d7"
+    },
+    "jianghuai_app/multimodal_rag.py": {
+      "sha256_raw": "4e4e9a2bac36a2d46ee37aa37e230b11af9eaf95ae02c847bcd498ab2a72ec91",
+      "sha256_lf": "a521b71c03aa6f325e5bf5b404ad5f9d8ed96022354531db6a46eaa84f3d83c8"
+    },
+    "jianghuai_app/visual_retrieval.py": {
+      "sha256_raw": "915e43a43f78014f023995cc2fc71e0be57979a81d308a330b0dcaef05a88c2e",
+      "sha256_lf": "9367d7c12b2bfc76d8198fe7498f0f32e6eaa288cb79fc86b071b796ce769c95"
+    },
+    "jianghuai_app/visual_embedding.py": {
+      "sha256_raw": "68d9770ca977e419bb6079657256cac75e24f0e8dbe5443e66e604908e4e0a47",
+      "sha256_lf": "6bf43acb89ac92722d1f3bb667a591fb2b2ce694b868bcfa7c6194b4129d45b0"
+    },
+    "jianghuai_app/visual_qa.py": {
+      "sha256_raw": "20ac8d5259705d25627c9d9c582d748eeca985d475ba37be6da1c9321ee50925",
+      "sha256_lf": "6454cc5b479f8d51eab16c87d69d54c4dfc38ab94ca994d8255853f25625ecce"
+    },
+    "jianghuai_app/routes/multimodal_query.py": {
+      "sha256_raw": "f953d6142853269545d5773065031f8a8ec9b5043f23080f5a533de8e56e5465",
+      "sha256_lf": "5295ebfd0181fe8937eee2db9e41b7f7770031ec82797373417f0ee6301db825"
+    },
+    "jianghuai_app/media_index.py": {
+      "sha256_raw": "772876324f1c5708b9a3862ad1a2e165f3489fb2e569f03f74514333b5a5fdb2",
+      "sha256_lf": "847a90e84183e581cabe5de4e7dcfd1a69134203932dcaf748b8b9e161a4c101"
+    },
+    "jianghuai_app/media_store.py": {
+      "sha256_raw": "82371f3ef6a5c71a4362043dfd0dd15346de5a793168999938e91ff9a64d2a91",
+      "sha256_lf": "62b241cf62b4237939f4634da48796f8e443e59746258250de034751207d42c4"
+    },
+    "jianghuai_app/media_generation.py": {
+      "sha256_raw": "746ed1a0a28ddccfff7b5024421c21e884f7585a4ee4e9d9b8327fa8a7bf252d",
+      "sha256_lf": "4eb245eb622d9d3a4bbc10de3775dec2d80160390f39fbc613d7c65a7b1984a2"
+    },
+    "jianghuai_app/image_ingestion.py": {
+      "sha256_raw": "669328bc6d2f6a834b6aa51a75a3fb3f17bbbd15369a2a69bd822b9fe7eb3435",
+      "sha256_lf": "e69e1bd63b7447456bae6ce92ce67db46381072daee2be9e92fbeef9aa36e365"
+    },
+    "jianghuai_app/video_ingestion.py": {
+      "sha256_raw": "2f659ffbe6764d6806691f1c660945333c1b39ee54fec38e19d422a16130b472",
+      "sha256_lf": "5cb2b25df341388749ed96bf1aa0d4bf95b40d441e08a8a4ffb0d13b14ff59c5"
+    },
+    "jianghuai_app/upload_service.py": {
+      "sha256_raw": "d73f42415cb3ac605b4619b85cec99b6d864cc3bf53c69cac409799f16ba2b06",
+      "sha256_lf": "3ec6d9982cc4300e33da5e649af9eb8d0d0d2cc9d786f642dc49f8e0b65432b0"
+    },
+    "jianghuai_app/ingestion_service.py": {
+      "sha256_raw": "973db096254039b8a8078e2e3028f1f1b04035dab03d6fe3f84da0cb3ebd7a64",
+      "sha256_lf": "4ac58795e9ab9928c6f6af440da856bc24a25c29d79d43248179ac4415591f09"
+    },
+    "jianghuai_app/long_video.py": {
+      "sha256_raw": "129763e856677687ef85c29fc32c208b2972a62a167f9b9da01a06a4aafcdf9a",
+      "sha256_lf": "270db2908a6192473f26de8cabcd90296f314809fc99343da73e782497e5dddc"
+    },
+    "jianghuai_app/multimodal_processing.py": {
+      "sha256_raw": "17638dcd78b1e800ae93cc4e8d05c0182516448d67acfd52e78e436f0332b277",
+      "sha256_lf": "24426cb6c960cf0f2db3d7f25badf42c4e200e08dba0ce7de5d7e02c11ee6320"
+    },
+    "mx_rag/graphrag/multimodal/extractor.py": {
+      "sha256_raw": "d7fb0cb9aa8d8b9f1ea3651fc915bcf2ab19fd4a051999015eb6557e775907e0",
+      "sha256_lf": "f2ad0fdff58c0a051585ed493b24d41aadd1ceefc5ad79ac8836be0938c6f16a"
+    },
+    "mx_rag/storage/document_store/milvus_storage.py": {
+      "sha256_raw": "7c7843f89bc7d4cb93b1b7e126a08d3b6848654f006652d214be15d0b539ceaf",
+      "sha256_lf": "33428e1e8661928bdbe5c56a66954d2498091c479a412438b3da0b6d2aa7c32b"
+    }
+  },
+  "allowed_integration_files": {
+    "web.py": {
+      "sha256_raw": "c0f50e43b579e3468a0692232ff0812685d984a9ea5eaf2213dd07575e507fdb",
+      "sha256_lf": "e25ce7d7cf8ba5e0e238603e1b3bcbf641c11e983d49ddc19c7149de7a10a4d5"
+    },
+    "dify_graph_jianghuai.py": {
+      "sha256_raw": "50ed52aeb6386a6fdffd1e2775ef285c0f91d80373f1984d3e1b81a65b28d059",
+      "sha256_lf": "2480d91233e7c00bbe717f6e5a41f43b3f49c19f534dd1cfd4d0aeb2c729a025"
+    }
+  },
+  "comparison_equal_after_newline_normalization": {
+    "jianghuai_app/routes/retrieval.py": true,
+    "jianghuai_app/retrieval.py": true,
+    "jianghuai_app/pipelines.py": true,
+    "jianghuai_app/model_clients.py": true,
+    "jianghuai_app/multimodal_rag.py": true,
+    "jianghuai_app/visual_retrieval.py": true,
+    "jianghuai_app/visual_embedding.py": true,
+    "jianghuai_app/visual_qa.py": true,
+    "jianghuai_app/routes/multimodal_query.py": true,
+    "jianghuai_app/media_index.py": true,
+    "jianghuai_app/media_store.py": true,
+    "jianghuai_app/media_generation.py": true,
+    "jianghuai_app/image_ingestion.py": true,
+    "jianghuai_app/video_ingestion.py": true,
+    "jianghuai_app/upload_service.py": true,
+    "jianghuai_app/ingestion_service.py": true,
+    "jianghuai_app/long_video.py": true,
+    "jianghuai_app/multimodal_processing.py": false,
+    "mx_rag/graphrag/multimodal/extractor.py": false,
+    "mx_rag/storage/document_store/milvus_storage.py": true,
+    "web.py": true,
+    "dify_graph_jianghuai.py": true
+  },
+  "legacy_routes": {
+    "/graph_query": {
+      "method": "POST",
+      "file": "jianghuai_app/routes/retrieval.py",
+      "function": "retrieve",
+      "parameters": [
+        "arg"
+      ]
+    },
+    "/normal_query": {
+      "method": "POST",
+      "file": "jianghuai_app/routes/retrieval.py",
+      "function": "retrieve",
+      "parameters": [
+        "arg"
+      ]
+    },
+    "/fusion_query": {
+      "method": "POST",
+      "file": "jianghuai_app/routes/retrieval.py",
+      "function": "retrieve",
+      "parameters": [
+        "arg"
+      ]
+    },
+    "/multimodal_query": {
+      "method": "POST",
+      "file": "jianghuai_app/routes/multimodal_query.py",
+      "function": "multimodal_query",
+      "parameters": [
+        "file",
+        "knowledge_name",
+        "query",
+        "answer",
+        "top_k",
+        "score_threshold"
+      ]
+    },
+    "/visual_asset/{knowledge_name}/{record_id}": {
+      "method": "GET",
+      "file": "jianghuai_app/routes/multimodal_query.py",
+      "function": "visual_asset",
+      "parameters": [
+        "knowledge_name",
+        "record_id"
+      ]
+    }
+  },
+  "verification": {
+    "syntax_parse": {
+      "files": 39,
+      "status": "passed"
+    },
+    "caption_regression": {
+      "command": "python -B tests/python/graphrag/test_caption_literal_replacement.py",
+      "tests": 3,
+      "status": "passed"
+    },
+    "existing_visual_pytest_suite": {
+      "status": "not_run",
+      "reason": "pytest unavailable in both local Python environments"
+    },
+    "real_services": {
+      "status": "not_verified_locally"
+    },
+    "previous_bugs": {
+      "status": "resolved_as_reported_by_user",
+      "local_runtime_regression": "pending"
+    }
+  },
+  "initial_worktree": {
+    "web.py": "git reports modified; normalized Git blob equals HEAD; preserved",
+    "proposal": "untracked document from this chat; retained"
+  },
+  "media_semantics": {
+    "query_controls": [
+      "intent",
+      "answer"
+    ],
+    "query_changes_similarity_ranking": false,
+    "similar_video": "existing keyframe similarity aggregated by video segment"
+  }
+}

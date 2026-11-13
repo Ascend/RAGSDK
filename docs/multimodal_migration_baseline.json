@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-12",
+  "workspace": "D:\\Ascend\\RAGSDKjh",
+  "branch": "jianghuai",
+  "head": "5420f8812f75718dff7b768eed1d5cc3edb39d6c",
+  "source_workspace": "D:\\Ascend\\RAGSDK",
+  "source_commits": [
+    "eb7ba624c2b70e7931414eb6a863754152dfbdee",
+    "08caac4835cf5897744b2ccde68e5a79d2ce661c"
+  ],
+  "note": "Migration preservation checks use the actual project HEAD before migration. multimodal_integration_baseline.json remains the historical source baseline."
+}

@@ -1,0 +1,14 @@
+{
+  "checked_at": "2026-11-11T08:48:11.911231+00:00",
+  "ssh_session_closed": true,
+  "services": {
+    "frontend": {
+      "url": "http://179.168.2.2:5200/_stcore/health",
+      "http": 200
+    },
+    "backend": {
+      "url": "http://179.168.2.2:52000/openapi.json",
+      "http": 200
+    }
+  }
+}

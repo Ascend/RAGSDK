@@ -1,0 +1,28 @@
+{
+  "health": {
+    "frontend": 200,
+    "backend": 200
+  },
+  "processes": {
+    "frontend": {
+      "pid": 7881,
+      "cwd": "/home/r50064658/RAGSDK",
+      "parent_pid": 1,
+      "RAG_BACKEND_URL": "http://179.168.2.2:52000"
+    },
+    "backend": {
+      "pid": 7039,
+      "cwd": "/home/r50064658/RAGSDK",
+      "parent_pid": 1
+    }
+  },
+  "protected_files": 20,
+  "unchanged_protected_files": 17,
+  "documented_storage_fixes": [
+    "jianghuai_app/media_index.py",
+    "jianghuai_app/media_generation.py",
+    "mx_rag/storage/document_store/milvus_storage.py"
+  ],
+  "three_retrieval_algorithms_unchanged": true,
+  "native_media_markdown_filter_deployed": true
+}

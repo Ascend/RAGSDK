@@ -1,0 +1,118 @@
+{
+  "date": "2026-11-12",
+  "target_head_before_migration": "5420f8812f75718dff7b768eed1d5cc3edb39d6c",
+  "source_commits": [
+    "eb7ba624c2b70e7931414eb6a863754152dfbdee",
+    "08caac4835cf5897744b2ccde68e5a79d2ce661c"
+  ],
+  "protected_project_files_sha256_lf": {
+    "jianghuai_app/routes/retrieval.py": "cde7a64ff7ab0899a3527ef59250fc908831c17a7907ea8138878cb2e6718945",
+    "jianghuai_app/retrieval.py": "9c679c27661d9da46cdc11c10f31e304b32f30ef5bb32e71c5c6ac9818d26a8b",
+    "jianghuai_app/pipelines.py": "fae329bd5331ec697ee3f9e9f3c0a7692cd4ef9d1956eef49a41c479d2dafc04",
+    "jianghuai_app/model_clients.py": "3e3cf22478e54282109efad5bd0f5dcf7ec6e49a28a7c171dc93674bbd3b32d7",
+    "jianghuai_app/visual_retrieval.py": "9367d7c12b2bfc76d8198fe7498f0f32e6eaa288cb79fc86b071b796ce769c95",
+    "jianghuai_app/visual_embedding.py": "6bf43acb89ac92722d1f3bb667a591fb2b2ce694b868bcfa7c6194b4129d45b0",
+    "jianghuai_app/visual_qa.py": "6454cc5b479f8d51eab16c87d69d54c4dfc38ab94ca994d8255853f25625ecce",
+    "jianghuai_app/routes/multimodal_query.py": "5295ebfd0181fe8937eee2db9e41b7f7770031ec82797373417f0ee6301db825",
+    "jianghuai_app/documents.py": "7c556524c887c789b8634487471657dae2f686558882b615ebbdd093c58894fd",
+    "jianghuai_app/ingest.py": "668967b97cfce37ac5868ee955ba13a516a39630eceb664bae3416f5a9ef8ec6",
+    "jianghuai_app/media_store.py": "bbde22b92a5a8583f7b302a176617a938e765225ea11cdf4fe833ac42fb4f7e2",
+    "jianghuai_app/multimodal_processing.py": "71a4a719b56eee3d687d1aadbd547d0770295c691282451235afe5fd1b1a195c",
+    "jianghuai_app/multimodal_rag.py": "d208c372ccda223b6622cda07cc3772f93406657e78bf8328167fff849fb1519",
+    "mx_rag/graphrag/relation_extraction.py": "014c4cf957a05c2e6c4a2f4c3709e4301238fad4daf2d843b3e479d9829be2d3",
+    "mx_rag/joint_extraction_structured.py": "8c4bd776f8b76718251366560e1dbe6d811ab734ca7434413889af9e96f98121"
+  },
+  "source_code_equal_files": [
+    "dify_graph_jianghuai.py",
+    "jianghuai_app/multimodal_auto.py",
+    "jianghuai_app/routes/multimodal_query_auto.py",
+    "jianghuai_app/retrieval_errors.py",
+    "jianghuai_app/media_index.py",
+    "jianghuai_app/media_generation.py",
+    "mx_rag/storage/milvus_compat.py",
+    "mx_rag/storage/document_store/milvus_storage.py",
+    "mx_rag/storage/vectorstore/milvus.py",
+    "script/check_multimodal_auto.py"
+  ],
+  "syntax_checked_python_files": [
+    "dify_graph_jianghuai.py",
+    "jianghuai_app/media_generation.py",
+    "jianghuai_app/media_index.py",
+    "jianghuai_app/multimodal_auto.py",
+    "jianghuai_app/retrieval_errors.py",
+    "jianghuai_app/routes/multimodal_query_auto.py",
+    "mx_rag/storage/document_store/milvus_storage.py",
+    "mx_rag/storage/milvus_compat.py",
+    "mx_rag/storage/vectorstore/milvus.py",
+    "script/check_multimodal_auto.py",
+    "tests/python/multimodal_auto/test_live_check_runner.py",
+    "tests/python/multimodal_auto/test_milvus_lite_refresh.py",
+    "tests/python/multimodal_auto/test_multimodal_auto.py",
+    "tests/python/multimodal_auto/test_multimodal_media_rendering.py",
+    "tests/python/multimodal_auto/test_multimodal_query_auto_routes.py",
+    "tests/python/multimodal_auto/test_multimodal_query_ui.py",
+    "tests/python/multimodal_auto/test_retrieval_errors.py",
+    "tests/python/visual/test_media_index.py",
+    "web.py"
+  ],
+  "query_ui_preservation": "Passed against target HEAD in test_multimodal_query_ui.py",
+  "diff_check": "passed",
+  "target_workspace": "D:\\Ascend\\RAGSDKjh",
+  "scope": "Local migration verification; historical server evidence is separate",
+  "suites": [
+    {
+      "path": "tests/python/multimodal_auto",
+      "passed": 144,
+      "skipped": 0,
+      "evidence": ".cache/migration-multimodal.xml"
+    },
+    {
+      "path": "tests/python/visual",
+      "passed": 100,
+      "skipped": 1,
+      "evidence": "Local pytest output: 100 passed, 1 skipped, 1 warning in 64.75s",
+      "skip_reason": "test_live_media_collection_lifecycle: RAGSDK_TEST_MILVUS_URL not configured"
+    },
+    {
+      "path": "tests/python/long_video",
+      "passed": 24,
+      "skipped": 0,
+      "evidence": "Local pytest output: 24 passed, 1 warning in 2.43s"
+    },
+    {
+      "paths": [
+        "tests/python/image_markdown",
+        "tests/python/web",
+        "tests/python/graphrag/test_joint_extraction_structured.py",
+        "tests/python/graphrag/test_relation_extraction.py",
+        "tests/python/graphrag/test_caption_literal_replacement.py",
+        "tests/python/graphrag/test_package_import_light.py"
+      ],
+      "passed": 63,
+      "subtests_passed": 41,
+      "skipped": 0,
+      "evidence": ".cache/migration-project-regressions.xml"
+    }
+  ],
+  "totals": {
+    "passed": 331,
+    "subtests_passed": 41,
+    "skipped": 1,
+    "failed": 0
+  },
+  "runtime": {
+    "python": "3.10.11",
+    "streamlit": "1.60.0",
+    "sqlalchemy": "2.0.23",
+    "pymilvus": "2.5.18",
+    "business_dependencies": "Existing project .venv",
+    "test_tooling": "Missing test packages borrowed from source repository test venv"
+  },
+  "resolved_test_setup_failures": [
+    "UI preservation baseline changed from historical source HEAD to actual destination pre-migration HEAD",
+    "Added official NLTK punkt_tab/tagger resources to ignored test cache; image parsing regressions then passed"
+  ],
+  "server_deployed_this_run": false,
+  "historical_server_evidence": "docs/服务器联调记录-2026-11-11.md",
+  "git_commit_or_push_performed": false
+}

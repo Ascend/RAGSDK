@@ -1,0 +1,41 @@
+server_regression_after_browser_renderer_fix
+........................................................................ [ 29%]
+........................................................................ [ 58%]
+.....................................s.................................. [ 87%]
+................................                         [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.11/site-packages/pydub/utils.py:14
+  /usr/local/lib/python3.11/site-packages/pydub/utils.py:14: DeprecationWarning: 'audioop' is deprecated and slated for removal in Python 3.13
+    import audioop
+
+.cache/server-tests/lib/python3.11/site-packages/setuptools/command/easy_install.py:41
+  /home/r50064658/RAGSDK/.cache/server-tests/lib/python3.11/site-packages/setuptools/command/easy_install.py:41: DeprecationWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html
+    import pkg_resources
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+247 passed, 1 skipped, 2 warnings, 16 subtests passed in 34.94s
+
+
+long_video_regression_after_renderer_fix
+.......................                                                  [100%]
+23 passed in 0.68s
+
+
+real_lite_lifecycle_after_renderer_fix
+.                                                                        [100%]
+=============================== warnings summary ===============================
+tests/python/visual/test_media_index_live.py::test_live_media_collection_lifecycle
+  /usr/local/lib/python3.11/site-packages/faiss/loader.py:45: DeprecationWarning:
+
+    `numpy.distutils` is deprecated since NumPy 1.23.0, as a result
+    of the deprecation of `distutils` itself. It will be removed for
+    Python >= 3.12. For older Python versions it will remain present.
+    It is recommended to use `setuptools < 60.0` for those Python versions.
+    For more details, see:
+      https://numpy.org/devdocs/reference/distutils_status_migration.html
+
+
+    import numpy.distutils.cpuinfo
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+1 passed, 1 warning in 1.63s

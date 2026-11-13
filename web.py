@@ -4473,6 +4473,7 @@ def _render_multimodal_answer(markdown_text: str, sources: list) -> str:
         browser_asset_url(item.get("source", {}).get("asset_url"))
         for item in sources
         if item.get("source", {}).get("asset_url")
+        and item.get("source", {}).get("source_type") not in {"video", "audio"}
     }
 
     def keep_registered_image(match):
@@ -4775,44 +4776,32 @@ with tab_query:
         c1, c2 = st.columns([3, 2])
         with c1:
             query = st.text_input(
-                "查询表达式", placeholder="请输入查询问题",
+                "查询表达式", placeholder="输入问题，或上传图片/视频查找相似素材",
                 label_visibility="collapsed",
             )
         with c2:
             # 检索模式改为下拉框选择形式
             mode = st.selectbox(
                 "检索策略",
-                options=["graph_query", "normal_query", "fusion_query", "multimodal_query"],
+                options=["graph_query", "normal_query", "fusion_query"],
                 format_func=lambda x: {
                     "graph_query": "图谱检索 (graph_query)",
                     "normal_query": "普通检索 (normal_query)",
                     "fusion_query": "融合检索 (fusion_query)",
-                    "multimodal_query": "视觉检索与问答",
                 }[x],
                 label_visibility="collapsed",
             )
 
-        uploaded_query_media = None
-        generate_visual_answer = True
-        if mode == "multimodal_query":
-            uploaded_query_media = st.file_uploader(
-                "上传查询图片或视频",
-                type=["jpg", "jpeg", "png", "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm"],
-                accept_multiple_files=False,
-                help="图片最大 50 MiB；视频最大 100 MiB、最长 30 秒。问题可留空，仅执行相似素材检索。",
-                key="multimodal_query_media",
-            )
-            generate_visual_answer = st.checkbox(
-                "生成自然语言回答",
-                value=True,
-                help="关闭后只执行视觉召回，不调用 VLM。问题留空时也不会生成回答。",
-            )
-
-        query_disabled = (
-            uploaded_query_media is None
-            if mode == "multimodal_query"
-            else not query.strip()
+        uploaded_query_media = st.file_uploader(
+            "上传查询图片或视频（可选）",
+            type=["jpg", "jpeg", "png", "mp4", "avi", "mov", "mkv", "flv", "wmv", "webm"],
+            accept_multiple_files=False,
+            help="图片最大 50 MiB；视频最大 100 MiB、最长 30 秒。问题留空时查找相似素材，填写问题后自动判断检索或问答。",
+            key="multimodal_query_media",
         )
+        st.caption("纯文字使用所选检索策略；上传图片或视频后，共用相似素材检索与多模态问答。")
+
+        query_disabled = not query.strip() and uploaded_query_media is None
         ask_btn = st.button("执行查询", type="primary", disabled=query_disabled)
 
     # 高级检索参数：常驻展开（取消折叠），三个参数竖向依次排列、统一左对齐、间距均匀
@@ -4830,12 +4819,11 @@ with tab_query:
         kn = get_knowledge_name()
         if not kn:
             st.error("请先在左侧边栏选择知识库。")
-        elif mode == "multimodal_query":
+        elif uploaded_query_media is not None:
             uploaded_query_media.seek(0)
             form_data = {
                 "knowledge_name": kn,
                 "query": query.strip(),
-                "answer": str(bool(generate_visual_answer)).lower(),
                 "top_k": str(top_k),
                 "score_threshold": str(score_threshold),
             }
@@ -4847,10 +4835,10 @@ with tab_query:
                     upload_type,
                 )
             }
-            with st.spinner("正在执行视觉检索..."):
+            with st.spinner("正在理解请求并执行相似检索或问答..."):
                 resp = request(
                     "POST",
-                    "/multimodal_query",
+                    "/multimodal_query_auto",
                     data=form_data,
                     files=files,
                     timeout=QUERY_TIMEOUT,
@@ -4861,35 +4849,41 @@ with tab_query:
             elif resp.status_code < 300:
                 try:
                     data = resp.json()
+                    if not isinstance(data, dict):
+                        raise ValueError("响应格式不合法")
                 except ValueError:
                     st.error(f"响应解析失败：{resp.text}")
-                    data = {}
+                    data = None
 
-                answer = data.get("answer_markdown") or ""
-                answer_basis = data.get("answer_basis") or "none"
-                matches = data.get("matches") or []
+                if data is not None:
+                    if data.get("intent") == "unsupported":
+                        st.info(data.get("answer_markdown") or "当前只支持相似素材检索与图片/视频问答。")
+                    else:
+                        answer = data.get("answer_markdown") or ""
+                        answer_basis = data.get("answer_basis") or "none"
+                        matches = data.get("matches") or []
 
-                if answer.strip():
-                    st.markdown(
-                        f'#### {icon("message-circle", 16, THEME["primary"])} 回答',
-                        unsafe_allow_html=True,
-                    )
-                    st.markdown(answer)
-                    if answer_basis == "query_media":
-                        st.caption("回答仅依据本次上传的图片或视频；知识库中未找到匹配素材。")
-                    elif answer_basis == "visual_and_linked_context":
-                        st.caption("回答结合了本次上传媒体、视觉命中素材及其直接关联资料。")
+                        if answer.strip():
+                            st.markdown(
+                                f'#### {icon("message-circle", 16, THEME["primary"])} 回答',
+                                unsafe_allow_html=True,
+                            )
+                            st.markdown(answer)
+                            if answer_basis == "query_media":
+                                st.caption("回答仅依据本次上传的图片或视频；知识库中未找到匹配素材。")
+                            elif answer_basis == "visual_and_linked_context":
+                                st.caption("回答结合了本次上传媒体、视觉命中素材及其直接关联资料。")
 
-                st.markdown(
-                    f'#### {icon("image", 16, THEME["primary"])} 视觉匹配结果',
-                    unsafe_allow_html=True,
-                )
-                if matches:
-                    st.caption(f"共找到 {len(matches)} 个匹配素材")
-                    for i, item in enumerate(matches, start=1):
-                        _render_visual_match(item, i)
-                else:
-                    st.info("未在知识库中找到达到当前分数阈值的相似素材。")
+                        st.markdown(
+                            f'#### {icon("image", 16, THEME["primary"])} 视觉匹配结果',
+                            unsafe_allow_html=True,
+                        )
+                        if matches:
+                            st.caption(f"共找到 {len(matches)} 个匹配素材")
+                            for i, item in enumerate(matches, start=1):
+                                _render_visual_match(item, i)
+                        else:
+                            st.info("未在知识库中找到达到当前分数阈值的相似素材。")
             else:
                 try:
                     err_json = resp.json()

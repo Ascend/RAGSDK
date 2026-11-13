@@ -183,6 +183,112 @@ def test_model_or_dimension_change_requires_explicit_rebuild(tmp_path):
     assert len(backend.rows) == 1
 
 
+@pytest.mark.parametrize("with_rows", [False, True])
+def test_schema_survives_lite_description_loss_and_store_reopen(tmp_path, with_rows):
+    backend = FakeMilvus()
+    db = tmp_path / "meta.db"
+    index = MediaIndex("demo", client=backend, generations=MediaGenerationStore(db))
+    if with_rows:
+        index.replace_file("photo.md", [_record()], [[0.1, 0.2]])
+    else:
+        index.ensure(2, "clip-v1", "phash-color-v1")
+    backend.schema["description"] = ""
+    reopened = MediaIndex("demo", client=backend, generations=MediaGenerationStore(db))
+    reopened.ensure(2, "clip-v1", "phash-color-v1")
+    assert len(reopened.search([0.1, 0.2], "clip-v1", "phash-color-v1", 5)) == int(with_rows)
+    with pytest.raises(MediaIndexError):
+        reopened.ensure(2, "different-model", "phash-color-v1")
+    with pytest.raises(MediaIndexError):
+        reopened.ensure(3, "clip-v1", "phash-color-v1")
+
+
+@pytest.mark.parametrize("read", ["iter_metadata", "search", "get"])
+def test_read_after_restart_loads_released_collection(tmp_path, read):
+    class ReleasedMilvus(FakeMilvus):
+        loaded = False
+
+        def load_collection(self, name):
+            self.loaded = True
+
+        def query_iterator(self, **kwargs):
+            assert self.loaded, "collection released"
+            return super().query_iterator(**kwargs)
+
+        def search_iterator(self, **kwargs):
+            assert self.loaded, "collection released"
+            return super().search_iterator(**kwargs)
+
+        def get(self, **kwargs):
+            assert self.loaded, "collection released"
+            return super().get(**kwargs)
+
+    backend = ReleasedMilvus()
+    store = MediaGenerationStore(tmp_path / "meta.db")
+    original = MediaIndex("demo", client=backend, generations=store)
+    original.replace_file("photo.md", [_record()], [[0.1, 0.2]])
+    backend.loaded = False
+    backend.schema["description"] = ""
+    reopened = MediaIndex("demo", client=backend, generations=MediaGenerationStore(store.db_path))
+    if read == "iter_metadata":
+        assert len(list(reopened.iter_metadata())) == 1
+    elif read == "search":
+        assert reopened.search([0.1, 0.2], "clip-v1", "phash-color-v1", 1)
+    else:
+        assert reopened.get(_record().stable_id("demo", 1)) is not None
+
+
+def test_legacy_schema_recovers_only_from_consistent_existing_rows(tmp_path):
+    backend = FakeMilvus()
+    index = MediaIndex("demo", client=backend,
+                       generations=MediaGenerationStore(tmp_path / "old.db"))
+    index.replace_file("photo.md", [_record()], [[0.1, 0.2]])
+    backend.schema["description"] = ""
+    # 模拟升级前没有 SQLite 清单的已有视觉索引。
+    restored = MediaIndex("demo", client=backend,
+                          generations=MediaGenerationStore(tmp_path / "upgraded.db"))
+    assert len(restored.search([0.1, 0.2], "clip-v1", "phash-color-v1", 5)) == 0
+    restored.ensure(2, "clip-v1", "phash-color-v1")
+    assert restored.generations.schema_info("demo", restored.name) is not None
+    with pytest.raises(MediaIndexError):
+        restored.ensure(2, "current-but-wrong-model", "phash-color-v1")
+
+
+@pytest.mark.parametrize("case", ["empty", "mixed", "malformed", "dimension_changed"])
+def test_schema_recovery_rejects_unknown_or_conflicting_versions(tmp_path, case):
+    backend = FakeMilvus()
+    index = MediaIndex("demo", client=backend,
+                       generations=MediaGenerationStore(tmp_path / "meta.db"))
+    index.replace_file("photo.md", [_record()], [[0.1, 0.2]])
+    backend.schema["description"] = ""
+    if case == "dimension_changed":
+        next(f for f in backend.schema["fields"] if f["name"] == "vector")["params"]["dim"] = 3
+    else:
+        index.generations = MediaGenerationStore(tmp_path / "without-manifest.db")
+        if case == "empty":
+            backend.rows.clear()
+        elif case == "mixed":
+            backend.rows[99] = {**next(iter(backend.rows.values())), "model_id": "another-model"}
+        else:
+            backend.schema["description"] = "invalid-json"
+    with pytest.raises(MediaIndexError):
+        index.ensure(2, "clip-v1", "phash-color-v1")
+
+
+@pytest.mark.parametrize("cleanup", ["finish_retired", "delete_collection_generations", "delete_knowledge"])
+def test_schema_manifest_cleanup_does_not_affect_other_knowledge(tmp_path, cleanup):
+    store = MediaGenerationStore(tmp_path / "meta.db")
+    info = (2, "a" * 64, "phash-color-v1")
+    store.save_schema_info("demo", "collection", info)
+    store.save_schema_info("other", "collection", info)
+    with pytest.raises(ValueError):
+        store.save_schema_info("demo", "collection", (2, "b" * 64, "phash-color-v1"))
+    assert store.schema_info("demo", "collection") == info
+    args = ("demo",) if cleanup == "delete_knowledge" else ("demo", "collection")
+    getattr(store, cleanup)(*args)
+    assert store.schema_info("demo", "collection") is None
+    assert store.schema_info("other", "collection") == info
+
+
 def test_partial_upsert_failure_keeps_previous_file_records(tmp_path):
     backend = FakeMilvus()
     index = MediaIndex("demo", client=backend, generations=MediaGenerationStore(tmp_path / "meta.db"))

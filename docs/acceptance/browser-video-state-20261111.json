@@ -1,0 +1,54 @@
+{
+  "tested_at": "2026-11-11T08:43:03.141Z",
+  "test_method": "Text query against existing indexed video; actual playback and native progress-bar drag",
+  "playback": {
+    "currentTime": 3,
+    "duration": 3,
+    "ended": true,
+    "error": null,
+    "height": 480,
+    "readyState": 4,
+    "width": 640
+  },
+  "seek_seconds": 1.497702,
+  "media_after_renderer_fix": {
+    "images": [
+      {
+        "height": 480,
+        "loaded": true,
+        "src": "http://179.168.2.2:52000/video_frames/video_e3153715d5bf_s0000/0",
+        "width": 640
+      },
+      {
+        "height": 480,
+        "loaded": true,
+        "src": "http://179.168.2.2:52000/video_frames/video_e3153715d5bf_s0000/0",
+        "width": 640
+      }
+    ],
+    "videos": [
+      {
+        "duration": 3,
+        "ended": false,
+        "error": null,
+        "height": 480,
+        "paused": true,
+        "readyState": 4,
+        "src": "http://179.168.2.2:52000/multimodal_asset/automm_accept_20261111_fa0b4b/video_e3153715d5bf_s0000",
+        "time": 1.497702,
+        "width": 640
+      },
+      {
+        "duration": 3,
+        "ended": false,
+        "error": null,
+        "height": 480,
+        "paused": true,
+        "readyState": 4,
+        "src": "http://179.168.2.2:52000/multimodal_asset/automm_accept_20261111_fa0b4b/video_e3153715d5bf_s0000",
+        "time": 0,
+        "width": 640
+      }
+    ]
+  }
+}

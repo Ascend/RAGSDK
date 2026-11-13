@@ -1,0 +1,404 @@
+{
+  "date": "2026-11-11",
+  "knowledge": "automm_accept_20261111_fa0b4b",
+  "automated_acceptance": "passed",
+  "regression": [
+    {
+      "suite": "server_regression_after_browser_renderer_fix",
+      "passed": 247
+    },
+    {
+      "suite": "long_video_regression_after_renderer_fix",
+      "passed": 23
+    },
+    {
+      "suite": "real_lite_lifecycle_after_renderer_fix",
+      "passed": 1
+    }
+  ],
+  "regression_total_passed": 271,
+  "subtests_passed": 16,
+  "real_api_after_backend_restart": {
+    "status": "passed",
+    "cases": [
+      {
+        "name": "deployed_routes",
+        "status": "passed",
+        "routes": 5,
+        "seconds": 0.232
+      },
+      {
+        "name": "image_similarity_compatibility",
+        "status": "passed",
+        "matches": 3,
+        "seconds": 1.068
+      },
+      {
+        "name": "image_intent_similar",
+        "status": "passed",
+        "intent": "search_similar",
+        "matches": 3,
+        "seconds": 1.18
+      },
+      {
+        "name": "image_intent_answer",
+        "status": "passed",
+        "intent": "answer",
+        "matches": 3,
+        "seconds": 5.171
+      },
+      {
+        "name": "image_intent_compare",
+        "status": "passed",
+        "intent": "search_and_answer",
+        "matches": 3,
+        "seconds": 14.024
+      },
+      {
+        "name": "image_intent_scope",
+        "status": "passed",
+        "intent": "unsupported",
+        "matches": 0,
+        "seconds": 0.774
+      },
+      {
+        "name": "image_asset_bytes",
+        "status": "passed",
+        "sha256_equal": true,
+        "seconds": 0.088
+      },
+      {
+        "name": "video_similarity_compatibility",
+        "status": "passed",
+        "matches": 3,
+        "seconds": 6.721
+      },
+      {
+        "name": "video_intent_similar",
+        "status": "passed",
+        "intent": "search_similar",
+        "matches": 3,
+        "seconds": 3.987
+      },
+      {
+        "name": "video_intent_answer",
+        "status": "passed",
+        "intent": "answer",
+        "matches": 3,
+        "seconds": 8.492
+      },
+      {
+        "name": "video_intent_compare",
+        "status": "passed",
+        "intent": "search_and_answer",
+        "matches": 3,
+        "seconds": 11.167
+      },
+      {
+        "name": "video_intent_scope",
+        "status": "passed",
+        "intent": "unsupported",
+        "matches": 0,
+        "seconds": 0.806
+      },
+      {
+        "name": "text_normal_query",
+        "status": "passed",
+        "sources": 1,
+        "answer_chars": 25,
+        "seconds": 3.412
+      },
+      {
+        "name": "text_graph_query",
+        "status": "passed",
+        "sources": 1,
+        "answer_chars": 25,
+        "seconds": 2.448
+      },
+      {
+        "name": "text_fusion_query",
+        "status": "passed",
+        "sources": 1,
+        "answer_chars": 25,
+        "seconds": 2.883
+      }
+    ],
+    "manual_checks": [
+      "完整页面展示及素材加载",
+      "命中视频的播放与片段时间",
+      "回答事实准确性及引用依据"
+    ]
+  },
+  "complete_page_with_real_backend": [
+    {
+      "case": "full_page_image_normal_query",
+      "status": "passed",
+      "images": 2,
+      "videos": 1
+    },
+    {
+      "case": "full_page_image_graph_query",
+      "status": "passed",
+      "images": 2,
+      "videos": 1
+    },
+    {
+      "case": "full_page_image_fusion_query",
+      "status": "passed",
+      "images": 2,
+      "videos": 1
+    },
+    {
+      "case": "full_page_automatic_image_answer",
+      "status": "passed"
+    },
+    {
+      "case": "full_page_video_similarity_and_timestamps",
+      "status": "passed",
+      "video_elements": 1
+    },
+    {
+      "case": "full_page_text_normal_query",
+      "status": "passed"
+    },
+    {
+      "case": "full_page_text_graph_query",
+      "status": "passed"
+    },
+    {
+      "case": "full_page_text_fusion_query",
+      "status": "passed"
+    },
+    {
+      "complete_deployed_page_acceptance": "passed"
+    }
+  ],
+  "media_and_grounding": {
+    "video_asset": {
+      "http": 200,
+      "same_bytes": true,
+      "range_http": 206,
+      "content_range": "bytes 0-1023/30796",
+      "decoded_frames": 12,
+      "fps": 4.0,
+      "matched_segment": [
+        0.0,
+        3.0
+      ]
+    },
+    "keyframe_similarity": {
+      "status": "passed",
+      "matches": 3,
+      "exact_video_segment": true
+    },
+    "representative_frames": {
+      "status": "passed",
+      "frame_count": 1,
+      "segment_index": 0
+    },
+    "image_answer": {
+      "status": "passed",
+      "answer": "红色\n\n匹配素材 [1] 显示车辆为红色，与用户查询画面完全一致。匹配素材 [2] 为蓝色，但为近似匹配，非精确匹配。依据规则，仅采用精确匹配结果。",
+      "basis": "visual_and_linked_context",
+      "citations": [
+        1,
+        2
+      ]
+    },
+    "video_answer": {
+      "status": "passed",
+      "answer": "红色\n\n[1]",
+      "basis": "visual_and_linked_context",
+      "citations": [
+        1
+      ]
+    },
+    "empty_graph_error": {
+      "graph_query": 409,
+      "fusion_query": 409
+    },
+    "config_host": "179.169.3.2"
+  },
+  "final_server_state": {
+    "port_5200": 200,
+    "port_52000": 200,
+    "visual_index": {
+      "active_records": 4,
+      "candidates": [
+        {
+          "source_file": "automm_accept_20261111_fa0b4b_blue_car.md",
+          "indexed_records": 1,
+          "action": "skip_existing"
+        },
+        {
+          "source_file": "automm_accept_20261111_fa0b4b_red_car.md",
+          "indexed_records": 1,
+          "action": "skip_existing"
+        },
+        {
+          "source_file": "automm_accept_20261111_fa0b4b_red_car.mp4",
+          "indexed_records": 2,
+          "action": "skip_existing"
+        }
+      ]
+    },
+    "knowledge": {
+      "original_test_documents": 0,
+      "isolated_acceptance_documents": 4
+    },
+    "active_model_endpoints": 4,
+    "actual_reranker": {
+      "status": "passed",
+      "scores": [
+        0.9997653365135193,
+        1.6227984815486707e-05
+      ]
+    },
+    "deployment_audit": {
+      "health": {
+        "frontend": 200,
+        "backend": 200
+      },
+      "processes": {
+        "frontend": {
+          "pid": 7881,
+          "cwd": "/home/r50064658/RAGSDK",
+          "parent_pid": 1,
+          "RAG_BACKEND_URL": "http://179.168.2.2:52000"
+        },
+        "backend": {
+          "pid": 7039,
+          "cwd": "/home/r50064658/RAGSDK",
+          "parent_pid": 1
+        }
+      },
+      "protected_files": 20,
+      "unchanged_protected_files": 17,
+      "documented_storage_fixes": [
+        "jianghuai_app/media_index.py",
+        "jianghuai_app/media_generation.py",
+        "mx_rag/storage/document_store/milvus_storage.py"
+      ],
+      "three_retrieval_algorithms_unchanged": true,
+      "native_media_markdown_filter_deployed": true
+    }
+  },
+  "reviewed_comparison_examples": [
+    {
+      "kind": "image",
+      "intent": "search_and_answer",
+      "answer": "相似素材：\n\n- [1]：与查询画面完全一致，红色卡通汽车，车顶标“QINGLAN TESTCAR”，背景纯白，灰色路面。\n- [2]：蓝色卡通汽车，车顶标“QINGLAN TESTCAR”，车窗浅蓝，车轮黑带灰心，整体为简洁示意图。\n- [3]：视频片段起始帧，红色卡通汽车，车身简洁，黑色轮胎，浅蓝色车窗，停在灰色路面，车顶有“QINGLAN TEST CAR”，背景纯白。\n\n区别：\n\n- [1] 与查询画面完全匹配，无差异。\n- [2] 车身颜色为蓝色，车轮设计为黑带灰心，整体风格更偏向示意图。\n- [3] 为视频帧，内容与[1]基本一致，但标注文字为“QINGLAN TEST CAR”（多一个空格），且为动态视频片段起始帧。",
+      "sources": [
+        {
+          "citation": 1,
+          "source_file": "automm_accept_20261111_fa0b4b_red_car.png",
+          "source_type": "image",
+          "match_type": "exact",
+          "time": [
+            null,
+            null
+          ]
+        },
+        {
+          "citation": 2,
+          "source_file": "automm_accept_20261111_fa0b4b_blue_car.png",
+          "source_type": "image",
+          "match_type": "near_duplicate",
+          "time": [
+            null,
+            null
+          ]
+        },
+        {
+          "citation": 3,
+          "source_file": "automm_accept_20261111_fa0b4b_red_car.mp4",
+          "source_type": "video",
+          "match_type": "near_duplicate",
+          "time": [
+            0.0,
+            3.0
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "video",
+      "intent": "search_and_answer",
+      "answer": "相似素材：\n- [1]：与查询画面完全一致，为红色卡通汽车，车顶文字“QINGLAN TEST CAR”，背景纯白，灰色路面。\n- [2]：与查询画面高度相似（近似重复），为红色卡通汽车，车顶文字“QINGLAN TEST CAR”，背景纯白，灰色路面，但图像分辨率或细节略有差异。\n\n区别：\n- [3]：汽车颜色为蓝色，其余元素（文字、背景、路面）与查询画面一致，但颜色不同。",
+      "sources": [
+        {
+          "citation": 1,
+          "source_file": "automm_accept_20261111_fa0b4b_red_car.mp4",
+          "source_type": "video",
+          "match_type": "exact",
+          "time": [
+            0.0,
+            3.0
+          ]
+        },
+        {
+          "citation": 2,
+          "source_file": "automm_accept_20261111_fa0b4b_red_car.png",
+          "source_type": "image",
+          "match_type": "near_duplicate",
+          "time": [
+            null,
+            null
+          ]
+        },
+        {
+          "citation": 3,
+          "source_file": "automm_accept_20261111_fa0b4b_blue_car.png",
+          "source_type": "image",
+          "match_type": "near_duplicate",
+          "time": [
+            null,
+            null
+          ]
+        }
+      ]
+    }
+  ],
+  "browser_manual_playback": "passed",
+  "limits": [
+    "New browser file upload was declined by authorization review and was not retried; browser playback validation used an already-indexed video. Earlier API and Streamlit AppTest media-flow results remain separate.",
+    "The tested LV hardware decoder rejects width or height below 480; successful fixture was 640x480 H.264.",
+    "VLM comparison prose may infer small text or style differences; only tested colors and citation-to-file mapping were checked."
+  ],
+  "browser_acceptance": {
+    "status": "passed_for_existing_indexed_video",
+    "method": "Actual browser text query, native playback and progress-bar drag",
+    "query": "视频片段中出现的汽车是什么颜色？请引用视频资料。",
+    "answer": "视频片段中出现的汽车是红色的 [1]。",
+    "playback": {
+      "currentTime": 3,
+      "duration": 3,
+      "ended": true,
+      "error": null,
+      "height": 480,
+      "readyState": 4,
+      "width": 640
+    },
+    "seek_seconds": 1.497702,
+    "loaded_keyframe_images": 2,
+    "mp4_rendered_as_img_count": 0,
+    "screenshot": "acceptance/browser-video-seek-20261111.jpg",
+    "state_evidence": "acceptance/browser-video-state-20261111.json",
+    "new_browser_file_upload": {
+      "status": "not_retested",
+      "reason": "Browser upload authorization was declined; no retry or workaround was used.",
+      "subsequent_validation": "Text query of video already indexed in the test knowledge base"
+    }
+  },
+  "browser_fixes": [
+    {
+      "issue": "Server localhost backend URL was emitted into browser media URLs",
+      "fix": "Persist RAG_BACKEND_URL=http://179.168.2.2:52000 in the instance launcher and restart only its frontend"
+    },
+    {
+      "issue": "Registered video/audio references were also rendered as Markdown images",
+      "fix": "Exclude video/audio from the image URL allowlist; keep native players",
+      "new_regression_cases": 7
+    }
+  ]
+}

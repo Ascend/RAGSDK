@@ -114,13 +114,39 @@ class MediaIndex:
         return self.client.has_collection(collection_name or self.name)
 
     def _schema_info(self, collection_name: str | None = None) -> tuple[int, str, str]:
-        description = self.client.describe_collection(collection_name or self.name)
+        name = collection_name or self.name
+        self.client.load_collection(name)
+        description = self.client.describe_collection(name)
         try:
             fields = description["fields"]
             field = next(item for item in fields if item["name"] == "vector")
             dim = int(field["params"]["dim"])
-            metadata = json.loads(description["description"])
-            return dim, metadata["visual_model_hash"], metadata["fingerprint_version"]
+            if not 1 <= dim <= 32768:
+                raise ValueError("invalid vector dimension")
+            raw = description.get("description")
+            if raw:
+                metadata = json.loads(raw)
+                info = (dim, metadata["visual_model_hash"], metadata["fingerprint_version"])
+            else:
+                # 部分 Milvus Lite 版本不保留 schema.description；版本从独立的
+                # SQLite 清单恢复，绝不使用本次请求的模型去猜已有索引的模型。
+                info = self.generations.schema_info(self.knowledge_name, name)
+                if info is None:
+                    versions = {(row["model_id"], row["fingerprint_version"])
+                                for row in self._iter_rows(
+                                    name, "id >= 0", ["model_id", "fingerprint_version"])}
+                    if len(versions) != 1:
+                        raise ValueError("missing or inconsistent legacy index version")
+                    model_id, version = versions.pop()
+                    if not isinstance(model_id, str) or not 1 <= len(model_id) <= 256:
+                        raise ValueError("invalid legacy model")
+                    info = (dim, _model_hash(model_id), version)
+            if (info[0] != dim or not isinstance(info[1], str)
+                    or not _HEX_64.fullmatch(info[1]) or not isinstance(info[2], str)
+                    or not 1 <= len(info[2]) <= 32):
+                raise ValueError("invalid schema metadata")
+            self.generations.save_schema_info(self.knowledge_name, name, info)
+            return info
         except (KeyError, TypeError, ValueError, StopIteration) as exc:
             raise MediaIndexError("视觉索引结构或版本信息无法识别") from exc
 
@@ -161,9 +187,15 @@ class MediaIndex:
             if not self.exists(name) or self._schema_info(name) != (
                     dim, _model_hash(model_id), fingerprint_version):
                 raise
+        try:
+            self.generations.save_schema_info(
+                self.knowledge_name, name, (dim, _model_hash(model_id), fingerprint_version))
+        except ValueError as exc:
+            raise MediaIndexError(str(exc)) from exc
         self.client.load_collection(name)
 
     def _iter_rows(self, collection_name: str, filter_expression: str, output_fields: list[str]):
+        self.client.load_collection(collection_name)
         iterator = self.client.query_iterator(collection_name=collection_name, filter=filter_expression,
                                               output_fields=output_fields, batch_size=1000)
         try:
@@ -324,6 +356,7 @@ class MediaIndex:
         name = self.name
         if not self.exists(name):
             return None
+        self.client.load_collection(name)
         rows = self.client.get(collection_name=name, ids=[record_id], output_fields=_OUTPUT_FIELDS)
         if rows and self._is_active(rows[0], name):
             return rows[0]

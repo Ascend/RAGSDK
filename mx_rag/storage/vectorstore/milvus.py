@@ -26,6 +26,7 @@ import numpy as np
 from loguru import logger
 from pymilvus import MilvusClient, DataType
 from pymilvus.client.types import ExtraList
+from mx_rag.storage.milvus_compat import is_milvus_lite_client
 
 from mx_rag.storage.vectorstore.vectorstore import VectorStore, SearchMode
 from mx_rag.utils.common import validate_params, MAX_VEC_DIM, MAX_TOP_K, validate_embeddings, \
@@ -135,8 +136,8 @@ class MilvusDB(VectorStore):
         self._filter_dict = None
         self._auto_flush = auto_flush
         self.score_scale = self.SCALE_MAP.get(self._metric_type)
-        # refresh_load 失败降级开关（milvus-lite 不支持该操作，见 flush 注释）
-        self._skip_refresh_load = False
+        # Lite 不支持 refresh_load，首次写入即跳过；其他服务保持失败后降级。
+        self._skip_refresh_load = is_milvus_lite_client(client)
 
     @property
     def search_mode(self):
@@ -445,8 +446,7 @@ class MilvusDB(VectorStore):
         return self.client.has_collection(collection_name)
 
     def flush(self):
-        # 同 document_store.MilvusDocstore.flush：milvus-lite 不支持 refresh_load
-        # 且默认无超时会永久阻塞；带超时调用 + 失败后实例级降级跳过。
+        # 已识别的 Lite 不调用不支持的刷新；其他服务保留超时及失败后降级。
         if self._skip_refresh_load:
             return
         try:

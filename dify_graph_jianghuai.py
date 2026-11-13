@@ -76,9 +76,12 @@ from jianghuai_app.routes.video_frames import router as video_frames_router
 from jianghuai_app.routes.mineru_results import router as mineru_results_router
 from jianghuai_app.routes.visual_lifecycle import router as visual_lifecycle_router
 from jianghuai_app.routes.multimodal_query import router as multimodal_query_router
+from jianghuai_app.routes.multimodal_query_auto import router as multimodal_query_auto_router
+from jianghuai_app.retrieval_errors import install_retrieval_error_handlers
 
 # --------------------------- API ---------------------------
 app = FastAPI()
+install_retrieval_error_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
@@ -121,6 +124,7 @@ app.include_router(video_frames_router)
 app.include_router(mineru_results_router)
 app.include_router(visual_lifecycle_router)
 app.include_router(multimodal_query_router)
+app.include_router(multimodal_query_auto_router)
 
 if __name__ == '__main__':
     # 后端端口指定优先级：--port 命令行参数 > 环境变量 RAG_BACKEND_PORT > 默认 8039

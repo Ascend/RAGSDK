@@ -60,6 +60,16 @@ class MediaGenerationStore:
                     collection_name TEXT NOT NULL
                 )
             """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS visual_media_schema (
+                    knowledge_name TEXT NOT NULL,
+                    collection_name TEXT NOT NULL,
+                    vector_dim INTEGER NOT NULL,
+                    model_hash TEXT NOT NULL,
+                    fingerprint_version TEXT NOT NULL,
+                    PRIMARY KEY (knowledge_name, collection_name)
+                )
+            """)
 
     @contextmanager
     def _connect(self):
@@ -96,6 +106,30 @@ class MediaGenerationStore:
                 INSERT INTO visual_media_legacy_migration
                     (knowledge_name, collection_name) VALUES (?, ?)
             """, (knowledge_name, collection_name))
+
+    def schema_info(self, knowledge_name: str, collection_name: str) -> tuple | None:
+        with self._connect() as connection:
+            return connection.execute("""
+                SELECT vector_dim, model_hash, fingerprint_version FROM visual_media_schema
+                WHERE knowledge_name = ? AND collection_name = ?
+            """, (knowledge_name, collection_name)).fetchone()
+
+    def save_schema_info(self, knowledge_name: str, collection_name: str,
+                         info: tuple[int, str, str]) -> None:
+        """保存集合创建时的版本，已有版本不可被后续请求覆盖。"""
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("""
+                INSERT OR IGNORE INTO visual_media_schema
+                    (knowledge_name, collection_name, vector_dim, model_hash, fingerprint_version)
+                VALUES (?, ?, ?, ?, ?)
+            """, (knowledge_name, collection_name, *info))
+            actual = connection.execute("""
+                SELECT vector_dim, model_hash, fingerprint_version FROM visual_media_schema
+                WHERE knowledge_name = ? AND collection_name = ?
+            """, (knowledge_name, collection_name)).fetchone()
+            if actual != info:
+                raise ValueError("视觉索引持久化版本信息不一致，须显式重建")
 
     def reserve(self, knowledge_name: str, source_file: str,
                 collection_name: str = "") -> int:
@@ -266,6 +300,10 @@ class MediaGenerationStore:
                 DELETE FROM visual_media_generation_v2
                 WHERE knowledge_name = ? AND collection_name = ?
             """, (knowledge_name, collection_name))
+            connection.execute("""
+                DELETE FROM visual_media_schema
+                WHERE knowledge_name = ? AND collection_name = ?
+            """, (knowledge_name, collection_name))
 
     def delete_collection_generations(self, knowledge_name: str,
                                       collection_name: str) -> None:
@@ -273,6 +311,10 @@ class MediaGenerationStore:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute("""
                 DELETE FROM visual_media_generation_v2
+                WHERE knowledge_name = ? AND collection_name = ?
+            """, (knowledge_name, collection_name))
+            connection.execute("""
+                DELETE FROM visual_media_schema
                 WHERE knowledge_name = ? AND collection_name = ?
             """, (knowledge_name, collection_name))
 
@@ -299,5 +341,9 @@ class MediaGenerationStore:
             )
             connection.execute(
                 "DELETE FROM visual_media_legacy_migration WHERE knowledge_name = ?",
+                (knowledge_name,),
+            )
+            connection.execute(
+                "DELETE FROM visual_media_schema WHERE knowledge_name = ?",
                 (knowledge_name,),
             )

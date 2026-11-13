@@ -23,6 +23,7 @@ from typing import List, Union, Optional, Callable
 
 from loguru import logger
 from pymilvus import MilvusClient, DataType, Function, FunctionType
+from mx_rag.storage.milvus_compat import is_milvus_lite_client
 
 from mx_rag.storage.document_store import MxDocument
 from mx_rag.storage.document_store.base_storage import Docstore
@@ -63,8 +64,8 @@ class MilvusDocstore(Docstore):
         self._auto_flush = auto_flush
         self.encrypt_fn = encrypt_fn
         self.decrypt_fn = decrypt_fn
-        # refresh_load 失败降级开关（milvus-lite 不支持该操作，见 flush 注释）
-        self._skip_refresh_load = False
+        # Lite 不支持 refresh_load，首次写入即跳过；其他服务保持失败后降级。
+        self._skip_refresh_load = is_milvus_lite_client(client)
         if not self._client.has_collection(self._collection_name):
             self._create_collection()
         else:
