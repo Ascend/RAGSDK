@@ -13,7 +13,7 @@ ln -s /usr/lib64/libbz2.so.1 /opt/jianghuai-video/lib/libbz2.so.1.0
 cd sdk
 curl --fail --location --retry 3 https://mindcluster.obs.cn-north-4.myhuaweicloud.com/opensource.tar.gz -o AccSDK/opensource.tar.gz
 tar -xzf AccSDK/opensource.tar.gz -C AccSDK
-# Compatibility fixes for this pinned SDK on openEuler / GCC 12.
+# Compatibility fixes for the supplied local SDK on openEuler / GCC 12.
 python - <<'PY'
 from pathlib import Path
 for name in ("AccSDK/CMakeLists.txt", "AccSDK/acc_data/src/cpp/CMakeLists.txt"):

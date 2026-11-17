@@ -29,7 +29,7 @@ done
 if [[ ${1:-} == --no-build ]]; then
     docker image inspect "$image" >/dev/null
 else
-    docker build --network=host -f jianghuai-video/Dockerfile -t "$image" .
+    bash jianghuai-video/build.sh
 fi
 docker run -d --name "$name" --init --network host --restart unless-stopped \
     --device /dev/davinci_manager --device /dev/devmm_svm --device /dev/hisi_hdc \

@@ -1,6 +1,6 @@
 # Jianghuai 视频服务快速启动
 
-LV-Service 为江淮 RAG 提供视频分段和关键帧提取。以下命令在已经启动江淮 RAG 的 Linux ARM64 昇腾服务器上执行，Dockerfile 自动安装系统组件、Python 依赖，并编译固定版本的 MultimodalSDK。图片向量服务需提前启动，视频描述使用江淮 RAG 中配置的视觉模型。
+LV-Service 为江淮 RAG 提供视频分段和关键帧提取。以下命令在已经启动江淮 RAG 的 Linux ARM64 昇腾服务器上执行，Dockerfile 自动安装系统组件、Python 依赖，并编译交付的本地 MultimodalSDK。图片向量服务需提前启动，视频描述使用江淮 RAG 中配置的视觉模型。
 
 ## 下载源码
 
@@ -11,14 +11,16 @@ git clone -b jianghuai --single-branch https://gitcode.com/wangyongjun/RAGSDK.gi
 cd RAGSDK
 ```
 
-## 构建环境
+## 准备本地 SDK 并构建环境
+
+另向交付人员获取包含私人更新的 `MultimodalSDK_825` 完整源码目录，放到服务器上的自选目录。仅拉取 RAGSDK 不包含这份 SDK，不能用远端 SDK 的同名版本替代。
 
 ```bash
-image="jianghuai-video:$(git rev-parse --short=12 HEAD)"
-docker build --network=host -f jianghuai-video/Dockerfile -t "$image" .
+export SDK_DIR=/home/r50064658/MultimodalSDK_825  # 换成实际交付的本地 SDK 目录
+bash jianghuai-video/build.sh
 ```
 
-首次构建会下载基础镜像和依赖、编译 SDK。Python 依赖统一在 `jianghuai-video/requirements.txt` 中维护。构建成功后启动容器。
+构建脚本把本地实际文件（包括未提交的源码修改）复制到临时构建目录，再调用 Dockerfile；不会修改原目录，也不会拉取远端 SDK。首次构建仍需联网下载公共基础镜像和依赖、编译 SDK。Python 依赖统一在 `jianghuai-video/requirements.txt` 中维护。构建成功后启动容器。
 
 ## 启动服务
 
@@ -38,3 +40,5 @@ VIDEO_PORT=8090 bash jianghuai-video/start.sh --no-build  # 端口可换
 上传一份短视频，检查解析预览中的片段和关键帧，再确认入库。入库成功后，用视频内容提问并检查引用。视频描述所用的 VLM 地址及模型 ID 在江淮网页的多模态配置中设置。
 
 查看日志用 `docker logs -f lv-service-rh`。停止用 `docker stop lv-service-rh`，再次启动用 `docker start lv-service-rh`。
+
+SDK 源码更新后重新运行 `build.sh` 并重建视频容器；单独执行 `docker restart` 不会更新镜像中的 SDK。原 SDK 目录请作为后续维护与重新构建的源文件保留。

@@ -9,8 +9,9 @@ ARG PIP_INDEX_URL=https://mirrors.huaweicloud.com/repository/pypi/simple
 COPY jianghuai-video/requirements.txt ./
 RUN python3 -m venv /opt/video-python && /opt/video-python/bin/pip install --no-cache-dir --index-url "$PIP_INDEX_URL" -r requirements.txt && /opt/video-python/bin/pip check
 ENV PATH=/opt/video-python/bin:$PATH TORCH_DEVICE_BACKEND_AUTOLOAD=0
-ARG SDK_COMMIT=33a462235156476a2d8bd57bad2273ebb6c14553
-RUN git clone --depth 1 -b tech_v26.2.0 https://gitcode.com/deepSeekya/MultimodalSDK_825.git sdk && cd sdk && git fetch --depth 1 origin "$SDK_COMMIT" && git checkout --detach "$SDK_COMMIT"
+# build.sh supplies the actual local SDK, including uncommitted source changes.
+COPY MultimodalSDK_825/ sdk/
+COPY sdk-source.sha256 ./
 COPY jianghuai-video/build-sdk.sh ./
 RUN bash build-sdk.sh
 ENV PYTHONPATH=/opt/jianghuai-video/sdk/MultimodalSDK:/opt/jianghuai-video/sdk/MultimodalSDK/source
