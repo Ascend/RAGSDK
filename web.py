@@ -3951,13 +3951,14 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
                 unsafe_allow_html=True)
     st.caption("以下为文档切分后的原始片段（尚未抽取实体、尚未入库）。"
                "勾选需要入库的文件后点击下方按钮；处理完的文件将从列表中移除。")
-    selected_files = []
+    choices = {}
+    occurrences = {}
 
     # 先展示被跳过的重复文件
     for fname in skipped_files:
         st.info(f"`{fname}`：已跳过（服务器已存在相同文件，未勾选重新处理）")
 
-    for _idx, f in enumerate(files_info):
+    for f in files_info:
         fname = f.get("filename", "")
         if f.get("error_info"):
             st.error(f"`{fname}`：{f['error_info']}")
@@ -3966,14 +3967,17 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
             st.info(f"`{fname}`：{f.get('info', '文件已在知识库中存在，已跳过')}")
             continue
         if task_id:
-            selected = st.checkbox(
+            occurrence = occurrences.get(fname, 0)
+            occurrences[fname] = occurrence + 1
+            file_key = f"{task_id}_{occurrence}_{fname}"
+            checkbox_key = f"pending_select_{file_key}"
+            st.checkbox(
                 "入库",
                 value=True,
-                key=f"pending_select_{task_id}_{_idx}_{fname}",
+                key=checkbox_key,
                 help="勾选后点击下方“入库选中文件”。",
             )
-            if selected:
-                selected_files.append(fname)
+            choices[checkbox_key] = fname
         chunks = f.get("chunks", [])
         with st.expander(f"{fname}（{len(chunks)} 个片段）", expanded=False):
             if not chunks:
@@ -3985,14 +3989,14 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
                         if ch.get("metadata"):
                             st.caption("metadata")
                             st.json(ch.get("metadata"))
-            # key 带序号保证唯一：压缩包内同名/乱码文件并存时避免 StreamlitDuplicateElementKey
+            # 同名文件使用各自的序号，其他文件的到达或移除不会改变控件标识。
             if task_id:
                 _c1, _c2 = st.columns([1, 1])
                 with _c2:
                     if st.button("取消入库", use_container_width=True,
-                                 key=f"cancel_{_idx}_{fname}"):
+                                 key=f"cancel_{file_key}"):
                         _do_cancel_single(task_id, fname)
-    return selected_files
+    return choices
 
 
 def _do_confirm_single(task_id: str, fname: str):
@@ -4091,25 +4095,22 @@ def _do_cancel_single(task_id: str, fname: str):
     st.rerun()
 
 
-def _do_confirm_ingest(task_id: str, file_names: Optional[List[str]] = None):
-    """两阶段上传·阶段2：提交选中文件入库，页面统一展示第二阶段总进度。"""
-    selected_files = list(file_names or [])
+def _do_confirm_ingest(task_id: str, choices: dict) -> None:
+    """点击时读取上一帧显示的复选框，后续轮询新增的文件留待下一次确认。"""
+    if task_id != st.session_state.get("_pending_task_id"):
+        return
+    submitted = _get_submitted_ingest_file_names()
+    selected_files = list(dict.fromkeys(
+        name for key, name in choices.items()
+        if st.session_state.get(key) and _normalize_pending_file_name(name) not in submitted
+    ))
+    if not selected_files:
+        return
     _mark_pending_files_submitted(selected_files)
-    if selected_files:
-        selected_set = {
-            _normalize_pending_file_name(name)
-            for name in selected_files
-            if _normalize_pending_file_name(name)
-        }
-        st.session_state["_pending_task_files"] = [
-            item for item in st.session_state.get("_pending_task_files", [])
-            if _normalize_pending_file_name(item.get("filename")) not in selected_set
-        ]
-    else:
-        st.session_state["_pending_task_files"] = []
-
+    st.session_state["_pending_task_files"] = _filter_unsubmitted_pending_files(
+        st.session_state.get("_pending_task_files", [])
+    )
     _start_confirm_ingest_job(task_id, selected_files)
-    st.rerun()
 
 
 def _do_cancel_ingest(task_id: str):
@@ -4182,26 +4183,15 @@ def _render_upload_task(poll_interval: Optional[int]) -> None:
             f for f in _files_info
             if _normalize_pending_file_name(f.get("filename")) not in _active_files
         ]
-        _actionable_files = [
-            f.get("filename", "")
-            for f in _preview_files
-            if f.get("filename")
-            and not f.get("error_info")
-            and not f.get("skipped")
-        ]
-        _selected_files = _render_parse_preview(_preview_files, _skipped, _task_id) if _preview_files else []
-        # 全部确认 / 全部取消入库（批量快捷操作）
-        if _actionable_files:
-            if _selected_files:
-                _col_ok, _col_no = st.columns(2)
-                with _col_ok:
-                    if st.button("入库选中文件", type="primary", use_container_width=True,
-                                 key="confirm_ingest_btn"):
-                        _do_confirm_ingest(_task_id, _selected_files)
-                with _col_no:
-                    if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
-                        _do_cancel_ingest(_task_id)
-            else:
+        choices = _render_parse_preview(_preview_files, _skipped, _task_id) if _preview_files else {}
+        if choices:
+            _col_ok, _col_no = st.columns(2)
+            with _col_ok:
+                st.button("入库选中文件", type="primary", use_container_width=True,
+                          key="confirm_ingest_btn", on_click=_do_confirm_ingest,
+                          args=(_task_id, choices),
+                          disabled=not any(st.session_state.get(key) for key in choices))
+            with _col_no:
                 if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
                     _do_cancel_ingest(_task_id)
 

@@ -45,6 +45,26 @@ class HandoffTests(unittest.TestCase):
         render(interval())
         self.assertEqual(len(messages), 4)
 
+    def test_click_confirms_only_visible_checked_files_once(self):
+        submitted, batches = set(), []
+        state = {"_pending_task_id": "task", "keep": False, "send": True,
+                 "new": True, "_pending_task_files": [
+                     {"filename": name} for name in ("a.txt", "b.md", "late.png")]}
+        namespace = dict(st=SimpleNamespace(session_state=state),
+                         _get_submitted_ingest_file_names=lambda: submitted,
+                         _normalize_pending_file_name=str,
+                         _mark_pending_files_submitted=submitted.update,
+                         _filter_unsubmitted_pending_files=lambda items: [
+                             item for item in items if item["filename"] not in submitted],
+                         _start_confirm_ingest_job=lambda task, names: batches.append(names))
+        confirm = function('_do_confirm_ingest', namespace)
+        visible_at_click = {"send": "a.txt", "keep": "b.md"}
+        confirm("task", visible_at_click)
+        confirm("task", visible_at_click)
+        self.assertEqual(batches, [["a.txt"]])
+        self.assertEqual(state["_pending_task_files"], [
+            {"filename": "b.md"}, {"filename": "late.png"}])
+
     def start_job(self, post):
         jobs = {}
         def api_base():
