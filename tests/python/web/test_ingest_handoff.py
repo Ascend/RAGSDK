@@ -18,6 +18,33 @@ def function(name, namespace):
 
 
 class HandoffTests(unittest.TestCase):
+    def test_ingest_ticks_do_not_rerun_the_app_until_the_job_finishes(self):
+        jobs = {"batch": object()}
+        messages = []
+        class Rerun(Exception):
+            pass
+
+        def rerun():
+            raise Rerun()
+
+        namespace = dict(Optional=Optional,
+                         st=SimpleNamespace(session_state={}, rerun=rerun),
+                         _get_active_ingest_jobs=lambda: jobs,
+                         _render_active_ingest_jobs=lambda: None,
+                         _render_ingest_result_message=lambda: messages.append("render"))
+        interval = function('_upload_poll_interval', namespace)
+        render = function('_render_upload_task', namespace)
+        for _ in range(3):
+            render(interval())
+        self.assertEqual(len(messages), 3)
+        namespace['_render_active_ingest_jobs'] = jobs.clear
+        with self.assertRaises(Rerun):
+            render(4)
+        self.assertIsNone(interval())
+        self.assertEqual(len(messages), 3)
+        render(interval())
+        self.assertEqual(len(messages), 4)
+
     def start_job(self, post):
         jobs = {}
         def api_base():

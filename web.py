@@ -3876,6 +3876,7 @@ def _do_upload_parse(files_to_upload, knowledge_name: str,
         return None, None, f"响应缺少 task_id：{resp.text[:200]}"
 
     st.session_state["_pending_progress_id"] = progress_id
+    st.session_state["_pending_task_status"] = "running"
     _set_pending_task_in_url(task_id)
     progress_bar.progress(0.2, text="解析任务已启动，文件完成后会自动出现在下方")
     status_container.update(label="解析任务已启动", state="complete")
@@ -4130,6 +4131,81 @@ def _do_cancel_ingest(task_id: str):
     st.rerun()
 
 
+def _upload_poll_interval() -> Optional[int]:
+    if st.session_state.get("_pending_task_id") and st.session_state.get("_pending_task_status") == "running":
+        return 2
+    return 4 if _get_active_ingest_jobs() else None
+
+
+def _render_upload_task(poll_interval: Optional[int]) -> None:
+    """定时刷新任务进度与待确认的文件，其他页面控件保持稳定。"""
+    _render_active_ingest_jobs()
+    if st.session_state.get("_pending_task_id"):
+        _task_id = st.session_state["_pending_task_id"]
+        _pending_data = _get_pending_ingest(_task_id)
+        if _pending_data and _pending_data.get("_not_found"):
+            if _filter_unsubmitted_pending_files(st.session_state.get("_pending_task_files", [])):
+                st.session_state.setdefault("_ingest_result_msg", (
+                    "warning", "待入库任务已失效，请检查知识库文件列表并重新上传尚未入库的文件。"
+                ))
+            _clear_pending_task_state(clear_files=True)
+            st.rerun()
+        elif _pending_data:
+            st.session_state["_pending_task_files"] = _filter_unsubmitted_pending_files(
+                _pending_data.get("files", [])
+            )
+            st.session_state["_pending_task_status"] = _pending_data.get("status", "")
+        _files_info = st.session_state.get("_pending_task_files", [])
+        _skipped = st.session_state.get("_pending_skipped", [])
+        _status = st.session_state.get("_pending_task_status", "")
+        _pending_progress_id = st.session_state.get("_pending_progress_id")
+        if _status and _status != "running":
+            _pending_progress_id = st.session_state.pop("_pending_progress_id", None)
+            if _pending_progress_id:
+                _delete_task_progress(_pending_progress_id)
+            if not _files_info:
+                # 文件已提交后会被隐藏；预览为空不代表后台入库完成。
+                # 真正成功后的清理由 _render_active_ingest_jobs 执行。
+                _clear_pending_task_state(clear_files=True)
+                st.rerun()
+        elif _status == "running":
+            _render_parse_progress(_pending_progress_id, _pending_data)
+
+    if poll_interval != _upload_poll_interval():
+        # 仅在任务阶段切换时同步上传控件和定时器，保留最终结果到下一次渲染。
+        st.rerun()
+    _render_ingest_result_message()
+
+    if st.session_state.get("_pending_task_id"):
+        _active_files = _active_ingest_file_names()
+        _preview_files = [
+            f for f in _files_info
+            if _normalize_pending_file_name(f.get("filename")) not in _active_files
+        ]
+        _actionable_files = [
+            f.get("filename", "")
+            for f in _preview_files
+            if f.get("filename")
+            and not f.get("error_info")
+            and not f.get("skipped")
+        ]
+        _selected_files = _render_parse_preview(_preview_files, _skipped, _task_id) if _preview_files else []
+        # 全部确认 / 全部取消入库（批量快捷操作）
+        if _actionable_files:
+            if _selected_files:
+                _col_ok, _col_no = st.columns(2)
+                with _col_ok:
+                    if st.button("入库选中文件", type="primary", use_container_width=True,
+                                 key="confirm_ingest_btn"):
+                        _do_confirm_ingest(_task_id, _selected_files)
+                with _col_no:
+                    if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
+                        _do_cancel_ingest(_task_id)
+            else:
+                if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
+                    _do_cancel_ingest(_task_id)
+
+
 with tab_upload:
     if not st.session_state.get("_pending_task_id"):
         _url_task_id = _get_pending_task_from_url()
@@ -4185,79 +4261,8 @@ with tab_upload:
         kn = get_knowledge_name()
         st.caption(f'当前后端地址: `{api_base()}`  |  知识库: `{kn or "(未选择)"}`')
 
-    # —— 两阶段上传：结果消息 + 切分片段预览（待确认入库）——
-    _ingest_progress_slot = st.empty()
-    with _ingest_progress_slot.container():
-        _render_active_ingest_jobs()
-    _render_ingest_result_message()
-
-    if st.session_state.get("_pending_task_id"):
-        _task_id = st.session_state["_pending_task_id"]
-        _pending_data = _get_pending_ingest(_task_id)
-        if _pending_data and _pending_data.get("_not_found"):
-            if _filter_unsubmitted_pending_files(st.session_state.get("_pending_task_files", [])):
-                st.session_state.setdefault("_ingest_result_msg", (
-                    "warning", "待入库任务已失效，请检查知识库文件列表并重新上传尚未入库的文件。"
-                ))
-            _clear_pending_task_state(clear_files=True)
-            st.rerun()
-        elif _pending_data:
-            st.session_state["_pending_task_files"] = _filter_unsubmitted_pending_files(
-                _pending_data.get("files", [])
-            )
-            st.session_state["_pending_task_status"] = _pending_data.get("status", "")
-        _files_info = st.session_state.get("_pending_task_files", [])
-        _skipped = st.session_state.get("_pending_skipped", [])
-        _status = st.session_state.get("_pending_task_status", "")
-        _pending_progress_id = st.session_state.get("_pending_progress_id")
-        if _status and _status != "running":
-            _pending_progress_id = st.session_state.pop("_pending_progress_id", None)
-            if _pending_progress_id:
-                _delete_task_progress(_pending_progress_id)
-            if not _files_info:
-                # 文件已提交后会被隐藏；预览为空不代表后台入库完成。
-                # 真正成功后的清理由 _render_active_ingest_jobs 执行。
-                _clear_pending_task_state(clear_files=True)
-                st.rerun()
-        elif _status == "running":
-            _render_parse_progress(_pending_progress_id, _pending_data)
-
-        _active_files = _active_ingest_file_names()
-        _preview_files = [
-            f for f in _files_info
-            if _normalize_pending_file_name(f.get("filename")) not in _active_files
-        ]
-        _actionable_files = [
-            f.get("filename", "")
-            for f in _preview_files
-            if f.get("filename")
-            and not f.get("error_info")
-            and not f.get("skipped")
-        ]
-        _selected_files = _render_parse_preview(_preview_files, _skipped, _task_id) if _preview_files else []
-        # 全部确认 / 全部取消入库（批量快捷操作）
-        if _actionable_files:
-            if _selected_files:
-                _col_ok, _col_no = st.columns(2)
-                with _col_ok:
-                    if st.button("入库选中文件", type="primary", use_container_width=True,
-                                 key="confirm_ingest_btn"):
-                        _do_confirm_ingest(_task_id, _selected_files)
-                with _col_no:
-                    if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
-                        _do_cancel_ingest(_task_id)
-            else:
-                if st.button("全部取消入库", use_container_width=True, key="cancel_ingest_btn"):
-                    _do_cancel_ingest(_task_id)
-
-    _parse_polling = (
-        st.session_state.get("_pending_task_id")
-        and st.session_state.get("_pending_task_status") == "running"
-    )
-    _ingest_polling = bool(_get_active_ingest_jobs())
-    if _parse_polling or _ingest_polling:
-        time.sleep(2 if _parse_polling else 4)
-        st.rerun()
+    poll_interval = _upload_poll_interval()
+    st.fragment(run_every=poll_interval)(_render_upload_task)(poll_interval)
 
     # —— 文件清单与重复校验（无重复时由「上传并解析」按钮触发上传）——
     if uploaded_files and not st.session_state.get("_pending_task_id"):
@@ -4419,7 +4424,7 @@ with tab_upload:
                                 st.session_state["_pending_task_files"] = _files_info
                                 st.session_state["_pending_skipped"] = []
                                 st.rerun()
-    else:
+    elif not _workflow_running and not _get_active_ingest_jobs():
         st.warning("请先上传至少一个文件。")
 
 
