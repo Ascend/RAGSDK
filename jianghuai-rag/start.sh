@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
+if (( $# > 1 )) || [[ $# == 1 && $1 != --no-build ]]; then
+  echo '用法：bash jianghuai-rag/start.sh [--no-build]' >&2
+  exit 2
+fi
 cd -- "$(dirname -- "$0")/.."
 image="jianghuai-rag:$(git rev-parse --short=12 HEAD)"
 name=${RAG_NAME:-jianghuai-rag}
@@ -12,7 +16,14 @@ for port in "$api" "$web"; do
   if [[ -n $(ss -H -ltn "sport = :$port") ]]; then echo "端口 $port 已使用，选择其他端口" >&2; exit 1; fi
 done
 if docker container inspect "$name" >/dev/null 2>&1; then echo "同名容器已存在。继续使用已有部署请执行 docker start $name" >&2; exit 1; fi
-docker build --network=host -f jianghuai-rag/Dockerfile -t "$image" .
+if [[ ${1:-} == --no-build ]]; then
+  if ! docker image inspect "$image" >/dev/null; then
+    echo "请先构建当前提交的镜像 $image，或省略 --no-build 自动构建。" >&2
+    exit 1
+  fi
+else
+  docker build --network=host -f jianghuai-rag/Dockerfile -t "$image" .
+fi
 host=${RAG_HOST:-$(hostname -I | awk '{print $1}')}
 : "${host:?请设置 RAG_HOST 为客户浏览器可达的宿主机地址}"
 root=${DATA_ROOT:-$PWD/jianghuai-rag/runtime}
