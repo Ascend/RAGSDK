@@ -1,5 +1,7 @@
 # RAGSDK
 
+江淮分支的网页和后台部署见 [Jianghuai RAG 快速启动](jianghuai-rag/README.md)。
+
 - [RAGSDK](#ragsdk)
 - [最新消息](#最新消息)
 - [简介](#简介)
