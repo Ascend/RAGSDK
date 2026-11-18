@@ -92,7 +92,7 @@ def _get_vlm_settings() -> Dict[str, Any]:
         "url": url,
         "model_name": model_name,
         "token": mm.get("vlm_token", ""),
-        "max_tokens": min(int(mm.get("vlm_max_tokens", 8192)), _DESCRIBE_MAX_TOKENS),
+        "max_tokens": min(int(mm.get("vlm_max_tokens", 1024)), _DESCRIBE_MAX_TOKENS),
         "temperature": float(mm.get("vlm_temperature", 0.1)),
         "timeout": int(mm.get("vlm_timeout", 300)),
     }

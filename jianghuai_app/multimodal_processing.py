@@ -74,6 +74,8 @@ def _get_multimodal_config():
         vlm_result_name=mm_cfg.get("vlm_result_name", "tmp"),
         device=mm_cfg.get("device", "npu:0"),
         timeout=mm_cfg.get("vlm_timeout", mm_cfg.get("timeout", 300)),
+        vlm_max_tokens=mm_cfg.get("vlm_max_tokens", 1024),
+        vlm_temperature=mm_cfg.get("vlm_temperature", 0.1),
     )
 
 

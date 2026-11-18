@@ -53,6 +53,8 @@ class MultimodalConfig:
     vlm_result_name: str = "tmp"
     device: str = "npu:0"
     timeout: int = 300
+    vlm_max_tokens: int = 1024
+    vlm_temperature: float = 0.1
     save_mineru_zip: bool = True
     mineru_zip_dir: str = "./mineru_results"
 

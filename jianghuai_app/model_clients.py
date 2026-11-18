@@ -315,7 +315,7 @@ def _get_query_llm() -> Optional[Text2TextLLM]:
         model_name=model_name,
         token=qcfg.get("token", "") or _get_global_token(),
         llm_config=LLMParameterConfig(
-            max_tokens=int(qcfg.get("max_tokens", 8192)),
+            max_tokens=int(qcfg.get("max_tokens", 1024)),
             temperature=float(qcfg.get("temperature", 0.01)),
         ),
         client_param=ClientParam(timeout=int(qcfg.get("timeout", 180)), use_http=True),

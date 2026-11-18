@@ -2160,7 +2160,7 @@ with st.sidebar:
                     "base_url": "",
                     "model_name": "",
                     "token": "",
-                    "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
+                    "max_tokens": 1024, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
                 }]
 
         st.caption("添加多个 LLM 服务地址用于并发调用。图谱构建/问答请求自动轮询分发。"
@@ -2177,7 +2177,7 @@ with st.sidebar:
                 )
                 c3, c4 = st.columns(2)
                 with c3:
-                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 8192)), key=f"llm_mt_{_cfg_ver}_{i}")
+                    mt = st.number_input("max_tokens", 1, 131072, value=int(llm_cfg.get("max_tokens", 1024)), key=f"llm_mt_{_cfg_ver}_{i}")
                     temp = st.number_input("temperature", 0.0, 2.0, value=float(llm_cfg.get("temperature", 0.01)), key=f"llm_temp_{_cfg_ver}_{i}")
                 with c4:
                     tp = st.number_input("top_p", 0.0, 1.0, value=float(llm_cfg.get("top_p", 0.9)), key=f"llm_tp_{_cfg_ver}_{i}")
@@ -2208,7 +2208,7 @@ with st.sidebar:
             st.session_state["llm_configs"].append({
                 "base_url": "http://", "model_name": "",
                 "token": "",
-                "max_tokens": 8192, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
+                "max_tokens": 1024, "temperature": 0.01, "top_p": 0.9, "timeout": 180,
             })
             st.rerun()
 
@@ -2488,7 +2488,7 @@ with st.sidebar:
         )
         c5, c6 = st.columns(2)
         with c5:
-            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 8192)), key=f"vlm_mt_{_cfg_ver}")
+            vlm_mt = st.number_input("max_tokens", 1, 131072, value=int(mm.get("vlm_max_tokens", 1024)), key=f"vlm_mt_{_cfg_ver}")
         with c6:
             vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key=f"vlm_temp_{_cfg_ver}")
         vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key=f"vlm_to_{_cfg_ver}")

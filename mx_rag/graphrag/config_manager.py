@@ -76,7 +76,7 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     # vlm_servers: List[List[str]] — 外层=推理轮次，内层=该轮负载均衡地址
     "vlm_servers": [],
     "vlm_model_name": "",
-    "vlm_max_tokens": 8192,
+    "vlm_max_tokens": 1024,
     "vlm_temperature": 0.1,
     "vlm_timeout": 300,
     "image_parser": "mineru",  # 内部配置：独立图片文件的解析引擎（mineru/vlm），仅后端使用，前端不暴露
@@ -210,7 +210,7 @@ DEFAULT_QUERY_LLM_CONFIG: Dict[str, Any] = {
     "service_url": "",
     "model_name": "",
     "token": "",
-    "max_tokens": 8192,
+    "max_tokens": 1024,
     "temperature": 0.01,
     "timeout": 180,
 }

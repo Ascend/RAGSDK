@@ -45,13 +45,9 @@ class VLMInferenceEngine:
         self._SERVERS: List[List[str]] = []
         # _llm_pool[round] = 与 _SERVERS[round] 一一对应的 Img2TextLLM 客户端
         self._llm_pool: List[List[Img2TextLLM]] = []
-        # 表格/票据类图片完整还原需要较大 token 预算（默认 512 会截断多行表格）
-        # 提升至 8192，覆盖大表格（30+ 行）的完整输出需求
-        # 注：服务端 max-model-len 通常 ≥32768，图片输入约消耗 2000~4000 token，
-        #     输出 8192 token 在总预算内安全
-        self._max_tokens = 8192
-        # 表格识别为确定性任务，低温可提高数字/文字识别稳定性
-        self._temperature = 0.1
+        # 与网页配置保持一致，输出预算需为图片和提示词保留上下文空间。
+        self._max_tokens = config.vlm_max_tokens
+        self._temperature = config.vlm_temperature
         if config.vlm_servers:
             self._use_service = True
             self._init_service(config)
@@ -120,10 +116,14 @@ class VLMInferenceEngine:
             )
             return [""] * len(batch)
 
-        tasks = [
-            asyncio.to_thread(self._call_service, llm_list[i % len(llm_list)], sample[0], sample[1])
-            for i, sample in enumerate(batch[1:], start=1)
-        ]
+        # 复制客户端仅用于轮询，并不会限制 asyncio.to_thread 的实际并发。
+        # 等待配额不计入 HTTP 超时，避免大文档的图片在模型队列里超时。
+        limit = asyncio.Semaphore(len(llm_list))
+        async def infer_one(i, sample):
+            async with limit:
+                return await asyncio.to_thread(
+                    self._call_service, llm_list[i % len(llm_list)], sample[0], sample[1])
+        tasks = [infer_one(i, sample) for i, sample in enumerate(batch[1:], start=1)]
         responses = await asyncio.gather(*tasks) if tasks else []
         return [first] + [r if isinstance(r, str) else "" for r in responses]
 

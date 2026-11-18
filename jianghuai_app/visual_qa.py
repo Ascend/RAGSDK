@@ -46,7 +46,7 @@ class VisualAnswerSettings:
     model_name: str
     token: str = field(default="", repr=False)
     timeout: float = 300.0
-    max_tokens: int = 8192
+    max_tokens: int = 1024
     temperature: float = 0.1
 
     @classmethod
@@ -64,7 +64,7 @@ class VisualAnswerSettings:
         model_name = config.get("vlm_model_name", "")
         token = config.get("vlm_token", "")
         timeout = config.get("vlm_timeout", config.get("timeout", 300))
-        max_tokens = config.get("vlm_max_tokens", 8192)
+        max_tokens = config.get("vlm_max_tokens", 1024)
         temperature = config.get("vlm_temperature", 0.1)
         if not url or urlsplit(url).scheme not in {"http", "https"}:
             raise VisualAnswerConfigError("请配置完整的 VLM 服务地址")
