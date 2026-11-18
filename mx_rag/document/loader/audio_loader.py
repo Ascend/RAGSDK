@@ -185,6 +185,22 @@ class AudioLoader(BaseLoader):
         # 无标签：仅去除开头的 language 语言标记（部分模型输出）
         return re.sub(r"^language\s+\S+\s*", "", text, flags=re.IGNORECASE).strip()
 
+    @staticmethod
+    def merge_overlapping_transcript(previous: str, current: str) -> str:
+        """Remove only a shared suffix/prefix at an overlapping audio boundary.
+
+        Punctuation may differ between ASR calls. Keep the newer boundary text,
+        which has more right-hand context, and leave unrelated text untouched.
+        """
+        def characters(text):
+            return [(char.casefold(), index) for index, char in enumerate(text) if char.isalnum()]
+        left = characters(previous)
+        right = characters(current)
+        for size in range(min(len(left), len(right), 64), 3, -1):
+            if [c for c, _ in left[-size:]] == [c for c, _ in right[:size]]:
+                return previous[:left[-size][1]] + current
+        return previous + current
+
     def lazy_load(self) -> Iterator[Document]:
         """ 加载音频文件，切割为重叠片段 """
         audio_chunks = self.slice_audio_file()
@@ -203,6 +219,9 @@ class AudioLoader(BaseLoader):
             # 逐批清洗 ASR 输出中的 language 标记与 <asr_text> 标签（兼容无闭合标签），
             # 避免标签混入转写稿导致后续 MarkdownLoader 解析丢弃正文
             audio_tex = self.clean_asr_output(audio_tex)
-            full_transcript += audio_tex
+            if self.overlap_duration > 0:
+                full_transcript = self.merge_overlapping_transcript(full_transcript, audio_tex)
+            else:
+                full_transcript += audio_tex
 
         yield Document(page_content=full_transcript, metadata={"source": self.file_path, "file_type":"audio"})

@@ -129,7 +129,7 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
     "model_name": "",
     "token": "",  # 留空时后端使用 app.token
     # 单次请求转写的音频片段数（每个片段默认 10s）
-    "batch_size": 5,
+    "batch_size": 1,
     "segment_duration": 10.0,
     "overlap_duration": 2.0,
     "max_tokens": 1024,
@@ -151,9 +151,9 @@ DEFAULT_CHUNK_CONFIG: Dict[str, Dict[str, Any]] = {
         "chunk_size": 600,
         "chunk_overlap": 50,
     },
-    "CSV": {  # .csv
-        "chunk_size": 50,
-        "chunk_overlap": 50,
+    "CSV": {  # .csv / local Excel fallback
+        "chunk_size": 500,
+        "chunk_overlap": 0,
         "separator": "\n",
         "is_separator_regex": False,
     },
@@ -786,6 +786,9 @@ class ConfigManager:
 
             current = self.load_chunk_config()
             self._deep_merge(current, data)
+            for group_name, params in current.items():
+                if params.get("chunk_overlap", 0) >= params.get("chunk_size", 1):
+                    raise ValueError(f"chunk_config.{group_name}: chunk_overlap 必须小于 chunk_size")
 
             with open(self._chunk_config_file, "w", encoding="utf-8") as f:
                 json.dump(current, f, ensure_ascii=False, indent=2)

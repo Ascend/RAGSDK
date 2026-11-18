@@ -46,6 +46,8 @@ class MarkdownTableSplitter(TextSplitter):
         **kwargs,
     ):
         """Initialize the text splitter with chunk size and overlap settings."""
+        if chunk_overlap >= chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
         super().__init__(chunk_size=chunk_size, chunk_overlap=chunk_overlap, **kwargs)
         self.chunk_size=chunk_size
         self.chunk_overlap=chunk_overlap

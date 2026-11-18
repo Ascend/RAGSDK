@@ -150,6 +150,9 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             }
             emb = get_embedding()
             knowledge_db = get_knowledge_db(knowledge_name)
+            # Validate graph input before writing vectors or replacing an existing document.
+            pipeline = get_pipeline(knowledge_name)
+            pipeline.set_docs(docs)
             doc_exists = knowledge_db.check_document_exist(file_obj.name)
             if doc_exists:
                 if parse_result.get("force_reprocess"):
@@ -194,8 +197,6 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
             metrics["document_store_seconds"] = round(time.perf_counter() - stage_started, 3)
             metrics["document_embedding_seconds"] = round(embedding_seconds, 3)
-            pipeline = get_pipeline(knowledge_name)
-            pipeline.set_docs(docs)
 
             # 注入自定义图谱抽取 Prompt（若用户配置了）
             prompts_cfg = _config_manager.load_prompts()
