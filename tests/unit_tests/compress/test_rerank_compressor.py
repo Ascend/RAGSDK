@@ -18,7 +18,6 @@ See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
 
-
 import unittest
 from unittest.mock import MagicMock
 
@@ -27,7 +26,6 @@ from mx_rag.reranker import Reranker
 
 
 class RerankCompressorTestCase(unittest.TestCase):
-
     def test_success(self):
         mock_reranker = MagicMock(spec=Reranker)
         mock_reranker.rerank.return_value = [0.11096191, 0.08996582, 0.07006836]
@@ -46,6 +44,35 @@ class RerankCompressorTestCase(unittest.TestCase):
         question = "请给上述内容起一个标题？"
         res = compressor.compress_texts(context, question, 0.4)
         self.assertLess(len(res), len(context))
+
+    def test_compress_texts_stops_at_exact_budget(self):
+        """An exact chunk boundary must not retain the next ranked chunk."""
+        cases = [(2, 0.5, [1, 2], [1]), (4, 0.5, [3, 1, 4, 2], [2, 0]), (4, 0.25, [3, 1, 4, 2], [2])]
+        for count, rate, scores, selected in cases:
+            for reorder in [False, True]:
+                with self.subTest(chunks=count, rate=rate, reorder=reorder):
+                    chunks = [chr(65 + i) * 512 for i in range(count)]
+                    mock_reranker = MagicMock(spec=Reranker)
+                    mock_reranker.rerank.return_value = scores
+                    compressor = RerankCompressor(reranker=mock_reranker)
+                    context = "".join(chunks)
+                    result = compressor.compress_texts(context, "query", rate, reorder)
+                    expected_ids = selected if reorder else sorted(selected)
+                    self.assertEqual(result, "".join(chunks[i] for i in expected_ids))
+                    self.assertEqual(len(result), len(context) * rate)
+                    mock_reranker.rerank.assert_called_once_with(query="query", texts=chunks)
+
+    def test_compress_texts_keeps_whole_chunk_when_budget_is_not_exact(self):
+        """The last selected chunk stays complete when it crosses the budget."""
+        chunks = [chr(65 + i) * 512 for i in range(4)]
+        for reorder in [False, True]:
+            with self.subTest(reorder=reorder):
+                mock_reranker = MagicMock(spec=Reranker)
+                mock_reranker.rerank.return_value = [3, 1, 4, 2]
+                compressor = RerankCompressor(reranker=mock_reranker)
+                result = compressor.compress_texts("".join(chunks), "query", 0.6, reorder)
+                expected_ids = [2, 0, 3] if reorder else [0, 2, 3]
+                self.assertEqual(result, "".join(chunks[i] for i in expected_ids))
 
     def test_init_fail(self):
         with self.assertRaises(ValueError):
@@ -81,6 +108,7 @@ class RerankCompressorTestCase(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             compressor.compress_texts(context, question, context_reorder="")
+
 
 if __name__ == '__main__':
     unittest.main()
