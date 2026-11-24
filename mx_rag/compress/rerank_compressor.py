@@ -54,7 +54,7 @@ class RerankCompressor(PromptCompressor):
                 r_set.add(idx)
 
             target_sentences_len -= context_sentences_lens[idx]
-            if target_sentences_len < 0:
+            if target_sentences_len <= 0:
                 break
         if not context_reorder:
             reserved_ctx_ids = sorted(reserved_ctx_ids)
