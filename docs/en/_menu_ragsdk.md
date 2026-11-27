@@ -1,8 +1,8 @@
 # RAG SDK
 
-- [Introduction](introduction.md)
-- [Installation Guide](installation_guide.md)
-- [Development Process](user_guide.md)
+- [Introduction](01_introduction.md)
+- [Installation Guide](04_installation_guide.md)
+- [Development Process](05_user_guide.md)
 - [API Reference]()
   - [API Reference](./api/README.md)
   - [General](./api/universal_api.md)
@@ -22,7 +22,7 @@
   - [Knowledge Graph](./api/knowledge_graph.md)
   - [CoRAG](./api/corag_module.md)
 
-- [Common Operations](common_operations.md)
-- [Security Hardening](security_hardening.md)
-- [FAQ](faq.md)
-- [Appendix](appendix.md)
+- [Common Operations](06_common_operations.md)
+- [Security Hardening](07_security_hardening.md)
+- [FAQ](08_faq.md)
+- [Appendix](09_appendix.md)
