@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from enum import Enum
 from abc import ABC, abstractmethod
@@ -66,8 +58,9 @@ class VectorStore(ABC):
         pass
 
     @abstractmethod
-    def update(self, ids: List[int], dense: Optional[np.ndarray] = None,
-               sparse: Optional[List[Dict[int, float]]] = None):
+    def update(
+        self, ids: List[int], dense: Optional[np.ndarray] = None, sparse: Optional[List[Dict[int, float]]] = None
+    ):
         pass
 
     @validate_params(
@@ -76,8 +69,13 @@ class VectorStore(ABC):
             message="param must be float or int and value range [0.0, 1.0]",
         )
     )
-    def search_with_threshold(self, embeddings: Union[List[List[float]], List[Dict[int, float]]],
-                              k: int = 3, threshold: float = 0.1, filter_dict=None):
+    def search_with_threshold(
+        self,
+        embeddings: Union[List[List[float]], List[Dict[int, float]]],
+        k: int = 3,
+        threshold: float = 0.1,
+        filter_dict=None,
+    ):
         """
         根据阈值进行查找，过滤掉不满足的分数
         Args:
@@ -141,8 +139,7 @@ class VectorStore(ABC):
         if not filter_dict:
             return
         if len(filter_dict) > MAX_FILTER_SEARCH_ITEM:
-            raise ValueError(
-                f"filter_dict invalid length({len(filter_dict)}) is greater than {MAX_FILTER_SEARCH_ITEM}")
+            raise ValueError(f"filter_dict invalid length({len(filter_dict)}) is greater than {MAX_FILTER_SEARCH_ITEM}")
         invalid_keys = str(filter_dict.keys() - {"document_id"})
         if invalid_keys:
             logger.warning(f"{invalid_keys[:MAX_STDOUT_STR_LEN]} ... is no support")

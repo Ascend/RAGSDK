@@ -1,24 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 import random
@@ -34,8 +24,24 @@ class ClusterCompressorTestCase(unittest.TestCase):
 
     @patch('mx_rag.compress.ClusterCompressor._get_similarity')
     def test_success(self, mock_get_similarity):
-        similarity = [0.3193, 0.4229, 0.453, 0.4077, 0.4092, 0.3833, 0.424, 0.4119, 0.381, 0.3884,
-                      0.3835, 0.4226, 0.4028, 0.445, 0.4233, 0.35]
+        similarity = [
+            0.3193,
+            0.4229,
+            0.453,
+            0.4077,
+            0.4092,
+            0.3833,
+            0.424,
+            0.4119,
+            0.381,
+            0.3884,
+            0.3835,
+            0.4226,
+            0.4028,
+            0.445,
+            0.4233,
+            0.35,
+        ]
         similarity = torch.Tensor(similarity)
         mock_get_similarity.return_value = similarity
         mock_embed = MagicMock(spec=Embeddings)

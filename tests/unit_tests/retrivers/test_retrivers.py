@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import shutil
@@ -63,8 +55,7 @@ class MyTestCase(unittest.TestCase):
         logger.info("create emb done")
         logger.info("set_device done")
         os.system = MagicMock(return_value=0)
-        index = MindFAISS(x_dim=1024, devs=[0],
-                          load_local_index="./faiss.index")
+        index = MindFAISS(x_dim=1024, devs=[0], load_local_index="./faiss.index")
         knowledge_store = KnowledgeStore(MyTestCase.sql_db_file)
         knowledge_store.add_knowledge(knowledge_name='test', user_id='Default')
         knowledge_db = KnowledgeDB(knowledge_store, db, index, "test", white_paths=["/home"], user_id='Default')
@@ -128,8 +119,8 @@ class MyTestCase(unittest.TestCase):
         # @patch("mx_rag.storage.document_store.SQLiteDocstore.search")
         def test_result(self, mock_vector_store_search):
             db.search = MagicMock(
-                return_value=MxDocument(page_content="this is test", metadata={},
-                                        document_name="mindie.docx"))
+                return_value=MxDocument(page_content="this is test", metadata={}, document_name="mindie.docx")
+            )
             query = "what is unshare command?"
             logger.info(f"get_relevant_documents ['{query}']")
             docs = r.invoke(query)

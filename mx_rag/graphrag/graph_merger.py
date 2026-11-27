@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Any, Dict, List, Tuple, Callable
 from loguru import logger
@@ -37,7 +28,7 @@ CH_KEYS = {
     "head_entity": "头实体",
     "tail_entity": "尾实体",
     "head_event": "头事件",
-    "tail_event": "尾事件"
+    "tail_event": "尾事件",
 }
 EN_KEYS = {
     "entity": "Entity",
@@ -46,7 +37,7 @@ EN_KEYS = {
     "head_entity": "Head",
     "tail_entity": "Tail",
     "head_event": "Head",
-    "tail_event": "Tail"
+    "tail_event": "Tail",
 }
 
 
@@ -56,8 +47,7 @@ NODE_TYPE = "type"
 
 
 def extract_event_entity_triples(
-    event_entity_relations: List[Dict[str, Any]], 
-    keys: Dict[str, str]
+    event_entity_relations: List[Dict[str, Any]], keys: Dict[str, str]
 ) -> List[Tuple[str, str, str]]:
     """
     Extract (event, "participate", entity) triples from event-entity relation dicts.
@@ -99,14 +89,7 @@ def get_language_keys(language: Lang) -> Dict[str, str]:
 
 
 def add_edge_with_attributes(
-    graph: GraphStore,
-    head: str,
-    tail: str,
-    relation: str,
-    raw_text: str,
-    file_id: str,
-    head_type: str,
-    tail_type: str
+    graph: GraphStore, head: str, tail: str, relation: str, raw_text: str, file_id: str, head_type: str, tail_type: str
 ) -> None:
     """
     Add an edge and update node and edge attributes in the graph.
@@ -139,11 +122,7 @@ def add_edge_with_attributes(
 
 
 def process_entity_relations(
-    graph: GraphStore,
-    entity_relations: List[Dict[str, Any]],
-    keys: Dict[str, str],
-    raw_text: str,
-    file_id: str
+    graph: GraphStore, entity_relations: List[Dict[str, Any]], keys: Dict[str, str], raw_text: str, file_id: str
 ) -> List[str]:
     """
     Process and add entity relations to the graph, and return all unique relations.
@@ -174,11 +153,7 @@ def process_entity_relations(
 
 
 def process_event_relations(
-    graph: GraphStore,
-    event_relations: List[Dict[str, Any]],
-    keys: Dict[str, str],
-    raw_text: str,
-    file_id: str
+    graph: GraphStore, event_relations: List[Dict[str, Any]], keys: Dict[str, str], raw_text: str, file_id: str
 ) -> List[str]:
     """
     Process and add event relations to the graph, and return all unique relations.
@@ -211,11 +186,7 @@ def process_event_relations(
 
 
 def process_event_entity_relations(
-    graph: GraphStore,
-    event_entity_relations: List[Dict[str, Any]],
-    keys: Dict[str, str],
-    raw_text: str,
-    file_id: str
+    graph: GraphStore, event_entity_relations: List[Dict[str, Any]], keys: Dict[str, str], raw_text: str, file_id: str
 ) -> List[str]:
     """
     Process and add event-entity participation relations to the graph, and return all unique relations.
@@ -232,16 +203,10 @@ def process_event_entity_relations(
     """
     triples = extract_event_entity_triples(event_entity_relations, keys)
     for event, relation, entity in triples:
-        add_edge_with_attributes(
-            graph, entity, event, relation, raw_text, file_id, ENTITY_TYPE, EVENT_TYPE
-        )
+        add_edge_with_attributes(graph, entity, event, relation, raw_text, file_id, ENTITY_TYPE, EVENT_TYPE)
 
 
-def merge_relations_into_graph(
-    graph: GraphStore,
-    relations: List[Dict[str, Any]],
-    language: Lang = Lang.CH
-) -> None:
+def merge_relations_into_graph(graph: GraphStore, relations: List[Dict[str, Any]], language: Lang = Lang.CH) -> None:
     """
     Efficiently merges a list of relation dicts into the graph.
 

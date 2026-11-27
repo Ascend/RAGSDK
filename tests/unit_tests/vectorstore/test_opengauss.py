@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import Mock, MagicMock, patch
@@ -26,12 +18,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import Pool
 
-from mx_rag.storage.vectorstore.opengauss import (
-    OpenGaussDB,
-    SearchMode,
-    OpenGaussError,
-    StorageError
-)
+from mx_rag.storage.vectorstore.opengauss import OpenGaussDB, SearchMode, OpenGaussError, StorageError
 
 
 class TestOpenGaussDB(unittest.TestCase):
@@ -57,11 +44,7 @@ class TestOpenGaussDB(unittest.TestCase):
 
         self.mock_session = MagicMock(spec=Session)
 
-        self.db = OpenGaussDB(
-            engine=self.mock_engine,
-            collection_name="test_collection",
-            search_mode=SearchMode.DENSE
-        )
+        self.db = OpenGaussDB(engine=self.mock_engine, collection_name="test_collection", search_mode=SearchMode.DENSE)
 
     def test_init_validates_params(self):
         """Test parameter validation during initialization."""
@@ -96,10 +79,7 @@ class TestOpenGaussDB(unittest.TestCase):
         """Test adding sparse vectors."""
         db = OpenGaussDB(self.mock_engine, search_mode=SearchMode.SPARSE)
         db.create_collection(sparse_dim=100)
-        sparse_embeddings = [
-            {1: 0.5, 2: 0.3},
-            {2: 0.7, 3: 0.2}
-        ]
+        sparse_embeddings = [{1: 0.5, 2: 0.3}, {2: 0.7, 3: 0.2}]
         ids = [1, 2]
 
         with patch.object(db, '_internal_add') as mock_add:
@@ -144,7 +124,8 @@ class TestOpenGaussDB(unittest.TestCase):
         # Mock session and execution results
         mock_session = MagicMock()
         mock_session.execute.return_value.fetchall.return_value = [
-            ('index1',), ('index2',)  # Mock indexes found
+            ('index1',),
+            ('index2',),  # Mock indexes found
         ]
 
         # Create mock metadata and table
@@ -157,8 +138,10 @@ class TestOpenGaussDB(unittest.TestCase):
         mock_preparer.quote_identifier.return_value = '"test_collection"'
         self.mock_engine.dialect.identifier_preparer = mock_preparer
 
-        with patch.object(self.db, '_transaction') as mock_transaction, \
-                patch('mx_rag.storage.vectorstore.opengauss.MetaData') as mock_metadata_class:
+        with (
+            patch.object(self.db, '_transaction') as mock_transaction,
+            patch('mx_rag.storage.vectorstore.opengauss.MetaData') as mock_metadata_class,
+        ):
             # Set up the mock transaction to return our mock session
             mock_transaction.return_value.__enter__.return_value = mock_session
 
@@ -199,7 +182,7 @@ class TestOpenGaussDB(unittest.TestCase):
             _ = OpenGaussDB(
                 engine=self.mock_engine,
                 collection_name="invalid;name",  # Invalid identifier
-                search_mode=SearchMode.DENSE
+                search_mode=SearchMode.DENSE,
             )
 
     def test_add_dense_and_sparse(self):
@@ -305,8 +288,9 @@ class TestOpenGaussDB(unittest.TestCase):
 
         with patch.object(self.db, '_transaction') as mock_transaction:
             mock_session = MagicMock()
-            mock_session.query.return_value.order_by.return_value.params.return_value.limit. \
-                return_value.all.return_value = [(mock_result, 0.9)]
+            mock_session.query.return_value.order_by.return_value.params.return_value.limit.return_value.all.return_value = [
+                (mock_result, 0.9)
+            ]
             mock_transaction.return_value.__enter__.return_value = mock_session
 
             results, scores = self.db._do_search(query_vector, k=1, metric_func_op="<->")
@@ -327,16 +311,10 @@ class TestOpenGaussDB(unittest.TestCase):
     def test_search_with_multiple_vectors(self):
         """Test search with multiple input vectors."""
         self.db.create_collection(dense_dim=3)
-        query_vectors = [
-            [1.0, 2.0, 3.0],
-            [4.0, 5.0, 6.0]
-        ]
+        query_vectors = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
 
         # Mock the parallel search results
-        mock_results = [
-            ([Mock(id=1)], [0.9]),
-            ([Mock(id=2)], [0.8])
-        ]
+        mock_results = [([Mock(id=1)], [0.9]), ([Mock(id=2)], [0.8])]
 
         with patch.object(self.db, '_do_search') as mock_do_search:
             mock_do_search.side_effect = mock_results

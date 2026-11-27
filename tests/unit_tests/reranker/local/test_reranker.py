@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import random
@@ -92,11 +84,7 @@ class TestLocalReranker(unittest.TestCase):
     @patch("transformers.AutoModelForSequenceClassification.from_pretrained")
     @patch("transformers.AutoTokenizer.from_pretrained")
     @patch("transformers.is_torch_npu_available")
-    def test_rerank_success_fp16(self,
-                                 torch_avail_mock,
-                                 tok_pre_mock,
-                                 model_pre_mock,
-                                 dir_check_mock):
+    def test_rerank_success_fp16(self, torch_avail_mock, tok_pre_mock, model_pre_mock, dir_check_mock):
         model_pre_mock.return_value = TestLocalReranker.Model(self.PretrainedConfig())
         tok_pre_mock.return_value = TestLocalReranker.Tokenizer()
         torch_avail_mock.return_value = True
@@ -111,17 +99,12 @@ class TestLocalReranker(unittest.TestCase):
     @patch("transformers.AutoModelForSequenceClassification.from_pretrained")
     @patch("transformers.AutoTokenizer.from_pretrained")
     @patch("transformers.is_torch_npu_available")
-    def test_rerank_success_fp32(self,
-                                 torch_avail_mock,
-                                 tok_pre_mock,
-                                 model_pre_mock,
-                                 dir_check_mock):
+    def test_rerank_success_fp32(self, torch_avail_mock, tok_pre_mock, model_pre_mock, dir_check_mock):
         model_pre_mock.return_value = TestLocalReranker.Model(self.PretrainedConfig())
         tok_pre_mock.return_value = TestLocalReranker.Tokenizer()
         torch_avail_mock.return_value = False
 
-        rerank = LocalReranker(model_path=self.model_path,
-                               use_fp16=False)
+        rerank = LocalReranker(model_path=self.model_path, use_fp16=False)
         texts = ['我是小黑', '我是小红'] * 100
         ret = rerank.rerank(query='你好', texts=texts)
 

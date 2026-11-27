@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import random
@@ -66,14 +58,12 @@ class TestTEIEmbedding(unittest.TestCase):
                 "object": "list",
                 "data": [],
                 "model": "bge-large-zh-v1.5",
-                "usage": {
-                    "prompt_tokens": 69,
-                    "total_tokens": 69
-                }
+                "usage": {"prompt_tokens": 69, "total_tokens": 69},
             }
             for i in range(len(data['input'])):
                 response_data["data"].append(
-                    {"object": "embedding", "embedding": np.random.rand(test_embed_length).tolist()})
+                    {"object": "embedding", "embedding": np.random.rand(test_embed_length).tolist()}
+                )
 
             return TestTEIEmbedding.Result(True, json.dumps(response_data))
 
@@ -93,8 +83,10 @@ class TestTEIEmbedding(unittest.TestCase):
 
             response_data = []
             for input_data in data['inputs']:
-                item = [{"index": random.randint(0, 100), "value": random.uniform(1, 100)}
-                        for j in range(len(input_data.split()))]
+                item = [
+                    {"index": random.randint(0, 100), "value": random.uniform(1, 100)}
+                    for j in range(len(input_data.split()))
+                ]
                 response_data.append(item)
             return TestTEIEmbedding.Result(True, json.dumps(response_data))
 

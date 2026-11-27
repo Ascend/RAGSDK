@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import concurrent.futures
 import re
@@ -32,8 +24,11 @@ from mx_rag.utils.common import validate_params, validate_sequence
 
 
 def _check_relations(relations):
-    if (isinstance(relations, list) and 0 < len(relations) < 50000 and
-            validate_sequence(relations, max_str_length=4096, max_check_depth=5)):
+    if (
+        isinstance(relations, list)
+        and 0 < len(relations) < 50000
+        and validate_sequence(relations, max_str_length=4096, max_check_depth=5)
+    ):
         return True
     return False
 
@@ -41,6 +36,7 @@ def _check_relations(relations):
 @dataclass
 class ProcessResult:
     """Result of processing a single item in evaluation."""
+
     len_1: int
     len_2: int
     len_3: int
@@ -59,10 +55,11 @@ class GraphEvaluator:
     """
 
     @validate_params(
-        llm=dict(validator=lambda x: isinstance(x, Text2TextLLM),
-                 message="llm must be an instance of Text2TextLLM"),
-        llm_config=dict(validator=lambda x: isinstance(x, LLMParameterConfig),
-                        message="llm_config must be an instance of LLMParameterConfig")
+        llm=dict(validator=lambda x: isinstance(x, Text2TextLLM), message="llm must be an instance of Text2TextLLM"),
+        llm_config=dict(
+            validator=lambda x: isinstance(x, LLMParameterConfig),
+            message="llm_config must be an instance of LLMParameterConfig",
+        ),
     )
     def __init__(self, llm: Text2TextLLM, llm_config: LLMParameterConfig):
         """
@@ -179,8 +176,9 @@ class GraphEvaluator:
             logger.warning(f"Unexpected error: {e}")
             return 0
 
-    def _get_more(self, text: str, entity_relations: Any, event_entity_relations: Any,
-                  event_relations: Any) -> List[str]:
+    def _get_more(
+        self, text: str, entity_relations: Any, event_entity_relations: Any, event_relations: Any
+    ) -> List[str]:
         """
         Get more unrecognized relations/entities from the model.
 
@@ -204,26 +202,24 @@ class GraphEvaluator:
             "No other words.Line breaks are not allowed in a triple. "
             "Output triples shouldn't contain any given event relationship, or similar to the given event "
             "relationship. The given entity relationship recognition results as follows: ",
-
             "\nIf the entities are all recognized, output \"All recognized!\" only, don't output anything else. "
             "Else, output unrecognized triples strictly line by line as the original format like"
             "{'Event': 'sentence', 'Entity': ['entity1','entity2','...']}.Line breaks are not allowed in a triple."
             "Output triples as least as possible. Given entities or entities similar to them should be excluded "
             "from the entity list. No blank lines.No other words. The given entity recognition results as "
             "followed: ",
-
             "\nIf the relations are all recognized, output \"All recognized!\" only, don't output anything else. "
             "Else, output unrecognized triples strictly line by line as the original format like"
             "{'Head': '', 'Relation': '', 'Tail': ''}. The relationships types are :before, after, at the same "
             "time, because, and as a result. No blank lines.No other words.Line breaks are not allowed in a "
             "triple.Output triples as least as possible. Output triples shouldn't contain any given event "
             "relationship, or similar to the given event relationship. The given event relationship recognition "
-            "results as followed:"
+            "results as followed:",
         ]
         return [
             self.llm.chat(f"{text_prompt}{text}{prompts[0]}{entity_relations}", llm_config=self.llm_config),
             self.llm.chat(f"{text_prompt}{text}{prompts[1]}{event_entity_relations}", llm_config=self.llm_config),
-            self.llm.chat(f"{text_prompt}{text}{prompts[2]}{event_relations}", llm_config=self.llm_config)
+            self.llm.chat(f"{text_prompt}{text}{prompts[2]}{event_relations}", llm_config=self.llm_config),
         ]
 
     def _count_more(self, task1_more_answer: str, task2_more_answer: str, task3_more_answer: str) -> List[int]:
@@ -255,8 +251,9 @@ class GraphEvaluator:
 
         return [len1_more, len2_more, len3_more]
 
-    def _get_incorrect(self, text: str, entity_relations: Any, event_entity_relations: Any,
-                       event_relations: Any) -> List[str]:
+    def _get_incorrect(
+        self, text: str, entity_relations: Any, event_entity_relations: Any, event_relations: Any
+    ) -> List[str]:
         """
         Get incorrect relations/entities from the model.
 
@@ -283,7 +280,6 @@ class GraphEvaluator:
             "not all correct, output the incorrect triples strictly line by line as the original format like"
             "{'Head': '', 'Relation': '', 'Tail': ''}.Output triples as least as possible.No blank lines.Line "
             "breaks are not allowed in a triple. The model entity relationship recognition results as follows: ",
-
             "\nEvaluate the following extracted entities based on the events described. Assume that every entity "
             "mentioned has a significant relevance to the events, either directly or indirectly. Recognize that "
             "general involvement, titles, and roles are valid entities, even if they appear redundant or lack "
@@ -298,7 +294,6 @@ class GraphEvaluator:
             "'Entity': ['entity1','entity2', '...']}.Line breaks are not allowed in a triple.No blank lines."
             "Output triples as least as possible. Correct entity should be excluded from the entity list. The "
             "model named entity recognition results as followed: ",
-
             "\nEvaluate the relationships between the events derived from the provided text. The relationships "
             "types are :before, after, at the same time, because, and as a result. Focus on capturing the essence "
             "of the relationships instead of precise details. Consider them all correct if they logically align "
@@ -309,16 +304,17 @@ class GraphEvaluator:
             "format like{'Head': '', 'Relation': '', 'Tail': ''}.Line breaks are not allowed in a triple.No "
             "blank lines.Output triples as least as possible. Similar or reasonable expression should be "
             "considered correct.Don't need to be same with original text word by word. The model event "
-            "relationship recognition results as followed:"
+            "relationship recognition results as followed:",
         ]
         return [
             self.llm.chat(f"{text_prompt}{text}{prompts[0]}{entity_relations}", llm_config=self.llm_config),
             self.llm.chat(f"{text_prompt}{text}{prompts[1]}{event_entity_relations}", llm_config=self.llm_config),
-            self.llm.chat(f"{text_prompt}{text}{prompts[2]}{event_relations}", llm_config=self.llm_config)
+            self.llm.chat(f"{text_prompt}{text}{prompts[2]}{event_relations}", llm_config=self.llm_config),
         ]
 
-    def _count_incorrect(self, task1_incorrect_answer: str, task2_incorrect_answer: str,
-                         task3_incorrect_answer: str) -> List[int]:
+    def _count_incorrect(
+        self, task1_incorrect_answer: str, task2_incorrect_answer: str, task3_incorrect_answer: str
+    ) -> List[int]:
         """
         Count the number of incorrect relations/entities.
 
@@ -348,8 +344,8 @@ class GraphEvaluator:
         return [len1_incorrect, len2_incorrect, len3_incorrect]
 
     @validate_params(
-        relations=dict(validator=lambda x: _check_relations(x),
-                       message="Relations cannot be empty or too many."))
+        relations=dict(validator=lambda x: _check_relations(x), message="Relations cannot be empty or too many.")
+    )
     def evaluate(self, relations: List[dict]) -> None:
         """
         Run the evaluation process, compute metrics, and log results.
@@ -383,24 +379,32 @@ class GraphEvaluator:
 
             len_1, len_2, len_3 = self._count_origin(entity_relations, event_entity_relations, event_relations)
             task1_more_answer, task2_more_answer, task3_more_answer = self._get_more(
-                text, entity_relations, event_entity_relations, event_relations)
+                text, entity_relations, event_entity_relations, event_relations
+            )
             len1_more, len2_more, len3_more = self._count_more(task1_more_answer, task2_more_answer, task3_more_answer)
             task1_incorrect_answer, task2_incorrect_answer, task3_incorrect_answer = self._get_incorrect(
-                text, entity_relations, event_entity_relations, event_relations)
+                text, entity_relations, event_entity_relations, event_relations
+            )
             len1_incorrect, len2_incorrect, len3_incorrect = self._count_incorrect(
-                task1_incorrect_answer, task2_incorrect_answer, task3_incorrect_answer)
+                task1_incorrect_answer, task2_incorrect_answer, task3_incorrect_answer
+            )
 
             return ProcessResult(
-                len_1=len_1, len_2=len_2, len_3=len_3,
-                len1_incorrect=len1_incorrect, len2_incorrect=len2_incorrect, len3_incorrect=len3_incorrect,
-                len1_more=len1_more, len2_more=len2_more, len3_more=len3_more
+                len_1=len_1,
+                len_2=len_2,
+                len_3=len_3,
+                len1_incorrect=len1_incorrect,
+                len2_incorrect=len2_incorrect,
+                len3_incorrect=len3_incorrect,
+                len1_more=len1_more,
+                len2_more=len2_more,
+                len3_more=len3_more,
             )
 
         results = []
         with concurrent.futures.ThreadPoolExecutor() as executor:
             for result in tqdm(
-                    executor.map(process_item, enumerate(relations)),
-                    total=len(relations), desc="Evaluating relations"
+                executor.map(process_item, enumerate(relations)), total=len(relations), desc="Evaluating relations"
             ):
                 results.append(result)
 
@@ -431,9 +435,15 @@ class GraphEvaluator:
         average_recall_3 = np.nanmean(recall_list_3)
         average_f1_3 = np.nanmean(f1_list_3)
 
-        logger.info(f"[average_precision_1, average_recall_1, average_f1_1]: "
-                    f"{average_precision_1}, {average_recall_1}, {average_f1_1}")
-        logger.info(f"[average_precision_2, average_recall_2, average_f1_2]: "
-                    f"{average_precision_2}, {average_recall_2}, {average_f1_2}")
-        logger.info(f"[average_precision_3, average_recall_3, average_f1_3]: "
-                    f"{average_precision_3}, {average_recall_3}, {average_f1_3}")
+        logger.info(
+            f"[average_precision_1, average_recall_1, average_f1_1]: "
+            f"{average_precision_1}, {average_recall_1}, {average_f1_1}"
+        )
+        logger.info(
+            f"[average_precision_2, average_recall_2, average_f1_2]: "
+            f"{average_precision_2}, {average_recall_2}, {average_f1_2}"
+        )
+        logger.info(
+            f"[average_precision_3, average_recall_3, average_f1_3]: "
+            f"{average_precision_3}, {average_recall_3}, {average_f1_3}"
+        )

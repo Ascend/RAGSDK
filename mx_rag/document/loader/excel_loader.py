@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from datetime import datetime, timedelta
 from typing import Iterator
@@ -209,12 +201,16 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
         """
         lines = []
         if ws.max_row > MAX_ROW_NUM:
-            logger.error(f"Exceeded maximum row limit of {MAX_ROW_NUM} in sheet '{sheet_name}'"
-                         f" of file '{self.file_path}': {ws.max_row} rows found.")
+            logger.error(
+                f"Exceeded maximum row limit of {MAX_ROW_NUM} in sheet '{sheet_name}'"
+                f" of file '{self.file_path}': {ws.max_row} rows found."
+            )
             return lines
         if ws.max_column > MAX_COL_NUM:
-            logger.error(f"Exceeded maximum row limit of {MAX_COL_NUM} in sheet '{sheet_name}'"
-                         f" of file '{self.file_path}': {ws.max_column} rows found.")
+            logger.error(
+                f"Exceeded maximum row limit of {MAX_COL_NUM} in sheet '{sheet_name}'"
+                f" of file '{self.file_path}': {ws.max_column} rows found."
+            )
             return lines
 
         blank_rows, blank_cols = self._get_xlsx_blank_rows_and_cols(ws)
@@ -258,12 +254,16 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
         """
         lines = []
         if ws.nrows > MAX_ROW_NUM:
-            logger.error(f"Exceeded maximum row limit of {MAX_ROW_NUM} in sheet '{ws.name}'"
-                         f" of file '{self.file_path}': {ws.nrows} rows found.")
+            logger.error(
+                f"Exceeded maximum row limit of {MAX_ROW_NUM} in sheet '{ws.name}'"
+                f" of file '{self.file_path}': {ws.nrows} rows found."
+            )
             return lines
         if ws.ncols > MAX_COL_NUM:
-            logger.error(f"Exceeded maximum row limit of {MAX_COL_NUM} in sheet '{ws.name}'"
-                         f" of file '{self.file_path}': {ws.ncols} rows found.")
+            logger.error(
+                f"Exceeded maximum row limit of {MAX_COL_NUM} in sheet '{ws.name}'"
+                f" of file '{self.file_path}': {ws.ncols} rows found."
+            )
             return lines
 
         blank_rows, blank_cols = self._get_xls_blank_rows_and_cols(ws)
@@ -272,8 +272,10 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
 
         # 判断表单是否有标题+内容，默认至少两行有效行
         if ws.nrows - len(blank_rows.keys()) < 2:
-            logger.info(f"In file ['{self.file_path}'], sheet ['{ws.name}'],"
-                        f" not enough valid rows (at least two rows required). ")
+            logger.info(
+                f"In file ['{self.file_path}'], sheet ['{ws.name}'],"
+                f" not enough valid rows (at least two rows required). "
+            )
             return lines
 
         # 获取标题列表
@@ -319,8 +321,9 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
                     logger.info(f"In file ['{self.file_path}'] sheet ['{ws.name}'] is empty")
                     continue
                 for line in lines:
-                    yield Document(page_content=line,
-                                   metadata={"source": self.file_path, "sheet": ws.name, "type": "text"})
+                    yield Document(
+                        page_content=line, metadata={"source": self.file_path, "sheet": ws.name, "type": "text"}
+                    )
         except xlrd.biffh.XLRDError as e:
             logger.error(f"Excel parsing error for file '{self.file_path}': {e}")
             return

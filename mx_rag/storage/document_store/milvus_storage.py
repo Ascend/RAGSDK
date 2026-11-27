@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 from typing import List, Union, Optional, Callable
@@ -27,34 +19,55 @@ from pymilvus import MilvusClient, DataType, Function, FunctionType
 from mx_rag.storage.document_store import MxDocument
 from mx_rag.storage.document_store.base_storage import Docstore
 from mx_rag.storage.vectorstore import MilvusDB
-from mx_rag.utils.common import validate_params, MAX_CHUNKS_NUM, KB, TEXT_MAX_LEN, MAX_TOP_K, validate_list_str, \
-    STR_MAX_LEN, BOOL_TYPE_CHECK_TIP, MAX_PAGE_CONTENT
+from mx_rag.utils.common import (
+    validate_params,
+    MAX_CHUNKS_NUM,
+    KB,
+    TEXT_MAX_LEN,
+    MAX_TOP_K,
+    validate_list_str,
+    STR_MAX_LEN,
+    BOOL_TYPE_CHECK_TIP,
+    MAX_PAGE_CONTENT,
+)
 
 
 class MilvusDocstore(Docstore):
     @validate_params(
-        client=dict(validator=lambda x: isinstance(x, MilvusClient),
-                    message="param must be instance of MilvusClient"),
+        client=dict(validator=lambda x: isinstance(x, MilvusClient), message="param must be instance of MilvusClient"),
         collection_name=dict(
             validator=lambda x: isinstance(x, str) and 0 < len(x) <= MilvusDB.MAX_COLLECTION_NAME_LENGTH,
-            message="param must be str and length range (0, 1024]"),
-        enable_bm25=dict(validator=lambda x: isinstance(x, bool),
-                         message="param must be instance of bool"),
-        bm25_k1=dict(validator=lambda x: isinstance(x, (float, int)) and 1.2 <= x <= 2.0,
-                     message="param must be be range of [1.2, 2]"),
-        bm25_b=dict(validator=lambda x: isinstance(x, (float, int)) and 0 <= x <= 1,
-                    message="param must be range of [0, 1]"),
-        auto_flush=dict(validator=lambda x: isinstance(x, bool) and 0 <= x <= 1,
-                        message=BOOL_TYPE_CHECK_TIP),
-        encrypt_fn=dict(validator=lambda x: x is None or isinstance(x, Callable),
-                        message="encrypt_fn must be None or callable function"),
-        decrypt_fn=dict(validator=lambda x: x is None or isinstance(x, Callable),
-                        message="decrypt_fn must be None or callable function")
+            message="param must be str and length range (0, 1024]",
+        ),
+        enable_bm25=dict(validator=lambda x: isinstance(x, bool), message="param must be instance of bool"),
+        bm25_k1=dict(
+            validator=lambda x: isinstance(x, (float, int)) and 1.2 <= x <= 2.0,
+            message="param must be be range of [1.2, 2]",
+        ),
+        bm25_b=dict(
+            validator=lambda x: isinstance(x, (float, int)) and 0 <= x <= 1, message="param must be range of [0, 1]"
+        ),
+        auto_flush=dict(validator=lambda x: isinstance(x, bool) and 0 <= x <= 1, message=BOOL_TYPE_CHECK_TIP),
+        encrypt_fn=dict(
+            validator=lambda x: x is None or isinstance(x, Callable),
+            message="encrypt_fn must be None or callable function",
+        ),
+        decrypt_fn=dict(
+            validator=lambda x: x is None or isinstance(x, Callable),
+            message="decrypt_fn must be None or callable function",
+        ),
     )
-    def __init__(self, client: MilvusClient, collection_name: str = "doc_store",
-                 enable_bm25=True, bm25_k1: float = 1.2, bm25_b: float = 0.75, auto_flush=True,
-                 encrypt_fn: Optional[Callable[[str], str]] = None,
-                 decrypt_fn: Optional[Callable[[str], str]] = None):
+    def __init__(
+        self,
+        client: MilvusClient,
+        collection_name: str = "doc_store",
+        enable_bm25=True,
+        bm25_k1: float = 1.2,
+        bm25_b: float = 0.75,
+        auto_flush=True,
+        encrypt_fn: Optional[Callable[[str], str]] = None,
+        decrypt_fn: Optional[Callable[[str], str]] = None,
+    ):
         self._client = client
         self._collection_name = collection_name
         self._enable_bm25 = enable_bm25
@@ -81,11 +94,13 @@ class MilvusDocstore(Docstore):
             self.client.drop_collection(self.collection_name)
 
     @validate_params(
-        documents=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM and all(
-            isinstance(it, MxDocument) for it in x),
-                       message="param must be List[MxDocument] and length range in (0, 1000 * 1000]"),
-        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0,
-                         message="param must greater equal than 0")
+        documents=dict(
+            validator=lambda x: isinstance(x, list)
+            and 0 < len(x) <= MAX_CHUNKS_NUM
+            and all(isinstance(it, MxDocument) for it in x),
+            message="param must be List[MxDocument] and length range in (0, 1000 * 1000]",
+        ),
+        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0"),
     )
     def add(self, documents: List[MxDocument], document_id: int) -> List[int]:
         data = []
@@ -94,7 +109,7 @@ class MilvusDocstore(Docstore):
                 page_content=self._encrypt(doc.page_content),
                 document_id=document_id,
                 document_name=doc.document_name,
-                metadata=doc.metadata
+                metadata=doc.metadata,
             )
             if not self._enable_bm25:
                 info["sparse_vector"] = {1: 0.1, 2: 0.3}
@@ -112,7 +127,7 @@ class MilvusDocstore(Docstore):
         res = self.client.get(
             collection_name=self.collection_name,
             ids=chunk_id,
-            output_fields=["page_content", "metadata", "document_name"]
+            output_fields=["page_content", "metadata", "document_name"],
         )
         result = None
         if res:
@@ -120,23 +135,29 @@ class MilvusDocstore(Docstore):
             result = MxDocument(
                 page_content=self._decrypt(doc["page_content"]),
                 metadata=doc["metadata"],
-                document_name=doc["document_name"]
+                document_name=doc["document_name"],
             )
         return result
 
     @validate_params(
         query=dict(
             validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
-            message=f"param must be str and length range (0, {TEXT_MAX_LEN}]"),
+            message=f"param must be str and length range (0, {TEXT_MAX_LEN}]",
+        ),
         top_k=dict(
             validator=lambda x: isinstance(x, int) and 0 < x <= MAX_TOP_K,
-            message="param must be int and must in range (0, 10000]"),
-        drop_ratio_search=dict(validator=lambda x: isinstance(x, (float, int)) and 0 <= x < 1,
-                               message="param must be range of [0, 1)"),
-        filter_dict=dict(validator=lambda x: x is None or isinstance(x, dict),
-                         message="param filter_dict must be None or dict"))
-    def full_text_search(self, query: str, top_k: int = 3,
-                         drop_ratio_search: float = 0.2, filter_dict=None) -> List[MxDocument]:
+            message="param must be int and must in range (0, 10000]",
+        ),
+        drop_ratio_search=dict(
+            validator=lambda x: isinstance(x, (float, int)) and 0 <= x < 1, message="param must be range of [0, 1)"
+        ),
+        filter_dict=dict(
+            validator=lambda x: x is None or isinstance(x, dict), message="param filter_dict must be None or dict"
+        ),
+    )
+    def full_text_search(
+        self, query: str, top_k: int = 3, drop_ratio_search: float = 0.2, filter_dict=None
+    ) -> List[MxDocument]:
         if not self._enable_bm25:
             logger.error("MilvusDocstore full_text_search failed due to enable_bm25 is False")
             return []
@@ -154,11 +175,13 @@ class MilvusDocstore(Docstore):
         try:
             for item in res[0]:
                 item["entity"]["metadata"]["score"] = item["distance"]
-                result.append(MxDocument(
-                    page_content=self._decrypt(item["entity"]["page_content"]),
-                    metadata=item["entity"]["metadata"],
-                    document_name=item["entity"]["document_name"]
-                ))
+                result.append(
+                    MxDocument(
+                        page_content=self._decrypt(item["entity"]["page_content"]),
+                        metadata=item["entity"]["metadata"],
+                        document_name=item["entity"]["document_name"],
+                    )
+                )
             return result
         except json.JSONDecodeError as e:
             logger.error(f"parse data from json format failed!: {e}")
@@ -183,9 +206,7 @@ class MilvusDocstore(Docstore):
 
         """
         res = self.client.query(
-            collection_name=self.collection_name,
-            filter=f"document_id == {document_id}",
-            output_fields=["id"]
+            collection_name=self.collection_name, filter=f"document_id == {document_id}", output_fields=["id"]
         )
         ids = [x.get("id") for x in res]
         if ids:
@@ -207,29 +228,33 @@ class MilvusDocstore(Docstore):
         outputs = self.client.query(
             collection_name=self.collection_name,
             filter=f"document_id == {document_id}",
-            output_fields=["page_content", "metadata", "document_name"]
+            output_fields=["page_content", "metadata", "document_name"],
         )
-        results = [MxDocument(
-            page_content=self._decrypt(output["page_content"]),
-            metadata=output["metadata"],
-            document_name=output["document_name"]
-        ) for output in outputs]
+        results = [
+            MxDocument(
+                page_content=self._decrypt(output["page_content"]),
+                metadata=output["metadata"],
+                document_name=output["document_name"],
+            )
+            for output in outputs
+        ]
         return results
 
     @validate_params(
-        chunk_ids=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM,
-                       message=f"param value range (0, {MAX_CHUNKS_NUM}]"),
-        texts=dict(validator=lambda x: validate_list_str(x, [1, MAX_CHUNKS_NUM], [1, STR_MAX_LEN]),
-                   message="param must meets: Type is List[str], "
-                           f"list length range [1, {MAX_CHUNKS_NUM}], str length range [1, {STR_MAX_LEN}]"),
+        chunk_ids=dict(
+            validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM,
+            message=f"param value range (0, {MAX_CHUNKS_NUM}]",
+        ),
+        texts=dict(
+            validator=lambda x: validate_list_str(x, [1, MAX_CHUNKS_NUM], [1, STR_MAX_LEN]),
+            message="param must meets: Type is List[str], "
+            f"list length range [1, {MAX_CHUNKS_NUM}], str length range [1, {STR_MAX_LEN}]",
+        ),
     )
     def update(self, chunk_ids: List[int], texts: List[str]):
         if len(chunk_ids) != len(texts):
             raise ValueError("chunk_ids and texts length not the same while calling update function.")
-        responses = self.client.get(
-            collection_name=self.collection_name,
-            ids=chunk_ids
-        )
+        responses = self.client.get(collection_name=self.collection_name, ids=chunk_ids)
         data = []
         for response, text in zip(responses, texts):
             response["page_content"] = self._encrypt(text)
@@ -252,7 +277,7 @@ class MilvusDocstore(Docstore):
             "anns_field": 'sparse_vector',
             "limit": top_k,
             "search_params": search_params,
-            "output_fields": ["page_content", "metadata", "document_name"]
+            "output_fields": ["page_content", "metadata", "document_name"],
         }
         if doc_filter:
             if isinstance(doc_filter, (list, tuple)):
@@ -274,8 +299,13 @@ class MilvusDocstore(Docstore):
                 "type": "chinese",
                 "filter": ["cnalphanumonly"],
             }
-            schema.add_field(field_name="page_content", datatype=DataType.VARCHAR, max_length=60 * KB,
-                             enable_analyzer=True, analyzer_params=analyzer_params_built_in)
+            schema.add_field(
+                field_name="page_content",
+                datatype=DataType.VARCHAR,
+                max_length=60 * KB,
+                enable_analyzer=True,
+                analyzer_params=analyzer_params_built_in,
+            )
         else:
             schema.add_field(field_name="page_content", datatype=DataType.VARCHAR, max_length=60 * KB)
         schema.add_field(field_name="document_name", datatype=DataType.VARCHAR, max_length=1024)
@@ -298,7 +328,7 @@ class MilvusDocstore(Docstore):
                 field_name="sparse_vector",
                 index_name="sparse_index",
                 index_type="SPARSE_INVERTED_INDEX",
-                metric_type="IP"
+                metric_type="IP",
             )
         else:
             index_params.add_index(
@@ -310,14 +340,10 @@ class MilvusDocstore(Docstore):
                     "inverted_index_algo": "DAAT_MAXSCORE",
                     # Algorithm for building and querying the index. Valid values: DAAT_MAXSCORE, DAAT_WAND, TAAT_NAIVE.
                     "bm25_k1": self._bm25_k1,
-                    "bm25_b": self._bm25_b
+                    "bm25_b": self._bm25_b,
                 },
             )
-        self.client.create_collection(
-            collection_name=self._collection_name,
-            schema=schema,
-            index_params=index_params
-        )
+        self.client.create_collection(collection_name=self._collection_name, schema=schema, index_params=index_params)
 
     def _encrypt(self, text):
         if self.encrypt_fn is not None and not self._enable_bm25:
@@ -325,8 +351,10 @@ class MilvusDocstore(Docstore):
             if isinstance(result, str) and 0 < len(result) <= STR_MAX_LEN:
                 return result
             else:
-                raise ValueError(f"callback function {self.encrypt_fn.__name__} returned invalid result. "
-                                 f"Expected: str with length 0 < len <= {STR_MAX_LEN}.")
+                raise ValueError(
+                    f"callback function {self.encrypt_fn.__name__} returned invalid result. "
+                    f"Expected: str with length 0 < len <= {STR_MAX_LEN}."
+                )
         else:
             return text
 
@@ -336,7 +364,9 @@ class MilvusDocstore(Docstore):
             if isinstance(result, str) and 0 < len(result) <= MAX_PAGE_CONTENT:
                 return result
             else:
-                raise ValueError(f"callback function {self.decrypt_fn.__name__} returned invalid result. "
-                                 f"Expected: str with length 0 < len <= {MAX_PAGE_CONTENT}.")
+                raise ValueError(
+                    f"callback function {self.decrypt_fn.__name__} returned invalid result. "
+                    f"Expected: str with length 0 < len <= {MAX_PAGE_CONTENT}."
+                )
         else:
             return text

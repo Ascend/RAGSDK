@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import concurrent
 import glob
@@ -39,7 +31,6 @@ MAX_FILE_NUM = 1000
 
 
 class GenerateQaParser(ABC):
-
     @abstractmethod
     def parse(self):
         pass
@@ -49,7 +40,8 @@ def _thread_pool_callback(worker):
     worker_exception = worker.exception()
     if worker_exception:
         logger.error(
-            "called thread pool executor callback function, worker return exception: {}".format(worker_exception))
+            "called thread pool executor callback function, worker return exception: {}".format(worker_exception)
+        )
 
 
 def _md_load(file_path: str) -> List[str]:
@@ -79,8 +71,10 @@ class MarkDownParser(GenerateQaParser):
 
     @validate_params(
         file_path=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024),
-        max_file_num=dict(validator=lambda x: isinstance(x, int) and 1 <= x <= 10000,
-                          message="param must be int and value range [1, 10000]")
+        max_file_num=dict(
+            validator=lambda x: isinstance(x, int) and 1 <= x <= 10000,
+            message="param must be int and value range [1, 10000]",
+        ),
     )
     def __init__(self, file_path: str, max_file_num: int = MAX_FILE_NUM):
         self.file_path = file_path
@@ -103,11 +97,7 @@ class MarkDownParser(GenerateQaParser):
         progress_bar = tqdm(total=len(glob.glob(os.path.join(self.file_path, "*.md"))))
         with ThreadPoolExecutor() as executor:
             for _mk in Path(self.file_path).glob("*.md"):
-                thread_pool_exc = executor.submit(
-                    _load_file,
-                    _mk,
-                    progress_bar
-                )
+                thread_pool_exc = executor.submit(_load_file, _mk, progress_bar)
                 thread_pool_exc.add_done_callback(_thread_pool_callback)
                 task_list.append(thread_pool_exc)
             failed_count = 0

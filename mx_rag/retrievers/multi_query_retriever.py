@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import re
 from typing import List
@@ -43,7 +34,7 @@ DEFAULT_QUERY_PROMPT_CH = PromptTemplate(
     1.爱因斯坦的生平和主要科学成就有哪些？
     2.爱因斯坦在相对论和其他物理学领域有哪些重要贡献？
     3.爱因斯坦的个人生活和他对社会的影响是怎样的？
-    需要改写的问题：{question}"""
+    需要改写的问题：{question}""",
 )
 
 
@@ -77,11 +68,14 @@ class MultiQueryRetriever(Retriever):
         return prompt
 
     @validate_params(
-        query=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
-                   message=f"query must be a str and length range (0, {TEXT_MAX_LEN}]")
+        query=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
+            message=f"query must be a str and length range (0, {TEXT_MAX_LEN}]",
+        )
     )
-    def _get_relevant_documents(self, query: str, *,
-                                run_manager: CallbackManagerForRetrieverRun = None) -> List[Document]:
+    def _get_relevant_documents(
+        self, query: str, *, run_manager: CallbackManagerForRetrieverRun = None
+    ) -> List[Document]:
         docs = []
 
         llm_query = self.prompt.format(question=query)

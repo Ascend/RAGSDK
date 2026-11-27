@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import MagicMock
@@ -41,12 +33,9 @@ class TestConfig(unittest.TestCase):
         mock_final_llm = MagicMock(spec=Text2TextLLM)
         mock_sub_answer_llm = MagicMock(spec=Text2TextLLM)
         mock_judge_llm = MagicMock(spec=Text2TextLLM)
-        
+
         # Test initialization with default parameters
-        config = CoRagBaseConfig(
-            base_llm=mock_base_llm,
-            retrieve_api_url="http://example.com/retrieve"
-        )
+        config = CoRagBaseConfig(base_llm=mock_base_llm, retrieve_api_url="http://example.com/retrieve")
 
         self.assertEqual(config.base_llm, mock_base_llm)
         self.assertEqual(config.retrieve_api_url, "http://example.com/retrieve")
@@ -64,7 +53,7 @@ class TestConfig(unittest.TestCase):
             final_llm=mock_final_llm,
             sub_answer_llm=mock_sub_answer_llm,
             judge_llm=mock_judge_llm,
-            client_param=mock_client_param
+            client_param=mock_client_param,
         )
         self.assertEqual(config.base_llm, mock_base_llm)
         self.assertEqual(config.retrieve_api_url, "http://example.com/retrieve")

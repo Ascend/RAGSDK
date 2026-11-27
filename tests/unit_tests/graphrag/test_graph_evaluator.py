@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import Mock, patch
@@ -58,10 +50,7 @@ class TestGraphEvaluator(unittest.TestCase):
     def test_extract_entities_from_text(self):
         """Test the _extract_entities_from_text method for extracting entities."""
         text = "Some text with entities [entity1', 'entity2', 'entity3'] in it."
-        self.assertEqual(
-            self.evaluator._extract_entities_from_text(text),
-            ["entity1", "entity2", "entity3"]
-        )
+        self.assertEqual(self.evaluator._extract_entities_from_text(text), ["entity1", "entity2", "entity3"])
         self.assertEqual(self.evaluator._extract_entities_from_text("No entities here."), [])
 
     def test_count_origin(self):
@@ -69,8 +58,9 @@ class TestGraphEvaluator(unittest.TestCase):
         entity_relations = [{"Head": "A", "Relation": "B", "Tail": "C"}]
         event_entity_relations = [{"Entity": ["E1", "E2"]}]
         event_relations = [{"Head": "X", "Relation": "Y", "Tail": "Z"}]
-        self.assertEqual(self.evaluator._count_origin(entity_relations,
-                                                      event_entity_relations, event_relations), [1, 2, 1])
+        self.assertEqual(
+            self.evaluator._count_origin(entity_relations, event_entity_relations, event_relations), [1, 2, 1]
+        )
 
     @patch("mx_rag.graphrag.graph_evaluator.GraphEvaluator._remove_empty_lines")
     def test_count_more(self, mock_remove_empty_lines):
@@ -96,7 +86,8 @@ class TestGraphEvaluator(unittest.TestCase):
     @patch("mx_rag.graphrag.graph_evaluator.GraphEvaluator._count_more")
     @patch("mx_rag.graphrag.graph_evaluator.GraphEvaluator._count_incorrect")
     def test_evaluate(
-            self, mock_count_incorrect, mock_count_more, mock_count_origin, mock_get_incorrect, mock_get_more):
+        self, mock_count_incorrect, mock_count_more, mock_count_origin, mock_get_incorrect, mock_get_more
+    ):
         """Test the evaluate method for aggregating results."""
         mock_count_origin.return_value = [10, 5, 8]
         mock_get_more.return_value = ["more1", "more2", "more3"]
@@ -109,6 +100,7 @@ class TestGraphEvaluator(unittest.TestCase):
             self.evaluator.evaluate(relations)
             mock_logger.assert_called()  # Ensure logging is called
         relations = [
-            {"raw_text": "text" * 1025, "entity_relations": [], "event_entity_relations": [], "event_relations": []}]
+            {"raw_text": "text" * 1025, "entity_relations": [], "event_entity_relations": [], "event_relations": []}
+        ]
         with self.assertRaises(ValueError):
             self.evaluator.evaluate(relations)

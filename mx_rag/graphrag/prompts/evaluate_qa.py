@@ -1,25 +1,16 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
-
-EXTRACT_ENTITY_TEMPLATE = """Extract all entities from the following text. As a guideline, a proper noun is 
+EXTRACT_ENTITY_TEMPLATE = """Extract all entities from the following text. As a guideline, a proper noun is\x20
 generally capitalized. You should definitely extract all names and places.
 Return the output as a single comma-separated list, or NONE if there is nothing of note to return.
 
@@ -41,16 +32,16 @@ Output:
 
 """
 
-TEXT_RAG_TEMPLATE = """You are an assistant for question-answering tasks. 
-        Use the following pieces of retrieved context to answer the question. If you don't know the answer, just say that you don't know. 
+TEXT_RAG_TEMPLATE = """You are an assistant for question-answering tasks.\x20
+        Use the following pieces of retrieved context to answer the question. If you don't know the answer, just say that you don't know.\x20
         Use three sentences maximum and keep the answer as concise and accurate as possible.
         Do NOT repeat the question or output any other words.
-        Context: {context} 
-        Question: {question} 
+        Context: {context}\x20
+        Question: {question}\x20
         Answer:
 """
 
-FAISS_TRIPLE_TEMPLATE = """Use the following knowledge triplets and your knowledge to answer the question 
+FAISS_TRIPLE_TEMPLATE = """Use the following knowledge triplets and your knowledge to answer the question\x20
 as simple as possible.\
     Here are the contexts: {triples}.\n
     Here is the question:{question}."""

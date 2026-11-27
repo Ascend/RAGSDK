@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """
 MXRAGCache 的similarity 适配器类
 """
+
 from typing import Dict, Tuple, Any
 
 from gptcache.similarity_evaluation import SimilarityEvaluation
@@ -45,14 +38,17 @@ class CacheSimilarity(SimilarityEvaluation):
 
     @validate_params(
         similarity=dict(validator=lambda x: isinstance(x, Reranker), message="param must be instance of Reranker"),
-        score_min=dict(validator=lambda x: isinstance(x, (float, int)) and 0.0 <= x <= 100.0,
-                       message="param must be float or int and value range [0.0, 100.0]"),
-        score_max=dict(validator=lambda x: isinstance(x, (float, int)) and 0.0 <= x <= 100.0,
-                       message="param must be float or int and value range [0.0, 100.0]"),
-        reverse=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP)
+        score_min=dict(
+            validator=lambda x: isinstance(x, (float, int)) and 0.0 <= x <= 100.0,
+            message="param must be float or int and value range [0.0, 100.0]",
+        ),
+        score_max=dict(
+            validator=lambda x: isinstance(x, (float, int)) and 0.0 <= x <= 100.0,
+            message="param must be float or int and value range [0.0, 100.0]",
+        ),
+        reverse=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
     )
-    def __init__(self, similarity: Reranker, score_min: float = 0.0, score_max: float = 1.0,
-                 reverse: bool = False):
+    def __init__(self, similarity: Reranker, score_min: float = 0.0, score_max: float = 1.0, reverse: bool = False):
         if score_max < score_min:
             raise ValueError("score max must greater than score min")
 
@@ -79,9 +75,7 @@ class CacheSimilarity(SimilarityEvaluation):
         similarity = CacheSimilarity(similarity, score_min, score_max, reverse)
         return similarity
 
-    def evaluation(
-            self, src_dict: Dict[str, Any], cache_dict: Dict[str, Any], **kwargs
-    ) -> float:
+    def evaluation(self, src_dict: Dict[str, Any], cache_dict: Dict[str, Any], **kwargs) -> float:
         """
         进行相似度匹配
 
@@ -120,5 +114,5 @@ class CacheSimilarity(SimilarityEvaluation):
         score = score - self._score_min
 
         if self._reverse:
-            score = (self._score_max - self._score_min - score)
+            score = self._score_max - self._score_min - score
         return score

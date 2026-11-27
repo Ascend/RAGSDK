@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from abc import ABC, abstractmethod
 from typing import List
@@ -24,8 +16,14 @@ from typing import List
 from loguru import logger
 from pydantic import BaseModel, Field, field_validator, ConfigDict
 
-from mx_rag.utils.common import (validate_sequence, MAX_PAGE_CONTENT, MAX_FILTER_SEARCH_ITEM, MAX_CHUNKS_NUM,
-                                 MAX_STDOUT_STR_LEN, STR_MAX_LEN)
+from mx_rag.utils.common import (
+    validate_sequence,
+    MAX_PAGE_CONTENT,
+    MAX_FILTER_SEARCH_ITEM,
+    MAX_CHUNKS_NUM,
+    MAX_STDOUT_STR_LEN,
+    STR_MAX_LEN,
+)
 
 
 class StorageError(Exception):
@@ -79,8 +77,7 @@ class Docstore(ABC):
         if not filter_dict:
             return
         if len(filter_dict) > MAX_FILTER_SEARCH_ITEM:
-            raise ValueError(
-                f"filter_dict invalid length({len(filter_dict)}) is greater than {MAX_FILTER_SEARCH_ITEM}")
+            raise ValueError(f"filter_dict invalid length({len(filter_dict)}) is greater than {MAX_FILTER_SEARCH_ITEM}")
         invalid_keys = str(filter_dict.keys() - {"document_id"})
         if invalid_keys:
             logger.warning(f"{invalid_keys[:MAX_STDOUT_STR_LEN]} ... is no support")

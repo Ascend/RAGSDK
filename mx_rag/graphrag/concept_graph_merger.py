@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from collections import Counter
 from typing import Any, Dict, List, Callable, Set
@@ -53,9 +44,7 @@ class ConceptGraphMerger:
     def parse_concept_string(concepts_str: str) -> List[str]:
         return [c for c in dict.fromkeys(map(str.strip, concepts_str.split(","))) if c]
 
-    def merge_concepts_and_synset(
-            self, concept_data: List[Dict[str, Any]], synset_list: List[Set[str]]
-    ) -> None:
+    def merge_concepts_and_synset(self, concept_data: List[Dict[str, Any]], synset_list: List[Set[str]]) -> None:
         self._process_concept_data(concept_data)
         self._process_synset(synset_list)
         self._update_graph_attributes()
@@ -94,11 +83,7 @@ class ConceptGraphMerger:
             logger.warning(f"Unknown node type: {node_type}")
 
     def _update_concept_mappings(
-            self,
-            concept_dict: Dict[str, List[str]],
-            concept_counter: Counter,
-            node_text: str,
-            concepts: List[str]
+        self, concept_dict: Dict[str, List[str]], concept_counter: Counter, node_text: str, concepts: List[str]
     ) -> None:
         """
         Updates concept mappings and counters for a node.
@@ -120,8 +105,9 @@ class ConceptGraphMerger:
             for concept in sorted_concepts:
                 self.concept_to_synset[concept] = sorted_concepts
 
-        for synset in tqdm(self.concept_to_synset.values(),
-                           total=len(self.concept_to_synset.values()), desc="Counting synset"):
+        for synset in tqdm(
+            self.concept_to_synset.values(), total=len(self.concept_to_synset.values()), desc="Counting synset"
+        ):
             synset_tuple = tuple(synset)
             self.synset_counter[synset_tuple] += sum(self.concept_counter[c] for c in synset)
 

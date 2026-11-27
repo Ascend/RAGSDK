@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from typing import Optional, List, Any, Dict
@@ -27,15 +19,12 @@ from pydantic import Field, BaseModel, ValidationError, field_validator, ConfigD
 from mx_rag.utils.common import validate_params, validate_list_str
 
 
-class Person():
+class Person:
     MAX_LIMIT = 100
     name: str
     number: int = 10
 
-    @validate_params(
-        age=dict(validator=lambda x: x > 10),
-        weight=dict(validator=lambda x: 90 <= x <= 150)
-    )
+    @validate_params(age=dict(validator=lambda x: x > 10), weight=dict(validator=lambda x: 90 <= x <= 150))
     def __init__(self, age: int, weight: int, ranker: int = 1):
         self.age = age
         self.weight = weight
@@ -57,10 +46,7 @@ class Person():
         pass
 
 
-@validate_params(
-    name=dict(validator=lambda x: isinstance(x, str)),
-    weight=dict(validator=lambda x: 0 <= x <= 50)
-)
+@validate_params(name=dict(validator=lambda x: isinstance(x, str)), weight=dict(validator=lambda x: 0 <= x <= 50))
 class Animal(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     name: str
@@ -71,8 +57,13 @@ class Animal(BaseModel):
     def _llm_type(self) -> str:
         pass
 
-    def _call(self, prompt: str, stop: Optional[List[str]] = None,
-              run_manager: Optional[CallbackManagerForLLMRun] = None, **kwargs: Any) -> str:
+    def _call(
+        self,
+        prompt: str,
+        stop: Optional[List[str]] = None,
+        run_manager: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
+    ) -> str:
         pass
 
 
@@ -95,16 +86,13 @@ class Cat(BaseModel):
 
 
 @validate_params(
-    param1=dict(validator=lambda x: isinstance(x, str) and len(x) >= 5),
-    param2=dict(validator=lambda x: x > 0)
+    param1=dict(validator=lambda x: isinstance(x, str) and len(x) >= 5), param2=dict(validator=lambda x: x > 0)
 )
 def non_class_funciton(param1, param2: int, param3=None):
     pass
 
 
-@validate_params(
-    param3=dict(validator=lambda x: x > 0)
-)
+@validate_params(param3=dict(validator=lambda x: x > 0))
 def non_class_funciton1(param1, param2: int, param3: int = 50):
     pass
 
@@ -112,18 +100,21 @@ def non_class_funciton1(param1, param2: int, param3: int = 50):
 @validate_params(
     param1=dict(validator=lambda x: isinstance(x, int)),
     param2=dict(validator=lambda x: x > 0),
-    param3=dict(validator=
-                lambda x: all(len(item) > 1 for item in x),
-                message="check rule: lambda x: all(len(item) > 1 for item in x)")
+    param3=dict(
+        validator=lambda x: all(len(item) > 1 for item in x),
+        message="check rule: lambda x: all(len(item) > 1 for item in x)",
+    ),
 )
 def non_class_funciton2(param1: int, param2: int, param3: List[dict]):
     pass
 
 
 @validate_params(
-    param1={"validator": lambda x: validate_list_str(x, [1, 3], [5, 10]),
-            "message": "param type is not List[str] or length of list not in [1, 3] "
-                       "or length of str in list not in [5, 10]"}
+    param1={
+        "validator": lambda x: validate_list_str(x, [1, 3], [5, 10]),
+        "message": "param type is not List[str] or length of list not in [1, 3] "
+        "or length of str in list not in [5, 10]",
+    }
 )
 def non_class_funciton3(param1: List[str]):
     pass

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -55,14 +47,20 @@ SCORING_QD_PROMPT = """您的任务是评估给定问题与文档之间的相关
 
 @validate_params(
     llm=dict(validator=lambda x: isinstance(x, Text2TextLLM), message="param must be instance of Text2TextLLM"),
-    query_list=dict(validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, STR_MAX_LEN]),
-                    message=f"param must meets: Type is List[str], list length range [1, {TEXT_MAX_LEN}], "
-                            f"str length range [1, {STR_MAX_LEN}]"),
-    doc_list=dict(validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, STR_MAX_LEN]),
-                  message=f"param must meets: Type is List[str], list length range [1, {TEXT_MAX_LEN}], "
-                          f"str length range [1, {STR_MAX_LEN}]"),
-    prompt=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_PROMPT_LENGTH,
-                message=f"param must be a str and its length meets (0, {MAX_PROMPT_LENGTH}]")
+    query_list=dict(
+        validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, STR_MAX_LEN]),
+        message=f"param must meets: Type is List[str], list length range [1, {TEXT_MAX_LEN}], "
+        f"str length range [1, {STR_MAX_LEN}]",
+    ),
+    doc_list=dict(
+        validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, STR_MAX_LEN]),
+        message=f"param must meets: Type is List[str], list length range [1, {TEXT_MAX_LEN}], "
+        f"str length range [1, {STR_MAX_LEN}]",
+    ),
+    prompt=dict(
+        validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_PROMPT_LENGTH,
+        message=f"param must be a str and its length meets (0, {MAX_PROMPT_LENGTH}]",
+    ),
 )
 def llm_preferred(llm: Text2TextLLM, query_list: list[str], doc_list: list[str], prompt: str):
     """大模型打分"""

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from __future__ import annotations
 
@@ -29,8 +21,17 @@ import numpy as np
 from loguru import logger
 
 from mx_rag.storage.vectorstore.vectorstore import VectorStore
-from mx_rag.utils.common import validate_params, MAX_VEC_DIM, MAX_TOP_K, BOOL_TYPE_CHECK_TIP, \
-    MAX_PATH_LENGTH, STR_LENGTH_CHECK_1024, _check_sparse_and_dense, validate_embeddings, MAX_IDS_SIZE
+from mx_rag.utils.common import (
+    validate_params,
+    MAX_VEC_DIM,
+    MAX_TOP_K,
+    BOOL_TYPE_CHECK_TIP,
+    MAX_PATH_LENGTH,
+    STR_LENGTH_CHECK_1024,
+    _check_sparse_and_dense,
+    validate_embeddings,
+    MAX_IDS_SIZE,
+)
 from mx_rag.utils.file_check import FileCheck, FileCheckError
 
 
@@ -39,11 +40,7 @@ class MindFAISSError(Exception):
 
 
 class MindFAISS(VectorStore):
-    SCALE_MAP = {
-        "IP": lambda x: min(x, 1.0),
-        "L2": lambda x: max(1.0 - x / 2.0, 0.0),
-        "COSINE": lambda x: min(x, 1.0)
-    }
+    SCALE_MAP = {"IP": lambda x: min(x, 1.0), "L2": lambda x: max(1.0 - x / 2.0, 0.0), "COSINE": lambda x: min(x, 1.0)}
 
     METRIC_MAP = {
         "IP": faiss.METRIC_INNER_PRODUCT,
@@ -57,24 +54,30 @@ class MindFAISS(VectorStore):
     }
 
     @validate_params(
-        x_dim=dict(validator=lambda x: isinstance(x, int) and 0 < x <= MAX_VEC_DIM,
-                   message="param must be int and value range (0, 1024 * 1024]"),
+        x_dim=dict(
+            validator=lambda x: isinstance(x, int) and 0 < x <= MAX_VEC_DIM,
+            message="param must be int and value range (0, 1024 * 1024]",
+        ),
         load_local_index=dict(
-            validator=lambda x: isinstance(x, str) and len(x) <= MAX_PATH_LENGTH, message=STR_LENGTH_CHECK_1024),
-        index_type=dict(validator=lambda x: isinstance(x, str) and x in ("FLAT",),
-                        message="param must be str and in [FLAT]"),
-        metric_type=dict(validator=lambda x: isinstance(x, str) and x in ("IP", "L2", "COSINE"),
-                         message="param must be str and in [IP, L2, COSINE]"),
+            validator=lambda x: isinstance(x, str) and len(x) <= MAX_PATH_LENGTH, message=STR_LENGTH_CHECK_1024
+        ),
+        index_type=dict(
+            validator=lambda x: isinstance(x, str) and x in ("FLAT",), message="param must be str and in [FLAT]"
+        ),
+        metric_type=dict(
+            validator=lambda x: isinstance(x, str) and x in ("IP", "L2", "COSINE"),
+            message="param must be str and in [IP, L2, COSINE]",
+        ),
         auto_save=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
     )
     def __init__(
-            self,
-            x_dim: int,
-            devs: List[int],
-            load_local_index: str,
-            index_type="FLAT",
-            metric_type="L2",
-            auto_save: bool = True
+        self,
+        x_dim: int,
+        devs: List[int],
+        load_local_index: str,
+        index_type="FLAT",
+        metric_type="L2",
+        auto_save: bool = True,
     ):
         super().__init__()
         if not isinstance(devs, list) or not devs or len(devs) != 1:
@@ -87,6 +90,7 @@ class MindFAISS(VectorStore):
         # Ensure using the same device by torch_npu and index sdk
         try:
             import torch_npu
+
             torch_npu.npu.set_device(devs[0])
         except ImportError:
             pass
@@ -137,9 +141,14 @@ class MindFAISS(VectorStore):
     def get_save_file(self):
         return self.load_local_index
 
-    @validate_params(ids=dict(
-        validator=lambda x: isinstance(x, list) and all(isinstance(it, int) for it in x) and 0 <= len(x) < MAX_IDS_SIZE,
-        message="param must be List[int]"))
+    @validate_params(
+        ids=dict(
+            validator=lambda x: isinstance(x, list)
+            and all(isinstance(it, int) for it in x)
+            and 0 <= len(x) < MAX_IDS_SIZE,
+            message="param must be List[int]",
+        )
+    )
     def delete(self, ids: List[int]):
         if len(ids) == 0:
             logger.warning("no id need be deleted")
@@ -154,10 +163,14 @@ class MindFAISS(VectorStore):
         return res
 
     @validate_params(
-        k=dict(validator=lambda x: isinstance(x, int) and 0 < x <= MAX_TOP_K,
-               message="k must be an integer in the range (0, 10000]"),
+        k=dict(
+            validator=lambda x: isinstance(x, int) and 0 < x <= MAX_TOP_K,
+            message="k must be an integer in the range (0, 10000]",
+        ),
         embeddings=dict(
-            validator=lambda x: validate_embeddings(x)[0], message="embeddings must be a list of list of floats"))
+            validator=lambda x: validate_embeddings(x)[0], message="embeddings must be a list of list of floats"
+        ),
+    )
     def search(self, embeddings: List[List[float]], k: int = 3, filter_dict=None):
         xq = np.array(embeddings)
         if len(xq.shape) != 2:
@@ -170,11 +183,14 @@ class MindFAISS(VectorStore):
         return self._score_scale(scores.tolist()), indices.tolist()
 
     @validate_params(
-        ids=dict(validator=lambda x: isinstance(x, list) and all(isinstance(it, int) for it in x) and 0 <= len(
-            x) < MAX_IDS_SIZE,
-                 message="param must be List[int]"),
+        ids=dict(
+            validator=lambda x: isinstance(x, list)
+            and all(isinstance(it, int) for it in x)
+            and 0 <= len(x) < MAX_IDS_SIZE,
+            message="param must be List[int]",
+        ),
         embeddings=dict(validator=lambda x: isinstance(x, np.ndarray), message="embeddings must be np.ndarray type"),
-        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0")
+        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0"),
     )
     def add(self, ids: List[int], embeddings: np.ndarray, document_id=0):
         self._check_embeddings(embeddings, ids)
@@ -202,14 +218,19 @@ class MindFAISS(VectorStore):
         return ids
 
     @validate_params(
-        ids=dict(validator=lambda x: isinstance(x, list) and all(isinstance(it, int) for it in x) and 0 <= len(
-            x) < MAX_IDS_SIZE,
-                 message="param must be List[int]"),
-        dense=dict(validator=lambda x: x is None or isinstance(x, np.ndarray),
-                   message="dense must be Optional[np.ndarray]")
+        ids=dict(
+            validator=lambda x: isinstance(x, list)
+            and all(isinstance(it, int) for it in x)
+            and 0 <= len(x) < MAX_IDS_SIZE,
+            message="param must be List[int]",
+        ),
+        dense=dict(
+            validator=lambda x: x is None or isinstance(x, np.ndarray), message="dense must be Optional[np.ndarray]"
+        ),
     )
-    def update(self, ids: List[int], dense: Optional[np.ndarray] = None,
-               sparse: Optional[List[Dict[int, float]]] = None):
+    def update(
+        self, ids: List[int], dense: Optional[np.ndarray] = None, sparse: Optional[List[Dict[int, float]]] = None
+    ):
         if sparse is not None:
             logger.warning("MindFAISS not support update sparse vector")
         if dense is None:

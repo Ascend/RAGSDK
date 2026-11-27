@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2026 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2026 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Optional
 from mx_rag.llm.text2text import Text2TextLLM
@@ -37,7 +29,7 @@ DEFAULT_SAMPLE_TASK_DESC = "answer multi-hop questions"
 
 class CoRagBaseConfig:
     """CoRAG 基础配置类，包含共享的核心参数。
-    
+
     Attributes:
         base_llm: 基础LLM实例，用于生成子查询和答案。
         retrieve_api_url: 检索API的URL地址。
@@ -49,8 +41,7 @@ class CoRagBaseConfig:
         retrieve_top_k: 检索上下文数量，默认为5。
 
     """
-    
-    
+
     def __init__(
         self,
         base_llm: Text2TextLLM,
@@ -61,7 +52,7 @@ class CoRagBaseConfig:
         sub_answer_llm: Optional[Text2TextLLM] = None,
         judge_llm: Optional[Text2TextLLM] = None,
         retrieve_top_k: int = 5,
-        client_param: ClientParam = ClientParam()
+        client_param: ClientParam = ClientParam(),
     ):
         self.base_llm = base_llm
         self.retrieve_api_url = retrieve_api_url

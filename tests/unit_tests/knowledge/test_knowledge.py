@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import pathlib
@@ -72,21 +64,44 @@ class TestKnowledge(unittest.TestCase):
         with self.assertRaises(KnowledgeError):
             knowledge_store.add_usr_id_to_knowledge("test_knowledge001", "user124", "admin")
 
-        knowledge = KnowledgeDB(knowledge_store, db, vector_store, "test_knowledge",
-                                white_paths=[top_path, ], user_id='user123')
-        knowledge.add_file(pathlib.Path(self.test_file), ["this is a test"], metadatas=[{"filepath": "xxx.file"}],
-                           embed_func={"dense": embed_func, "sparse": None})
+        knowledge = KnowledgeDB(
+            knowledge_store,
+            db,
+            vector_store,
+            "test_knowledge",
+            white_paths=[
+                top_path,
+            ],
+            user_id='user123',
+        )
+        knowledge.add_file(
+            pathlib.Path(self.test_file),
+            ["this is a test"],
+            metadatas=[{"filepath": "xxx.file"}],
+            embed_func={"dense": embed_func, "sparse": None},
+        )
         with self.assertRaises(KnowledgeError):
-            knowledge.add_file(pathlib.Path(self.test_file), ["this is a test"],
-                               metadatas=[{"filepath": "xxx.file"}, {"filepath": "yyy.file"}],
-                               embed_func={"dense": embed_func, "sparse": None})
+            knowledge.add_file(
+                pathlib.Path(self.test_file),
+                ["this is a test"],
+                metadatas=[{"filepath": "xxx.file"}, {"filepath": "yyy.file"}],
+                embed_func={"dense": embed_func, "sparse": None},
+            )
 
         self.assertEqual(knowledge.get_all_documents()[0].knowledge_name, "test_knowledge")
         self.assertEqual(knowledge.get_all_documents()[0].document_name, "doc_name")
 
         knowledge_db_mock.return_value = None
-        knowledge_db1 = KnowledgeDB(KnowledgeStore(SQL_PATH), db, vector_store, "test_knowledge",
-                                    white_paths=[top_path, ], user_id="user123")
+        knowledge_db1 = KnowledgeDB(
+            KnowledgeStore(SQL_PATH),
+            db,
+            vector_store,
+            "test_knowledge",
+            white_paths=[
+                top_path,
+            ],
+            user_id="user123",
+        )
         self.assertEqual(knowledge_db1.get_all_documents()[0].knowledge_name, "test_knowledge")
         self.assertEqual(knowledge_db1.get_all_documents()[0].document_name, "doc_name")
         self.assertEqual(knowledge_store._get_all_knowledge_name('user123'), ["test_knowledge"])
@@ -94,8 +109,10 @@ class TestKnowledge(unittest.TestCase):
         # 删除文档后, 只剩下空的knowledge
         knowledge.delete_file("test.md")
         self.assertEqual(knowledge_store._get_all_knowledge_name('user123'), ["test_knowledge"])
-        self.assertEqual(knowledge_store.get_all_usr_role_by_knowledge("test_knowledge"),
-                         {'user000': 'member', 'user123': 'admin', 'user124': 'admin'})
+        self.assertEqual(
+            knowledge_store.get_all_usr_role_by_knowledge("test_knowledge"),
+            {'user000': 'member', 'user123': 'admin', 'user124': 'admin'},
+        )
         self.assertEqual(knowledge_store.get_all_usr_role_by_knowledge("test_knowledge001"), {})
         # 多个usr_id对knowledge关系删除
         knowledge_store.delete_usr_id_from_knowledge("test_knowledge", "user123", 'admin')

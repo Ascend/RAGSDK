@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import re
 import json
@@ -32,7 +24,7 @@ from mx_rag.utils.common import (
     EMBEDDING_TEXT_COUNT,
     STR_MAX_LEN,
     MAX_BATCH_SIZE,
-    MB
+    MB,
 )
 from mx_rag.utils.common import validate_params, validate_list_str
 from mx_rag.utils.file_check import FileCheckError, PathNotFileException
@@ -53,12 +45,15 @@ class CLIPEmbeddingError(Exception):
 
 
 class CLIPEmbedding(Embeddings):
-
     @validate_params(
-        url=dict(validator=lambda x: isinstance(x, str) and 0 <= len(x) <= MAX_URL_LENGTH,
-                 message=f"param must be str and str length range [0, {MAX_URL_LENGTH}]"),
-        client_param=dict(validator=lambda x: isinstance(x, ClientParam),
-                          message="param must be instance of ClientParam"))
+        url=dict(
+            validator=lambda x: isinstance(x, str) and 0 <= len(x) <= MAX_URL_LENGTH,
+            message=f"param must be str and str length range [0, {MAX_URL_LENGTH}]",
+        ),
+        client_param=dict(
+            validator=lambda x: isinstance(x, ClientParam), message="param must be instance of ClientParam"
+        ),
+    )
     def __init__(self, url: str, client_param=ClientParam()):
         self.url = url
         self.client = None
@@ -83,17 +78,22 @@ class CLIPEmbedding(Embeddings):
         texts=dict(
             validator=lambda x: validate_list_str(x, [1, EMBEDDING_TEXT_COUNT], [1, STR_MAX_LEN]),
             message=f"param must meets: Type is List[str], list length range [1, {EMBEDDING_TEXT_COUNT}], "
-                    f"str length range [1, {STR_MAX_LEN}]"),
+            f"str length range [1, {STR_MAX_LEN}]",
+        ),
         batch_size=dict(
             validator=lambda x: isinstance(x, int) and 1 <= x <= MAX_BATCH_SIZE,
-            message=f"param must be int and value range [1, {MAX_BATCH_SIZE}]"))
+            message=f"param must be int and value range [1, {MAX_BATCH_SIZE}]",
+        ),
+    )
     def embed_documents(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
         return self._encode(texts, batch_size=batch_size)
 
     @validate_params(
         text=dict(
             validator=lambda x: (isinstance(x, str)) and 1 <= len(x) <= STR_MAX_LEN,
-            message=f"param must be str and length range [1, {STR_MAX_LEN}]"))
+            message=f"param must be str and length range [1, {STR_MAX_LEN}]",
+        )
+    )
     def embed_query(self, text: str) -> List[float]:
         embeddings = self.embed_documents([text])
         if not embeddings:
@@ -104,10 +104,13 @@ class CLIPEmbedding(Embeddings):
         images=dict(
             validator=lambda x: validate_list_str(x, [1, EMBEDDING_IMG_COUNT], [1, 10 * MB]),
             message=f"param must meets: Type is List[str], list length range [1, {EMBEDDING_IMG_COUNT}],"
-                    f" str length range [1, {10 * MB}]"),
+            f" str length range [1, {10 * MB}]",
+        ),
         batch_size=dict(
             validator=lambda x: isinstance(x, int) and 1 <= x <= MAX_BATCH_SIZE,
-            message=f"param must be int and value range [1, {MAX_BATCH_SIZE}]"))
+            message=f"param must be int and value range [1, {MAX_BATCH_SIZE}]",
+        ),
+    )
     def embed_images(self, images: List[str], batch_size: int = 32) -> List[List[float]]:
         if not all(_validate_image_data_uri(image_uri) for image_uri in images):
             raise ValueError("wrong image string, it must match r'^[A-Za-z0-9+/=]+$'")
@@ -122,7 +125,7 @@ class CLIPEmbedding(Embeddings):
         result = []
 
         for start_index in range(0, len(inputs), batch_size):
-            batched_inputs = inputs[start_index: start_index + batch_size]
+            batched_inputs = inputs[start_index : start_index + batch_size]
             request_body = {"data": batched_inputs, "parameters": {"drop_image_content": True}}
             try:
                 resp = self.client.post(self.url, json.dumps(request_body), headers=self.headers)
@@ -144,6 +147,7 @@ class CLIPEmbedding(Embeddings):
             except Exception as e:
                 logger.error(f"Unexpected error while processing batch starting at {start_index}: {e}")
                 raise CLIPEmbeddingError(
-                    f"Failed to process CLIP response for batch starting at {start_index}: {e}") from e
+                    f"Failed to process CLIP response for batch starting at {start_index}: {e}"
+                ) from e
 
         return result

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import Mock, patch
@@ -44,15 +36,9 @@ class TestMergeRelationsIntoGraph(unittest.TestCase):
             {
                 "raw_text": "Sample text",
                 "file_id": "123",
-                "entity_relations": [
-                    {"Head": "Entity1", "Relation": "related_to", "Tail": "Entity2"}
-                ],
-                "event_entity_relations": [
-                    {"Event": "Event1", "Entity": ["Entity1", "Entity2"]}
-                ],
-                "event_relations": [
-                    {"Head": "Event1", "Relation": "causes", "Tail": "Event2"}
-                ],
+                "entity_relations": [{"Head": "Entity1", "Relation": "related_to", "Tail": "Entity2"}],
+                "event_entity_relations": [{"Event": "Event1", "Entity": ["Entity1", "Entity2"]}],
+                "event_relations": [{"Head": "Event1", "Relation": "causes", "Tail": "Event2"}],
             }
         ]
 
@@ -68,9 +54,7 @@ class TestMergeRelationsIntoGraph(unittest.TestCase):
 
     def test_merge_with_invalid_relations(self):
         """Test merging with invalid relation formats."""
-        relations = [
-            {"raw_text": "Sample text", "file_id": "123", "entity_relations": ["invalid_format"]}
-        ]
+        relations = [{"raw_text": "Sample text", "file_id": "123", "entity_relations": ["invalid_format"]}]
 
         merge_relations_into_graph(self.mock_graph, relations, language=Lang.EN)
 
@@ -103,6 +87,4 @@ class TestMergeRelationsIntoGraph(unittest.TestCase):
 
         # Verify stats are logged
         self.mock_logger.info.assert_any_call("Creating indices for graph...")
-        self.mock_logger.info.assert_any_call(
-            "Graph stats - Nodes: 10, Edges: 20, Density: 0.100000"
-        )
+        self.mock_logger.info.assert_any_call("Graph stats - Nodes: 10, Edges: 20, Density: 0.100000")

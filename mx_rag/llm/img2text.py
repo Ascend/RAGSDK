@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import base64
 import json
@@ -115,27 +107,35 @@ class Img2TextLLM(LLM):
         return RequestUtils(client_param=self.client_param)
 
     @validate_params(
-        image_url=dict(validator=lambda x: _check_image_url(x),
-                       message="param must be dict, and len(dict)==1"
-                               "and must contain 'url' key with string value less than 4MB"),
-        sys_messages=dict(validator=lambda x: _check_sys_messages(x),
-                          message="param must be None or List[dict], and length of dict <= 16, "
-                                  "k-v of dict: len(k) <=16 and len(v) <= 4 * MB"),
+        image_url=dict(
+            validator=lambda x: _check_image_url(x),
+            message="param must be dict, and len(dict)==1and must contain 'url' key with string value less than 4MB",
+        ),
+        sys_messages=dict(
+            validator=lambda x: _check_sys_messages(x),
+            message="param must be None or List[dict], and length of dict <= 16, "
+            "k-v of dict: len(k) <=16 and len(v) <= 4 * MB",
+        ),
         role=dict(validator=lambda x: 1 <= len(x) <= 16, message="param must be str and length range [1, 16]"),
-        llm_config=dict(validator=lambda x: isinstance(x, LLMParameterConfig),
-                        message="param must be LLMParameterConfig")
+        llm_config=dict(
+            validator=lambda x: isinstance(x, LLMParameterConfig), message="param must be LLMParameterConfig"
+        ),
     )
-    def chat(self, image_url: dict,
-             sys_messages: List[dict] = None,
-             role: str = "user",
-             llm_config: LLMParameterConfig = LLMParameterConfig()):
+    def chat(
+        self,
+        image_url: dict,
+        sys_messages: List[dict] = None,
+        role: str = "user",
+        llm_config: LLMParameterConfig = LLMParameterConfig(),
+    ):
         ans = ""
         if sys_messages is None:
             sys_messages = []
         request_body = self._get_request_body(self.prompt, image_url, sys_messages, role, llm_config)
         request_body["stream"] = False
-        response = self._client.post(url=self.base_url, body=json.dumps(request_body),
-                                     headers={"Content-Type": "application/json"})
+        response = self._client.post(
+            url=self.base_url, body=json.dumps(request_body), headers={"Content-Type": "application/json"}
+        )
         if response.success:
             try:
                 data = json.loads(response.data)
@@ -153,12 +153,10 @@ class Img2TextLLM(LLM):
             logger.error("get response failed, please check the server log for details")
         return ans
 
-    def _get_request_body(self, prompt: str, image_url: dict, messages: List[dict], role: str,
-                          llm_config: LLMParameterConfig):
-        content = [
-            {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": image_url}
-        ]
+    def _get_request_body(
+        self, prompt: str, image_url: dict, messages: List[dict], role: str, llm_config: LLMParameterConfig
+    ):
+        content = [{"type": "text", "text": prompt}, {"type": "image_url", "image_url": image_url}]
         messages.append({"role": role, "content": content})
         request_body = {
             "model": self.model_name,
@@ -168,7 +166,7 @@ class Img2TextLLM(LLM):
             "frequency_penalty": llm_config.frequency_penalty,
             "seed": llm_config.seed,
             "temperature": llm_config.temperature,
-            "top_p": llm_config.top_p
+            "top_p": llm_config.top_p,
         }
         return request_body
 
@@ -176,10 +174,10 @@ class Img2TextLLM(LLM):
         return self.model_name
 
     def _call(
-            self,
-            prompt: str,
-            stop: Optional[List[str]] = None,
-            callbacks: Optional[CallbackManagerForLLMRun] = None,
-            **kwargs: Any,
+        self,
+        prompt: str,
+        stop: Optional[List[str]] = None,
+        callbacks: Optional[CallbackManagerForLLMRun] = None,
+        **kwargs: Any,
     ) -> str:
         return self.chat(prompt, llm_config=self.llm_config)

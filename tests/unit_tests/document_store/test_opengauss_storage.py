@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import patch, MagicMock
@@ -103,14 +95,10 @@ class TestOpenGaussDocstore(unittest.TestCase):
             OpenGaussDocstore("not a engine")
 
         with self.assertRaises(ValueError):
-            OpenGaussDocstore(
-                self.mock_engine, encrypt_fn=123
-            )  # Invalid encrypt_fn
+            OpenGaussDocstore(self.mock_engine, encrypt_fn=123)  # Invalid encrypt_fn
 
         with self.assertRaises(ValueError):
-            OpenGaussDocstore(
-                self.mock_engine, decrypt_fn=123
-            )  # Invalid decrypt_fn
+            OpenGaussDocstore(self.mock_engine, decrypt_fn=123)  # Invalid decrypt_fn
 
     def test_full_text_search(self):
         res = self.docstore.full_text_search("test")  # 数据库底层行为无法模拟，暂时预留此用例

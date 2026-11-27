@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Union, Dict, Iterator, Callable
 import json
@@ -42,29 +34,32 @@ class CacheChainChat(Chain):
     @validate_params(
         cache=dict(validator=lambda x: isinstance(x, MxRAGCache), message="param must be instance of MxRAGCache"),
         chain=dict(validator=lambda x: isinstance(x, Chain), message="param must be instance of Chain"),
-        convert_data_to_cache=dict(validator=lambda x: isinstance(x, Callable) or x is None,
-                                   message="param must be callable function or None"),
-        convert_data_to_user=dict(validator=lambda x: isinstance(x, Callable) or x is None,
-                                  message="param must be callable function or None")
+        convert_data_to_cache=dict(
+            validator=lambda x: isinstance(x, Callable) or x is None, message="param must be callable function or None"
+        ),
+        convert_data_to_user=dict(
+            validator=lambda x: isinstance(x, Callable) or x is None, message="param must be callable function or None"
+        ),
     )
-    def __init__(self,
-                 cache: MxRAGCache,
-                 chain: Chain,
-                 convert_data_to_cache=None,
-                 convert_data_to_user=None):
+    def __init__(self, cache: MxRAGCache, chain: Chain, convert_data_to_cache=None, convert_data_to_user=None):
         self._cache = cache
         self._chain = chain
         self._convert_data_to_cache = convert_data_to_cache
         self._convert_data_to_user = convert_data_to_user
 
     @validate_params(
-        text=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_QUERY_LENGTH,
-                  message=f"param length range (0, {MAX_QUERY_LENGTH}]"),
-        llm_config=dict(validator=lambda x: isinstance(x, LLMParameterConfig) or x is None,
-                        message="param must be None or LLMParameterConfig")
+        text=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_QUERY_LENGTH,
+            message=f"param length range (0, {MAX_QUERY_LENGTH}]",
+        ),
+        llm_config=dict(
+            validator=lambda x: isinstance(x, LLMParameterConfig) or x is None,
+            message="param must be None or LLMParameterConfig",
+        ),
     )
-    def query(self, text: str, llm_config: LLMParameterConfig = LLMParameterConfig(), *args, **kwargs) \
-            -> Union[Dict, Iterator[Dict]]:
+    def query(
+        self, text: str, llm_config: LLMParameterConfig = LLMParameterConfig(), *args, **kwargs
+    ) -> Union[Dict, Iterator[Dict]]:
         """
         MXRAGCache 根据verbose标志 用于表示是否记录日志。
 

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Dict, Any, Optional, List
 import os
@@ -41,7 +33,7 @@ from ragas.metrics import (
     ContextRelevance,
     Faithfulness,
     NoiseSensitivity,
-    ResponseGroundedness
+    ResponseGroundedness,
 )
 
 from mx_rag.utils.common import validate_params, validate_list_str, validate_list_list_str, TEXT_MAX_LEN, MB
@@ -67,13 +59,15 @@ class RAGEvaluator:
         "noise_sensitivity": NoiseSensitivity(),
         "nv_response_groundedness": ResponseGroundedness(),
         "nv_accuracy": AnswerAccuracy(),
-        "nv_context_relevance": ContextRelevance()
+        "nv_context_relevance": ContextRelevance(),
     }
 
     @validate_params(
         llm=dict(validator=lambda x: isinstance(x, LLM), message="param must be instance of LLM"),
-        embeddings=dict(validator=lambda x: isinstance(x, (TextEmbedding, TEIEmbedding, Embeddings)),
-                        message="param must be instance of TextEmbedding, TEIEmbedding or Embeddings")
+        embeddings=dict(
+            validator=lambda x: isinstance(x, (TextEmbedding, TEIEmbedding, Embeddings)),
+            message="param must be instance of TextEmbedding, TEIEmbedding or Embeddings",
+        ),
     )
     def __init__(self, llm: LLM, embeddings: Embeddings):
         self.embeddings = embeddings
@@ -105,7 +99,7 @@ class RAGEvaluator:
             "user_input": lambda x: validate_list_str(x, [0, 128], [1, TEXT_MAX_LEN]),
             "response": lambda x: validate_list_str(x, [0, 128], [1, TEXT_MAX_LEN]),
             "retrieved_contexts": lambda x: validate_list_list_str(x, [0, 128], [1, 128], [1, TEXT_MAX_LEN]),
-            "reference": lambda x: validate_list_str(x, [0, 128], [1, TEXT_MAX_LEN])
+            "reference": lambda x: validate_list_str(x, [0, 128], [1, TEXT_MAX_LEN]),
         }
         if not (isinstance(dataset, dict) and all(isinstance(key, str) for key in dataset)):
             logger.error(
@@ -134,25 +128,28 @@ class RAGEvaluator:
             logger.error(f"Failed to load prompts for metric '{metric.name}': {e}")
 
     @validate_params(
-        metrics=dict(validator=lambda x: validate_list_str(x, [1, len(RAGEvaluator.RAG_METRICS)], [1, 50]),
-                     message="param must be List[str], list length range [1, 14], str length range [1, 50]"),
-        dataset=dict(
-            validator=lambda x: RAGEvaluator._check_dataset(x), message="param check error detail see log"),
+        metrics=dict(
+            validator=lambda x: validate_list_str(x, [1, len(RAGEvaluator.RAG_METRICS)], [1, 50]),
+            message="param must be List[str], list length range [1, 14], str length range [1, 50]",
+        ),
+        dataset=dict(validator=lambda x: RAGEvaluator._check_dataset(x), message="param check error detail see log"),
         language=dict(
             validator=lambda x: x is None or (isinstance(x, str) and x in ("chinese", "english")),
-            message="param must be None or 'chinese' or 'english'"),
+            message="param must be None or 'chinese' or 'english'",
+        ),
         prompts_path=dict(
             validator=lambda x: x is None or (isinstance(x, str) and 0 < len(x) < 256),
-            message="param must be None or str, and str length range [1, 255]"),
-        show_progress=dict(validator=lambda x: isinstance(x, bool), message="param must be a boolean")
+            message="param must be None or str, and str length range [1, 255]",
+        ),
+        show_progress=dict(validator=lambda x: isinstance(x, bool), message="param must be a boolean"),
     )
     def evaluate(
-            self,
-            metrics: List[str],
-            dataset: Dict[str, Any],
-            language: Optional[str] = None,
-            prompts_path: Optional[str] = None,
-            show_progress: bool = False
+        self,
+        metrics: List[str],
+        dataset: Dict[str, Any],
+        language: Optional[str] = None,
+        prompts_path: Optional[str] = None,
+        show_progress: bool = False,
     ) -> Optional[Dict[str, List[float]]]:
         """
         Evaluate the given dataset using specified metrics.
@@ -180,7 +177,7 @@ class RAGEvaluator:
                 metrics=metrics,
                 llm=self.evaluator_llm,
                 embeddings=self.embeddings,
-                show_progress=show_progress
+                show_progress=show_progress,
             )
         except KeyError as e:
             logger.error(f"ragas evaluate run failed: {e}")

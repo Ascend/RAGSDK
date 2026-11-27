@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from concurrent.futures import ThreadPoolExecutor
 from typing import List, Tuple
@@ -31,18 +23,21 @@ from mx_rag.utils.common import validate_params, MB, MAX_PROMPT_LENGTH
 
 _SUMMARY_TEMPLATE = PromptTemplate(
     input_variables=["text"],
-    template="""使用简洁的语言提取以下内容的摘要，包含尽可能多的关键信息，输出只包含内容信息，请用中文回答\n\n{text}""")
+    template="""使用简洁的语言提取以下内容的摘要，包含尽可能多的关键信息，输出只包含内容信息，请用中文回答\n\n{text}""",
+)
 
 _MERGE_TEXT_SUMMARY_TEMPLATE = PromptTemplate(
     input_variables=["text"],
-    template="""使用简洁的语言把下面的多个摘要提炼合并成一个摘要，包含尽可能多的关键信息，输出只包含内容信息，请用中文回答\n\n{text}""")
+    template="""使用简洁的语言把下面的多个摘要提炼合并成一个摘要，包含尽可能多的关键信息，输出只包含内容信息，请用中文回答\n\n{text}""",
+)
 
 
 def _thread_pool_callback(worker):
     worker_exception = worker.exception()
     if worker_exception:
         logger.error(
-            "called thread pool executor callback function, worker return exception: {}".format(worker_exception))
+            "called thread pool executor callback function, worker return exception: {}".format(worker_exception)
+        )
 
 
 class Summary(BaseModel):
@@ -79,25 +74,31 @@ class Summary(BaseModel):
     @validate_params(
         texts=dict(
             validator=lambda x: all(isinstance(item, str) for item in x) and 0 < sum(len(item) for item in x) <= 1 * MB,
-            message="param must be List[str], and total length range (0, 1048576]"),
+            message="param must be List[str], and total length range (0, 1048576]",
+        ),
         not_summarize_threshold=dict(validator=lambda x: 0 < x <= 1 * MB, message="param value range (0, 1048576]"),
-        prompt=dict(validator=lambda x: set(x.input_variables) == {"text"} and 0 < len(x.template) <= MAX_PROMPT_LENGTH,
-                    message="prompt must like PromptTemplate(input_variables=['text'], "
-                            "template='length range (0, 1048576]')")
+        prompt=dict(
+            validator=lambda x: set(x.input_variables) == {"text"} and 0 < len(x.template) <= MAX_PROMPT_LENGTH,
+            message="prompt must like PromptTemplate(input_variables=['text'], template='length range (0, 1048576]')",
+        ),
     )
-    def summarize(self, texts: List[str], not_summarize_threshold: int = 30,
-                  prompt: PromptTemplate = _SUMMARY_TEMPLATE) -> List[str]:
+    def summarize(
+        self, texts: List[str], not_summarize_threshold: int = 30, prompt: PromptTemplate = _SUMMARY_TEMPLATE
+    ) -> List[str]:
         if len(texts) > self.__max_texts_length:
-            raise ValueError(f"texts can not be greater than {self.__max_texts_length}"
-                             f",you can set chunk_size to a larger value")
+            raise ValueError(
+                f"texts can not be greater than {self.__max_texts_length},you can set chunk_size to a larger value"
+            )
 
         with ThreadPoolExecutor() as executor:
             submits = []
             no_summary_texts_set = set()
             for i, text in enumerate(texts):
                 if len(text) <= not_summarize_threshold:
-                    logger.warning(f"the length of the {i}th text is less than {not_summarize_threshold}. therefore, "
-                                   f"the summary is not performed.")
+                    logger.warning(
+                        f"the length of the {i}th text is less than {not_summarize_threshold}. therefore, "
+                        f"the summary is not performed."
+                    )
                     no_summary_texts_set.add(i)
                     continue
 
@@ -119,28 +120,38 @@ class Summary(BaseModel):
     @validate_params(
         texts=dict(
             validator=lambda x: all(isinstance(item, str) for item in x) and 0 < sum(len(item) for item in x) <= 1 * MB,
-            message="param must be list[str], and all length range in (0, 1048576]"),
-        merge_threshold=dict(validator=lambda x: isinstance(x, int) and 1024 <= x <= 1 * MB,
-                             message="param value range [1024, 1048576]"),
-        not_summarize_threshold=dict(validator=lambda x: isinstance(x, int) and 0 < x <= 1 * MB,
-                                     message="param value range (0, 1048576]"),
-        prompt=dict(validator=lambda x: set(x.input_variables) == {"text"} and 0 < len(x.template) <= MAX_PROMPT_LENGTH,
-                    message="prompt must like PromptTemplate(input_variables=['text'], "
-                            "template='length range (0, 1048576]')")
+            message="param must be list[str], and all length range in (0, 1048576]",
+        ),
+        merge_threshold=dict(
+            validator=lambda x: isinstance(x, int) and 1024 <= x <= 1 * MB, message="param value range [1024, 1048576]"
+        ),
+        not_summarize_threshold=dict(
+            validator=lambda x: isinstance(x, int) and 0 < x <= 1 * MB, message="param value range (0, 1048576]"
+        ),
+        prompt=dict(
+            validator=lambda x: set(x.input_variables) == {"text"} and 0 < len(x.template) <= MAX_PROMPT_LENGTH,
+            message="prompt must like PromptTemplate(input_variables=['text'], template='length range (0, 1048576]')",
+        ),
     )
-    def merge_text_summarize(self, texts: List[str], merge_threshold: int = 4 * 1024, not_summarize_threshold=30,
-                             prompt: PromptTemplate = _MERGE_TEXT_SUMMARY_TEMPLATE) -> str:
+    def merge_text_summarize(
+        self,
+        texts: List[str],
+        merge_threshold: int = 4 * 1024,
+        not_summarize_threshold=30,
+        prompt: PromptTemplate = _MERGE_TEXT_SUMMARY_TEMPLATE,
+    ) -> str:
         if merge_threshold <= not_summarize_threshold:
             raise ValueError("merge_threshold must bigger than not_summarize_threshold.")
         if len(texts) > self.__max_texts_length:
-            raise ValueError(f"texts can not be greater than {self.__max_texts_length}"
-                             f",you can set chunk_size to a larger value")
+            raise ValueError(
+                f"texts can not be greater than {self.__max_texts_length},you can set chunk_size to a larger value"
+            )
         try:
             if self.__counter >= 10:
                 raise RecursionError("Maximum recursion depth reached, you can set merge_threshold to a larger value")
 
             splits = self._split_summary_by_threshold(texts, merge_threshold)
-            res = self.summarize(["\n\n".join(texts[s[0]:s[1] + 1]) for s in splits], not_summarize_threshold, prompt)
+            res = self.summarize(["\n\n".join(texts[s[0] : s[1] + 1]) for s in splits], not_summarize_threshold, prompt)
             self.__counter += 1
             if len(res) > len(texts):
                 raise Exception("sub summary number should less than origin summary number")

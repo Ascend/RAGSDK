@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import torch
 import unittest
@@ -36,10 +28,12 @@ class TestChainOfRagCollator(unittest.TestCase):
     def setUp(self):
         self.mock_tokenizer = MagicMock()
         self.mock_tokenizer.encode = MagicMock(side_effect=lambda x, add_special_tokens=False: [ord(c) for c in x])
-        self.mock_tokenizer.pad = MagicMock(return_value={
-            "input_ids": torch.tensor([[1, 2, 3, 4, 5], [1, 2, 3, 0, 0]]),
-            "attention_mask": torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]])
-        })
+        self.mock_tokenizer.pad = MagicMock(
+            return_value={
+                "input_ids": torch.tensor([[1, 2, 3, 4, 5], [1, 2, 3, 0, 0]]),
+                "attention_mask": torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]]),
+            }
+        )
         self.mock_tokenizer.pad_token = "<pad>"
         self.max_len = 2048
 
@@ -54,12 +48,7 @@ class TestChainOfRagCollator(unittest.TestCase):
 
     def test_call_single_message(self):
         collator = _ChainOfRagCollator(tokenizer=self.mock_tokenizer, max_len=self.max_len)
-        features = [{
-            "messages": [
-                {"role": "user", "content": "hello"},
-                {"role": "assistant", "content": "world"}
-            ]
-        }]
+        features = [{"messages": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"}]}]
         result = collator(features)
         self.assertIn("input_ids", result)
         self.assertIn("attention_mask", result)
@@ -67,24 +56,22 @@ class TestChainOfRagCollator(unittest.TestCase):
 
     def test_call_with_observation_role(self):
         collator = _ChainOfRagCollator(tokenizer=self.mock_tokenizer, max_len=self.max_len)
-        features = [{
-            "messages": [
-                {"role": "observation", "content": "retrieved content"}
-            ]
-        }]
+        features = [{"messages": [{"role": "observation", "content": "retrieved content"}]}]
         result = collator(features)
         self.assertIn("input_ids", result)
         self.assertIn("labels", result)
 
     def test_call_with_system_role(self):
         collator = _ChainOfRagCollator(tokenizer=self.mock_tokenizer, max_len=self.max_len)
-        features = [{
-            "messages": [
-                {"role": "system", "content": "system prompt"},
-                {"role": "user", "content": "user query"},
-                {"role": "assistant", "content": "assistant response"}
-            ]
-        }]
+        features = [
+            {
+                "messages": [
+                    {"role": "system", "content": "system prompt"},
+                    {"role": "user", "content": "user query"},
+                    {"role": "assistant", "content": "assistant response"},
+                ]
+            }
+        ]
         result = collator(features)
         self.assertIn("input_ids", result)
         self.assertIn("labels", result)
@@ -93,7 +80,7 @@ class TestChainOfRagCollator(unittest.TestCase):
         collator = _ChainOfRagCollator(tokenizer=self.mock_tokenizer, max_len=self.max_len)
         features = [
             {"messages": [{"role": "user", "content": "query1"}, {"role": "assistant", "content": "answer1"}]},
-            {"messages": [{"role": "user", "content": "query2"}, {"role": "assistant", "content": "answer2"}]}
+            {"messages": [{"role": "user", "content": "query2"}, {"role": "assistant", "content": "answer2"}]},
         ]
         result = collator(features)
         self.assertIn("input_ids", result)
@@ -103,29 +90,21 @@ class TestChainOfRagCollator(unittest.TestCase):
         small_max_len = 10
         mock_tokenizer = MagicMock()
         mock_tokenizer.encode = MagicMock(side_effect=lambda x, add_special_tokens=False: [1] * len(x))
-        mock_tokenizer.pad = MagicMock(return_value={
-            "input_ids": torch.tensor([[1] * small_max_len]),
-            "attention_mask": torch.tensor([[1] * small_max_len])
-        })
+        mock_tokenizer.pad = MagicMock(
+            return_value={
+                "input_ids": torch.tensor([[1] * small_max_len]),
+                "attention_mask": torch.tensor([[1] * small_max_len]),
+            }
+        )
         collator = _ChainOfRagCollator(tokenizer=mock_tokenizer, max_len=small_max_len)
-        features = [{
-            "messages": [
-                {"role": "user", "content": "a" * 100},
-                {"role": "assistant", "content": "b" * 100}
-            ]
-        }]
+        features = [{"messages": [{"role": "user", "content": "a" * 100}, {"role": "assistant", "content": "b" * 100}]}]
         result = collator(features)
         self.assertIn("input_ids", result)
         self.assertEqual(result["input_ids"].shape[1], small_max_len)
 
     def test_call_labels_mask_for_non_assistant(self):
         collator = _ChainOfRagCollator(tokenizer=self.mock_tokenizer, max_len=self.max_len)
-        features = [{
-            "messages": [
-                {"role": "user", "content": "query"},
-                {"role": "assistant", "content": "response"}
-            ]
-        }]
+        features = [{"messages": [{"role": "user", "content": "query"}, {"role": "assistant", "content": "response"}]}]
         result = collator(features)
         self.assertIn("labels", result)
         labels = result["labels"].tolist()[0]
@@ -149,11 +128,7 @@ class TestFineTuneArguments(unittest.TestCase):
         self.assertEqual(args.max_len, 2048)
 
     def test_custom_values(self):
-        args = FineTuneArguments(
-            model_name_or_path="/path/to/model",
-            train_file="/path/to/train.jsonl",
-            max_len=4096
-        )
+        args = FineTuneArguments(model_name_or_path="/path/to/model", train_file="/path/to/train.jsonl", max_len=4096)
         self.assertEqual(args.model_name_or_path, "/path/to/model")
         self.assertEqual(args.train_file, "/path/to/train.jsonl")
         self.assertEqual(args.max_len, 4096)
@@ -173,9 +148,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
 
     def setUp(self):
         self.finetune_args = FineTuneArguments(
-            model_name_or_path="test_model",
-            train_file="test_train.jsonl",
-            max_len=512
+            model_name_or_path="test_model", train_file="test_train.jsonl", max_len=512
         )
         self.train_args = TrainingArguments(
             output_dir="./test_output",
@@ -183,10 +156,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
         )
 
     def test_init_success(self):
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         self.assertEqual(tuner.finetune_args, self.finetune_args)
         self.assertEqual(tuner.train_args, self.train_args)
         self.assertIsNone(tuner.model)
@@ -203,27 +173,21 @@ class TestSubqueryFineTuner(unittest.TestCase):
         mock_model_from_pretrained.return_value = mock_model
         mock_tokenizer_from_pretrained.return_value = mock_tokenizer
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         tuner._prepare_model_and_tokenizer()
 
-        mock_model_from_pretrained.assert_called_once_with(
-            self.finetune_args.model_name_or_path,
-            local_files_only=True
-        )
+        mock_model_from_pretrained.assert_called_once_with(self.finetune_args.model_name_or_path, local_files_only=True)
         mock_tokenizer_from_pretrained.assert_called_once_with(
-            self.finetune_args.model_name_or_path,
-            pad_token='</s>',
-            local_files_only=True
+            self.finetune_args.model_name_or_path, pad_token='</s>', local_files_only=True
         )
         self.assertEqual(tuner.model, mock_model)
         self.assertEqual(tuner.tokenizer, mock_tokenizer)
 
     @patch("mx_rag.corag.subquery_finetuner.AutoModelForCausalLM.from_pretrained")
     @patch("mx_rag.corag.subquery_finetuner.AutoTokenizer.from_pretrained")
-    def test_prepare_model_and_tokenizer_set_pad_token(self, mock_tokenizer_from_pretrained, mock_model_from_pretrained):
+    def test_prepare_model_and_tokenizer_set_pad_token(
+        self, mock_tokenizer_from_pretrained, mock_model_from_pretrained
+    ):
         mock_model = MagicMock()
         mock_tokenizer = MagicMock()
         mock_tokenizer.pad_token = None
@@ -231,10 +195,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
         mock_model_from_pretrained.return_value = mock_model
         mock_tokenizer_from_pretrained.return_value = mock_tokenizer
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         tuner._prepare_model_and_tokenizer()
 
         self.assertEqual(tuner.tokenizer.pad_token, "<eos>")
@@ -243,10 +204,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
     def test_prepare_model_and_tokenizer_failure(self, mock_model_from_pretrained):
         mock_model_from_pretrained.side_effect = FileNotFoundError("Model not found")
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         with self.assertRaises(FileNotFoundError):
             tuner._prepare_model_and_tokenizer()
 
@@ -256,10 +214,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
         mock_dataset.__len__ = MagicMock(return_value=100)
         mock_load_dataset.return_value = mock_dataset
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         result = tuner._prepare_datasets()
 
         mock_load_dataset.assert_called_once()
@@ -271,10 +226,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
         mock_dataset = MagicMock()
         mock_load_dataset.return_value = mock_dataset
 
-        tuner = SubqueryFineTuner(
-            finetune_args=finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=finetune_args, train_args=self.train_args)
         result = tuner._prepare_datasets()
 
         mock_load_dataset.assert_called_once_with("json", data_files={}, split="train")
@@ -283,10 +235,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
     def test_prepare_datasets_failure(self, mock_load_dataset):
         mock_load_dataset.side_effect = FileNotFoundError("Dataset not found")
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         with self.assertRaises(FileNotFoundError):
             tuner._prepare_datasets()
 
@@ -302,23 +251,14 @@ class TestSubqueryFineTuner(unittest.TestCase):
         mock_model = MagicMock()
         mock_dataset = MagicMock()
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         tuner.model = mock_model
         tuner.tokenizer = mock_tokenizer
         tuner._initialize_trainer(mock_dataset)
 
-        mock_collator_class.assert_called_once_with(
-            tokenizer=mock_tokenizer,
-            max_len=self.finetune_args.max_len
-        )
+        mock_collator_class.assert_called_once_with(tokenizer=mock_tokenizer, max_len=self.finetune_args.max_len)
         mock_trainer_class.assert_called_once_with(
-            model=mock_model,
-            args=self.train_args,
-            train_dataset=mock_dataset,
-            data_collator=mock_collator
+            model=mock_model, args=self.train_args, train_dataset=mock_dataset, data_collator=mock_collator
         )
         self.assertEqual(tuner.trainer, mock_trainer)
 
@@ -327,10 +267,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
     @patch("mx_rag.corag.subquery_finetuner.SubqueryFineTuner._initialize_trainer")
     def test_train_without_do_train(self, mock_init_trainer, mock_prepare_datasets, mock_prepare_model):
         train_args = TrainingArguments(output_dir="./test_output", do_train=False)
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=train_args)
         tuner.train()
 
         mock_prepare_model.assert_called_once()
@@ -345,10 +282,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
         mock_trainer = MagicMock()
         mock_tokenizer = MagicMock()
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=train_args)
         tuner.trainer = mock_trainer
         tuner.tokenizer = mock_tokenizer
         tuner.train()
@@ -361,10 +295,7 @@ class TestSubqueryFineTuner(unittest.TestCase):
     def test_train_failure(self, mock_prepare_model):
         mock_prepare_model.side_effect = RuntimeError("Training failed")
 
-        tuner = SubqueryFineTuner(
-            finetune_args=self.finetune_args,
-            train_args=self.train_args
-        )
+        tuner = SubqueryFineTuner(finetune_args=self.finetune_args, train_args=self.train_args)
         with self.assertRaises(RuntimeError):
             tuner.train()
 
@@ -375,22 +306,23 @@ class TestChainOfRagCollatorIntegration(unittest.TestCase):
     def test_call_with_real_tokenizer_format(self):
         mock_tokenizer = MagicMock()
         mock_tokenizer.encode = MagicMock(side_effect=lambda x, add_special_tokens=False: list(range(len(x))))
-        mock_tokenizer.pad = MagicMock(return_value={
-            "input_ids": torch.arange(30).unsqueeze(0),
-            "attention_mask": torch.tensor([[1] * 30])
-        })
+        mock_tokenizer.pad = MagicMock(
+            return_value={"input_ids": torch.arange(30).unsqueeze(0), "attention_mask": torch.tensor([[1] * 30])}
+        )
         mock_tokenizer.pad_token = "<pad>"
 
         collator = _ChainOfRagCollator(tokenizer=mock_tokenizer, max_len=2048)
 
-        features = [{
-            "messages": [
-                {"role": "system", "content": "You are a helpful assistant."},
-                {"role": "user", "content": "What is RAG?"},
-                {"role": "observation", "content": "RAG stands for Retrieval-Augmented Generation."},
-                {"role": "assistant", "content": "RAG is a technique that combines retrieval and generation."}
-            ]
-        }]
+        features = [
+            {
+                "messages": [
+                    {"role": "system", "content": "You are a helpful assistant."},
+                    {"role": "user", "content": "What is RAG?"},
+                    {"role": "observation", "content": "RAG stands for Retrieval-Augmented Generation."},
+                    {"role": "assistant", "content": "RAG is a technique that combines retrieval and generation."},
+                ]
+            }
+        ]
 
         result = collator(features)
 

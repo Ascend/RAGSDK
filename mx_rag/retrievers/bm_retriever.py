@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import List, Callable
 
@@ -43,7 +35,8 @@ Keywords: RAGSDK, 容器镜像, Docker build
 
 Question: {question}
 Keywords:
-""")
+""",
+)
 
 
 def _default_preprocessing_func(text: str) -> List[str]:
@@ -81,12 +74,12 @@ class BMRetriever(BaseRetriever):
         return docs
 
     @validate_params(
-        query=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
-                   message=f"query must be a str and length range (0, {TEXT_MAX_LEN}]")
+        query=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
+            message=f"query must be a str and length range (0, {TEXT_MAX_LEN}]",
+        )
     )
-    def _get_relevant_documents(
-            self, query: str, *, run_manager: CallbackManagerForRetrieverRun
-    ) -> List[Document]:
+    def _get_relevant_documents(self, query: str, *, run_manager: CallbackManagerForRetrieverRun) -> List[Document]:
         res = self.llm.chat(self.prompt.format(question=query), llm_config=self.llm_config)
 
         if not res.strip():
@@ -97,7 +90,8 @@ class BMRetriever(BaseRetriever):
 
         preprocess_function = _default_preprocessing_func if self.preprocess_func is None else self.preprocess_func
 
-        retriever = BM25Retriever.from_documents(documents=self.docs, bm25_params=None,
-                                                 preprocess_func=preprocess_function, k=self.k)
+        retriever = BM25Retriever.from_documents(
+            documents=self.docs, bm25_params=None, preprocess_func=preprocess_function, k=self.k
+        )
 
         return retriever.invoke(res)

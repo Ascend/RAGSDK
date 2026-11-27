@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import re
@@ -109,9 +100,7 @@ class OpenGaussGraph(GraphStore):
         logger.info(f"Graph saved to: {output_path}")
 
     @validate_params(nodes=dict(validator=lambda x: len(x) < 10000, message="Node label list is too long."))
-    def add_nodes_from(
-            self, nodes: Iterable[Union[str, Tuple[str, Dict[str, Any]]]], **common_attrs: Any
-    ) -> None:
+    def add_nodes_from(self, nodes: Iterable[Union[str, Tuple[str, Dict[str, Any]]]], **common_attrs: Any) -> None:
         """
         Add multiple nodes, optionally with attributes.
 
@@ -187,9 +176,11 @@ class OpenGaussGraph(GraphStore):
             for label, value in attributes.items()
         ]
         # Convert props to Cypher list syntax
-        cypher_list = "[" + ", ".join(
-            "{" + f'label: "{item["label"]}", value: {json.dumps(item["value"])}' + "}" for item in props
-        ) + "]"
+        cypher_list = (
+            "["
+            + ", ".join("{" + f'label: "{item["label"]}", value: {json.dumps(item["value"])}' + "}" for item in props)
+            + "]"
+        )
         query = CypherQueryBuilder.set_node_attributes(name, cypher_list)
         self.graph_adapter.execute_cypher_query(query)
 
@@ -217,10 +208,10 @@ class OpenGaussGraph(GraphStore):
     def update_node_attributes_batch(self, node_updates: list, batch_size=2048, append: bool = False) -> None:
         """
         Batch update node attributes with deduplication and merging support.
-        
+
         Efficiently updates multiple nodes' attributes in batches, with support for
         appending and deduplicating comma-separated values.
-        
+
         Args:
             node_updates (list): List of (node_label, attributes_dict) tuples.
                 Each tuple contains:
@@ -229,10 +220,10 @@ class OpenGaussGraph(GraphStore):
             batch_size (int, optional): Number of node updates to process per batch. Defaults to 2048.
             append (bool, optional): If True, merges new values with existing values.
                 If False, only processes the provided new values. Defaults to False.
-        
+
         Returns:
             None
-            
+
         Note:
             - Node labels are automatically hashed to hashlib.sha256 for internal storage
             - Attribute values are treated as comma-separated strings for deduplication
@@ -250,8 +241,10 @@ class OpenGaussGraph(GraphStore):
         node_ids = [hashlib.sha256(str(node_label).encode("utf-8")).hexdigest() for node_label, _ in node_updates]
         current_attrs = {}
         if append:
-            current_attrs = {nid: self.get_node_attributes(node_label) or {}
-                             for node_label, nid in zip([n for n, _ in node_updates], node_ids)}
+            current_attrs = {
+                nid: self.get_node_attributes(node_label) or {}
+                for node_label, nid in zip([n for n, _ in node_updates], node_ids)
+            }
 
         unwind_data = []
         for (node_label, attrs), nid in zip(node_updates, node_ids):
@@ -271,16 +264,13 @@ class OpenGaussGraph(GraphStore):
         # Batch processing
         total_batches = (len(unwind_data) + batch_size - 1) // batch_size
         for i in tqdm(range(0, len(unwind_data), batch_size), total=total_batches, desc="Updating node attributes"):
-            batch = unwind_data[i:i + batch_size]
-            cypher_list = "[" + ", ".join(
-                "{" + ", ".join(f"{k}: {json.dumps(v)}" for k, v in d.items()) + "}"
-                for d in batch
-            ) + "]"
-            query = (
-                f"UNWIND {cypher_list} AS item "
-                f"MATCH (n:Node) WHERE n.id = item.id "
-                f"SET {set_clause}"
+            batch = unwind_data[i : i + batch_size]
+            cypher_list = (
+                "["
+                + ", ".join("{" + ", ".join(f"{k}: {json.dumps(v)}" for k, v in d.items()) + "}" for d in batch)
+                + "]"
             )
+            query = f"UNWIND {cypher_list} AS item MATCH (n:Node) WHERE n.id = item.id SET {set_clause}"
             self.graph_adapter.execute_cypher_query(query)
         logger.info("Successfully updated node attributes")
 
@@ -288,25 +278,25 @@ class OpenGaussGraph(GraphStore):
     def update_edge_attributes_batch(self, edge_updates: list, batch_size: int = 2048, append: bool = False) -> None:
         """
         Batch update edge attributes with deduplication and merging support.
-        
+
         This method efficiently updates multiple edges' attributes in batches, with support for
         appending and deduplicating comma-separated values. For each edge, it merges old and new
         attribute values by splitting on commas, removing duplicates, and rejoining.
-        
+
         Args:
             edge_updates (list): List of (source_node, target_node, attributes_dict) tuples.
                 Each tuple contains:
                 - source_node (str): The source node label
-                - target_node (str): The target node label  
+                - target_node (str): The target node label
                 - attributes_dict (Dict[str, Any]): Dictionary of attribute key-value pairs to update
             batch_size (int, optional): Number of edge updates to process per Cypher query batch.
                 Larger batches improve performance but use more memory. Defaults to 2048.
             append (bool, optional): If True, fetches current attribute values and merges them
                 with new values. If False, only processes the provided new values. Defaults to False.
-        
+
         Returns:
             None
-            
+
         Raises:
             Exception: If Cypher query execution fails during batch processing
         """
@@ -321,10 +311,8 @@ class OpenGaussGraph(GraphStore):
 
         # Fetch current values for all edges and keys
         edge_ids = [
-            (
-                hashlib.sha256(str(u).encode("utf-8")).hexdigest(),
-                hashlib.sha256(str(v).encode("utf-8")).hexdigest()
-            ) for u, v, _ in edge_updates
+            (hashlib.sha256(str(u).encode("utf-8")).hexdigest(), hashlib.sha256(str(v).encode("utf-8")).hexdigest())
+            for u, v, _ in edge_updates
         ]
         current_attrs = {}
         if append:
@@ -335,7 +323,7 @@ class OpenGaussGraph(GraphStore):
 
         unwind_data = []
         for (_, _, attrs), (uid, vid) in tqdm(
-                zip(edge_updates, edge_ids), total=len(edge_ids), desc="Preparing unwind data"
+            zip(edge_updates, edge_ids), total=len(edge_ids), desc="Preparing unwind data"
         ):
             edge_dict = {"start_id": uid, "end_id": vid}
             current = current_attrs.get((uid, vid), {})
@@ -352,11 +340,12 @@ class OpenGaussGraph(GraphStore):
         # Batch processing
         total_batches = (len(unwind_data) + batch_size - 1) // batch_size
         for i in tqdm(range(0, len(unwind_data), batch_size), total=total_batches, desc="Updating edge attributes"):
-            batch = unwind_data[i:i + batch_size]
-            cypher_list = "[" + ", ".join(
-                "{" + ", ".join(f"{k}: {json.dumps(v)}" for k, v in d.items()) + "}"
-                for d in batch
-            ) + "]"
+            batch = unwind_data[i : i + batch_size]
+            cypher_list = (
+                "["
+                + ", ".join("{" + ", ".join(f"{k}: {json.dumps(v)}" for k, v in d.items()) + "}" for d in batch)
+                + "]"
+            )
             query = (
                 f"UNWIND {cypher_list} AS item "
                 f"MATCH (a:Node)-[r]->(b:Node) "
@@ -444,8 +433,7 @@ class OpenGaussGraph(GraphStore):
 
     @validate_params(edges=dict(validator=lambda x: len(x) < 10000, message="Too many edges."))
     def add_edges_from(
-            self,
-            edges: Iterable[Union[Tuple[str, str], Tuple[str, str, Optional[Dict[str, Any]]]]]
+        self, edges: Iterable[Union[Tuple[str, str], Tuple[str, str, Optional[Dict[str, Any]]]]]
     ) -> None:
         """
         Add multiple edges.
@@ -504,9 +492,7 @@ class OpenGaussGraph(GraphStore):
                 return False
             raise
 
-    def get_edge_attributes(
-            self, u: str, v: str, key: Optional[str] = None
-    ) -> Union[Dict[str, Any], Any, None]:
+    def get_edge_attributes(self, u: str, v: str, key: Optional[str] = None) -> Union[Dict[str, Any], Any, None]:
         """
         Retrieve edge attributes or a specific attribute.
 
@@ -526,9 +512,7 @@ class OpenGaussGraph(GraphStore):
             return result[0]['value'] if result else None
         return result[0]['props'] if result else None
 
-    def update_edge_attribute(
-            self, u: str, v: str, key: str, value: Any, append: bool = False
-    ) -> None:
+    def update_edge_attribute(self, u: str, v: str, key: str, value: Any, append: bool = False) -> None:
         """
         Update or append an edge attribute.
 
@@ -545,9 +529,7 @@ class OpenGaussGraph(GraphStore):
             query = CypherQueryBuilder.set_edge_attribute(u, v, key, value, append)
             self.graph_adapter.execute_cypher_query(query)
 
-    def get_edges(
-            self, with_data: bool = True
-    ) -> Union[List[Tuple[Any, Any]], List[Tuple[Any, Any, Dict[str, Any]]]]:
+    def get_edges(self, with_data: bool = True) -> Union[List[Tuple[Any, Any]], List[Tuple[Any, Any, Dict[str, Any]]]]:
         """
         Return all edges, optionally with attributes.
         """
@@ -776,7 +758,7 @@ class OpenGaussGraph(GraphStore):
         return [(row['source'], row['relation'], row['target']) for row in edge_rows]
 
     def get_subgraph_edges(
-            self, nodes: Iterable[str], with_data: bool = True
+        self, nodes: Iterable[str], with_data: bool = True
     ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
         raise NotImplementedError
 
@@ -786,19 +768,19 @@ class OpenGaussGraph(GraphStore):
             (
                 "index_graph_node_id",
                 f"CREATE INDEX IF NOT EXISTS index_graph_node_id ON {self.graph_name}.\"Node\"(id);",
-                False
+                False,
             ),
             (
                 "index_graph_node_prop",
                 f"CREATE INDEX IF NOT EXISTS index_graph_node_prop ON {self.graph_name}.\"Node\" "
                 f"USING gin (properties);",
-                False
+                False,
             ),
             (
                 "index_graph_node_id_prop",
                 f"CREATE INDEX CONCURRENTLY IF NOT EXISTS index_graph_node_id_prop ON {self.graph_name}.\"Node\""
                 f"(ag_catalog.agtype_access_operator(properties, '\"id\"'::agtype));",
-                True
+                True,
             ),
         ]
 
@@ -861,14 +843,11 @@ class OpenGaussGraph(GraphStore):
             f"CREATE INDEX IF NOT EXISTS index_{index_prefix}_start ON "
             f"{self.graph_name}.\"{cypher_value(relation)}\"(start_id);",
             f"CREATE INDEX IF NOT EXISTS index_{index_prefix}_end ON "
-            f"{self.graph_name}.\"{cypher_value(relation)}\"(end_id);"
+            f"{self.graph_name}.\"{cypher_value(relation)}\"(end_id);",
         ]
 
     def _create_relation_indexes(
-            self,
-            relation: str,
-            successful_indexes: List[str],
-            failed_relations: List[str]
+        self, relation: str, successful_indexes: List[str], failed_relations: List[str]
     ) -> bool:
         """Create indexes for a single relation. Returns True if successful."""
         index_prefix = self._generate_safe_index_prefix(relation)
@@ -916,11 +895,7 @@ class OpenGaussGraph(GraphStore):
             if node in visited:
                 continue
             # Find all nodes connected to 'node' (ignoring direction)
-            query = (
-                f"MATCH (start:Node {{id: \"{node}\"}}) "
-                f"MATCH p = (start)-[*]-(n) "
-                f"RETURN DISTINCT n.text AS label"
-            )
+            query = f"MATCH (start:Node {{id: \"{node}\"}}) MATCH p = (start)-[*]-(n) RETURN DISTINCT n.text AS label"
             result = self.graph_adapter.execute_cypher_query(query)
             component = {node}
             component.update(row['label'] for row in result)

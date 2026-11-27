@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 from json import JSONDecodeError
@@ -34,6 +26,7 @@ class NetworkxGraph(GraphStore):
     """
     Wrapper for NetworkX graphs providing common operations.
     """
+
     FREE_SPACE_LIMIT = 5 * 1024 * 1024 * 1024  # 5GB
 
     def __init__(self, is_digraph: bool = True, path: Optional[str] = None, decrypt_fn: Callable = None) -> None:
@@ -97,9 +90,7 @@ class NetworkxGraph(GraphStore):
         """
         nx.set_node_attributes(self.graph, attributes, name)
 
-    def update_node_attribute(
-            self, node: str, key: str, value: Any, append: bool = False
-    ) -> None:
+    def update_node_attribute(self, node: str, key: str, value: Any, append: bool = False) -> None:
         """
         Update or append a node attribute.
         """
@@ -116,11 +107,11 @@ class NetworkxGraph(GraphStore):
             logger.warning(f"Node '{node}' not found.")
 
     def update_node_attributes_batch(
-            self, node_updates: List[Tuple[str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
+        self, node_updates: List[Tuple[str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
     ) -> None:
         """
         Update attributes for multiple nodes in batch.
-        
+
         Args:
             node_updates: List of (node, attributes_dict) tuples
             batch_size: Not used in this function
@@ -150,7 +141,8 @@ class NetworkxGraph(GraphStore):
         Get nodes where an attribute contains a substring.
         """
         return [
-            n for n, data in self.graph.nodes(data=True)
+            n
+            for n, data in self.graph.nodes(data=True)
             if isinstance(data.get(key), str) and value in data.get(key, "")
         ]
 
@@ -182,9 +174,7 @@ class NetworkxGraph(GraphStore):
         """
         return self.graph.has_edge(u, v)
 
-    def get_edge_attributes(
-            self, u: str, v: str, key: Optional[str] = None
-    ) -> Union[Dict[str, Any], Any]:
+    def get_edge_attributes(self, u: str, v: str, key: Optional[str] = None) -> Union[Dict[str, Any], Any]:
         """
         Get attributes of an edge, or a specific attribute.
         """
@@ -193,9 +183,7 @@ class NetworkxGraph(GraphStore):
             return {} if key is None else None
         return self.graph.edges[u, v].get(key) if key else dict(self.graph.edges[u, v])
 
-    def update_edge_attribute(
-            self, u: str, v: str, key: str, value: Any, append: bool = False
-    ) -> None:
+    def update_edge_attribute(self, u: str, v: str, key: str, value: Any, append: bool = False) -> None:
         """
         Update or append an edge attribute.
         """
@@ -212,11 +200,11 @@ class NetworkxGraph(GraphStore):
             logger.warning(f"Edge '{u}', '{v}' not found.")
 
     def update_edge_attributes_batch(
-            self, edge_updates: List[Tuple[str, str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
+        self, edge_updates: List[Tuple[str, str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
     ) -> None:
         """
         Update attributes for multiple edges in batch.
-        
+
         Args:
             edge_updates: List of (u, v, attributes_dict) tuples
             batch_size: Not used in this function
@@ -229,24 +217,17 @@ class NetworkxGraph(GraphStore):
             else:
                 logger.warning(f"Edge '{u}', '{v}' not found.")
 
-    def get_edges(
-            self, with_data: bool = True
-    ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
+    def get_edges(self, with_data: bool = True) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
         """
         Return all edges, optionally with attributes.
         """
         return list(self.graph.edges(data=with_data)) if with_data else list(self.graph.edges)
 
-    def get_edge_attribute_values(
-            self, key: str
-    ) -> List[str]:
+    def get_edge_attribute_values(self, key: str) -> List[str]:
         """
         Get all values for a specific edge attribute.
         """
-        return [
-            data[key]
-            for _, _, data in self.graph.edges(data=True)
-        ]
+        return [data[key] for _, _, data in self.graph.edges(data=True)]
 
     def in_degree(self, node: str) -> int:
         """
@@ -328,7 +309,7 @@ class NetworkxGraph(GraphStore):
         return NetworkxGraph(is_digraph=self.graph.is_directed()).set_graph(subgraph)
 
     def get_subgraph_edges(
-            self, nodes: Iterable[str], with_data: bool = True
+        self, nodes: Iterable[str], with_data: bool = True
     ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
         """
         Return edges of the subgraph induced by given nodes.

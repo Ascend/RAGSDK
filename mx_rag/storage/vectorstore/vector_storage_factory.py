@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """
 向量数据库的工厂类，用于生产mxrag的向量数据库
 """
+
 from abc import ABC
 from typing import Optional
 from loguru import logger
@@ -33,12 +26,14 @@ class VectorStorageError(Exception):
     """
     向量数据库错误
     """
+
     pass
 
 
 try:
     import ascendfaiss
     from mx_rag.storage.vectorstore import MindFAISS
+
     MIND_FAISS_AVAILABLE = True
 except ImportError as e:
     MIND_FAISS_AVAILABLE = False
@@ -52,13 +47,10 @@ class VectorStorageFactory(ABC):
     Attributes:
         _NPU_SUPPORT_VEC_TYPE 字典，用于映射向量数据库和对应的构造函数
     """
-    _NPU_SUPPORT_VEC_TYPE = {
-        "opengauss_db": OpenGaussDB.create,
-        "milvus_db": MilvusDB.create
-    }
+
+    _NPU_SUPPORT_VEC_TYPE = {"opengauss_db": OpenGaussDB.create, "milvus_db": MilvusDB.create}
     if MIND_FAISS_AVAILABLE:
         _NPU_SUPPORT_VEC_TYPE["npu_faiss_db"] = MindFAISS.create
-
 
     @classmethod
     def create_storage(cls, **kwargs) -> Optional[VectorStore]:
