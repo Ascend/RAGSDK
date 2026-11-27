@@ -8,10 +8,6 @@
 # EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
-# Description: SDK uninstallation tool.
-# Author: Mind SDK
-# Create: 2025
-# History: NA
 
 export RAG_SDK_HOME=/home/HwHiAiUser/Ascend
 export PYTHONPATH=$RAG_SDK_HOME/ops/transformer_adapter:$PYTHONPATH

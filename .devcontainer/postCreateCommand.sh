@@ -9,9 +9,6 @@
 # MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
 # See the Mulan PSL v2 for more details.
 
-# .devcontainer/postCreateCommand.sh
-# RAGSDK Dev Container 初始化脚本
-
 set -e
 
 echo "=========================================="
