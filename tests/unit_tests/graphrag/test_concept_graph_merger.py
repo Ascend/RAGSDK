@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import Mock, patch
@@ -84,8 +75,9 @@ class TestConceptGraphMerger(unittest.TestCase):
 
         self.merger._process_synset(synset_list)
 
-        self.assertEqual(self.merger.concept_to_synset, {"concept1": [
-                         "concept1", "concept2"], "concept2": ["concept1", "concept2"]})
+        self.assertEqual(
+            self.merger.concept_to_synset, {"concept1": ["concept1", "concept2"], "concept2": ["concept1", "concept2"]}
+        )
         self.assertIn(("concept1", "concept2"), self.merger.synset_counter)
 
     @patch.object(ConceptGraphMerger, "_process_node_if_not_seen")

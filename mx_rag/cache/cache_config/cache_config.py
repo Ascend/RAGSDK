@@ -1,35 +1,35 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """
 MXRAGCache 配置功能类
 提供对外的配置参数，CacheConfig继承子gptCache的Config类，默认为memory_cache
 SimilarityCacheConfig 继承CacheConfig提供 语义相似cache
 """
+
 import os
 from enum import Enum
 from typing import Dict, Any
 
 from mx_rag.utils.file_check import SecDirCheck
-from mx_rag.utils.common import validate_params, \
-    validate_sequence, validate_lock, MB, GB, BOOL_TYPE_CHECK_TIP, DICT_TYPE_CHECK_TIP
+from mx_rag.utils.common import (
+    validate_params,
+    validate_sequence,
+    validate_lock,
+    MB,
+    GB,
+    BOOL_TYPE_CHECK_TIP,
+    DICT_TYPE_CHECK_TIP,
+)
 
 
 class EvictPolicy(Enum):
@@ -43,6 +43,7 @@ class EvictPolicy(Enum):
         FIFO(First In First Out):替换最先被调入cache的缓存
         RR(Random Replacement):随机替换缓存
     """
+
     LRU: str = 'LRU'
     LFU: str = 'LFU'
     FIFO: str = 'FIFO'
@@ -69,32 +70,46 @@ class CacheConfig:
     DEFAULT_SAVE_FOLDER = os.path.join(os.path.expanduser("~"), "Ascend", "mxRag", "cache_save_folder")
 
     @validate_params(
-        cache_size=dict(validator=lambda x: isinstance(x, int) and 0 < x <= 100000,
-                        message="param must meets: Type is int, length range (0, 100000]"),
-        eviction_policy=dict(validator=lambda x: isinstance(x, EvictPolicy),
-                             message="param must be instance of EvictPolicy"),
-        data_save_folder=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                              message="param must be instance of str and path length range (0, 1024]"),
-        min_free_space=dict(validator=lambda x: isinstance(x, int) and 20 * MB <= x <= 100 * GB,
-                            message="param must meets: Type is int, value range [20 * MB, 100 * GB]"),
-        auto_flush=dict(validator=lambda x: isinstance(x, int) and x > 0,
-                        message="param must meets: Type is int, and must greater than zero"),
-        similarity_threshold=dict(validator=lambda x: isinstance(x, (float, int)) and 0.0 <= x <= 1.0,
-                                  message="param must be float or int and value range [0.0, 1.0]"),
+        cache_size=dict(
+            validator=lambda x: isinstance(x, int) and 0 < x <= 100000,
+            message="param must meets: Type is int, length range (0, 100000]",
+        ),
+        eviction_policy=dict(
+            validator=lambda x: isinstance(x, EvictPolicy), message="param must be instance of EvictPolicy"
+        ),
+        data_save_folder=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
+            message="param must be instance of str and path length range (0, 1024]",
+        ),
+        min_free_space=dict(
+            validator=lambda x: isinstance(x, int) and 20 * MB <= x <= 100 * GB,
+            message="param must meets: Type is int, value range [20 * MB, 100 * GB]",
+        ),
+        auto_flush=dict(
+            validator=lambda x: isinstance(x, int) and x > 0,
+            message="param must meets: Type is int, and must greater than zero",
+        ),
+        similarity_threshold=dict(
+            validator=lambda x: isinstance(x, (float, int)) and 0.0 <= x <= 1.0,
+            message="param must be float or int and value range [0.0, 1.0]",
+        ),
         disable_report=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
         lock=dict(
             validator=lambda x: x is None or validate_lock(x),
-            message="param must be one of None, multiprocessing.Lock(), threading.Lock()")
+            message="param must be one of None, multiprocessing.Lock(), threading.Lock()",
+        ),
     )
-    def __init__(self,
-                 cache_size: int,
-                 eviction_policy: EvictPolicy = EvictPolicy.LRU,
-                 data_save_folder: str = DEFAULT_SAVE_FOLDER,
-                 min_free_space: int = 1 * GB,
-                 auto_flush: int = 20,
-                 similarity_threshold: float = 0.8,
-                 disable_report: bool = False,
-                 lock=None):
+    def __init__(
+        self,
+        cache_size: int,
+        eviction_policy: EvictPolicy = EvictPolicy.LRU,
+        data_save_folder: str = DEFAULT_SAVE_FOLDER,
+        min_free_space: int = 1 * GB,
+        auto_flush: int = 20,
+        similarity_threshold: float = 0.8,
+        disable_report: bool = False,
+        lock=None,
+    ):
         if auto_flush > cache_size:
             raise ValueError(f"auto flush value range is (0, {cache_size}]")
 
@@ -127,27 +142,36 @@ class SimilarityCacheConfig(CacheConfig):
     """
 
     @validate_params(
-        retrieval_top_k=dict(validator=lambda x: isinstance(x, int) and 0 < x <= 1000,
-                             message="param must meets: Type is int, value range (0, 1000]"),
-        clean_size=dict(validator=lambda x: isinstance(x, int) and x > 0,
-                        message="param must meets: Type is int, value greater than 0"),
-        cache_config=dict(validator=lambda x: isinstance(x, str) and x == "sqlite",
-                          message="param must be 'sqlite' now"),
-        vector_config=dict(validator=lambda x: isinstance(x, dict) and validate_sequence(x, max_check_depth=2),
-                           message=DICT_TYPE_CHECK_TIP),
-        emb_config=dict(validator=lambda x: isinstance(x, dict) and validate_sequence(x),
-                        message=DICT_TYPE_CHECK_TIP),
-        similarity_config=dict(validator=lambda x: isinstance(x, dict) and validate_sequence(x),
-                               message=DICT_TYPE_CHECK_TIP),
+        retrieval_top_k=dict(
+            validator=lambda x: isinstance(x, int) and 0 < x <= 1000,
+            message="param must meets: Type is int, value range (0, 1000]",
+        ),
+        clean_size=dict(
+            validator=lambda x: isinstance(x, int) and x > 0,
+            message="param must meets: Type is int, value greater than 0",
+        ),
+        cache_config=dict(
+            validator=lambda x: isinstance(x, str) and x == "sqlite", message="param must be 'sqlite' now"
+        ),
+        vector_config=dict(
+            validator=lambda x: isinstance(x, dict) and validate_sequence(x, max_check_depth=2),
+            message=DICT_TYPE_CHECK_TIP,
+        ),
+        emb_config=dict(validator=lambda x: isinstance(x, dict) and validate_sequence(x), message=DICT_TYPE_CHECK_TIP),
+        similarity_config=dict(
+            validator=lambda x: isinstance(x, dict) and validate_sequence(x), message=DICT_TYPE_CHECK_TIP
+        ),
     )
-    def __init__(self,
-                 vector_config: Dict[str, Any],
-                 cache_config: str,
-                 emb_config: Dict[str, Any],
-                 similarity_config: Dict[str, Any],
-                 retrieval_top_k: int = 1,
-                 clean_size: int = 1,
-                 **kwargs):
+    def __init__(
+        self,
+        vector_config: Dict[str, Any],
+        cache_config: str,
+        emb_config: Dict[str, Any],
+        similarity_config: Dict[str, Any],
+        retrieval_top_k: int = 1,
+        clean_size: int = 1,
+        **kwargs,
+    ):
         super().__init__(**kwargs)
 
         if clean_size > self.cache_size:

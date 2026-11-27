@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 from typing import List
@@ -27,8 +18,17 @@ import numpy as np
 
 from mx_rag.reranker.reranker import Reranker
 from mx_rag.utils import ClientParam
-from mx_rag.utils.common import validate_params, MAX_TOP_K, MAX_QUERY_LENGTH, TEXT_MAX_LEN, \
-    validate_list_str, STR_MAX_LEN, MAX_URL_LENGTH, MAX_BATCH_SIZE, MB
+from mx_rag.utils.common import (
+    validate_params,
+    MAX_TOP_K,
+    MAX_QUERY_LENGTH,
+    TEXT_MAX_LEN,
+    validate_list_str,
+    STR_MAX_LEN,
+    MAX_URL_LENGTH,
+    MAX_BATCH_SIZE,
+    MB,
+)
 from mx_rag.utils.file_check import FileCheckError, PathNotFileException
 from mx_rag.utils.url import RequestUtils
 
@@ -37,12 +37,17 @@ class TEIReranker(Reranker):
     TEXT_MAX_LEN = 1000 * 1000
 
     @validate_params(
-        url=dict(validator=lambda x: isinstance(x, str) and 1 <= len(x) <= MAX_URL_LENGTH,
-                 message=f"param must be str and str length range [1, {MAX_URL_LENGTH}]"),
-        k=dict(validator=lambda x: isinstance(x, int) and 1 <= x <= MAX_TOP_K,
-               message=f"param must be int and value range [1, {MAX_TOP_K}]"),
-        client_param=dict(validator=lambda x: isinstance(x, ClientParam),
-                          message="param must be instance of ClientParam")
+        url=dict(
+            validator=lambda x: isinstance(x, str) and 1 <= len(x) <= MAX_URL_LENGTH,
+            message=f"param must be str and str length range [1, {MAX_URL_LENGTH}]",
+        ),
+        k=dict(
+            validator=lambda x: isinstance(x, int) and 1 <= x <= MAX_TOP_K,
+            message=f"param must be int and value range [1, {MAX_TOP_K}]",
+        ),
+        client_param=dict(
+            validator=lambda x: isinstance(x, ClientParam), message="param must be instance of ClientParam"
+        ),
     )
     def __init__(self, url: str, k: int = 1, client_param=ClientParam()):
         super(TEIReranker, self).__init__(k)
@@ -118,22 +123,24 @@ class TEIReranker(Reranker):
         return self._calculate_score(scores_info, scores_len)
 
     @validate_params(
-        query=dict(validator=lambda x: isinstance(x, str) and 1 <= len(x) <= MB,
-                   message=f"param length range [1, {MB}"),
-        texts=dict(validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, MB]),
-                   message="param must meet: Type is List[str], "
-                           f"list length range [1, {TEXT_MAX_LEN}], str length range [1, f{MB}]"),
-        batch_size=dict(validator=lambda x: isinstance(x, int) and 1 <= x <= MAX_BATCH_SIZE,
-                        message=f"param value range [1, {MAX_BATCH_SIZE}]")
+        query=dict(
+            validator=lambda x: isinstance(x, str) and 1 <= len(x) <= MB, message=f"param length range [1, {MB}"
+        ),
+        texts=dict(
+            validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, MB]),
+            message="param must meet: Type is List[str], "
+            f"list length range [1, {TEXT_MAX_LEN}], str length range [1, f{MB}]",
+        ),
+        batch_size=dict(
+            validator=lambda x: isinstance(x, int) and 1 <= x <= MAX_BATCH_SIZE,
+            message=f"param value range [1, {MAX_BATCH_SIZE}]",
+        ),
     )
-    def rerank(self,
-               query: str,
-               texts: List[str],
-               batch_size: int = 32):
+    def rerank(self, query: str, texts: List[str], batch_size: int = 32):
         texts_len = len(texts)
         result = []
         for start_index in range(0, texts_len, batch_size):
-            texts_batch = texts[start_index: start_index + batch_size]
+            texts_batch = texts[start_index : start_index + batch_size]
 
             request_body = {}
 

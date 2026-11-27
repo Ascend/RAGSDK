@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import asyncio
 import json
@@ -90,13 +82,12 @@ def assemble_completion(request, case):
         "object": "chat.completion",
         "created": int(asyncio.get_event_loop().time()),
         "model": request.model,
-        "choices": [{
-            "index": 0,
-            "message": {"role": "assistant", "content": content},
-            "finish_reason": "stop"
-        }],
-        "usage": {"prompt_tokens": random.randint(10, 100), "completion_tokens": random.randint(10, 200),
-                  "total_tokens": random.randint(20, 300)}
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+        "usage": {
+            "prompt_tokens": random.randint(10, 100),
+            "completion_tokens": random.randint(10, 200),
+            "total_tokens": random.randint(20, 300),
+        },
     }
     if case == "stream":
         results = []
@@ -107,13 +98,14 @@ def assemble_completion(request, case):
                 "object": "chat.completion.chunk",
                 "created": int(asyncio.get_event_loop().time()),
                 "model": request.model,
-                "choices": [{
-                    "index": i,
-                    "delta": {"role": "assistant", "content": content_char},
-                    "finish_reason": reason
-                }],
-                "usage": {"prompt_tokens": random.randint(10, 100), "completion_tokens": random.randint(10, 200),
-                          "total_tokens": random.randint(20, 300)}
+                "choices": [
+                    {"index": i, "delta": {"role": "assistant", "content": content_char}, "finish_reason": reason}
+                ],
+                "usage": {
+                    "prompt_tokens": random.randint(10, 100),
+                    "completion_tokens": random.randint(10, 200),
+                    "total_tokens": random.randint(20, 300),
+                },
             }
             results.append(result)
         return results
@@ -160,17 +152,19 @@ async def embeddings(request: EmbeddingRequest):
         embedding = generate_mock_embedding(text)  # 固定1024维
         tokens = len(text.split())
         total_tokens += tokens
-        data.append({
-            "object": "embedding",
-            "index": idx,
-            "embedding": embedding,
-        })
+        data.append(
+            {
+                "object": "embedding",
+                "index": idx,
+                "embedding": embedding,
+            }
+        )
 
     return {
         "object": "list",
         "data": data,
         "model": request.model,  # 可选参数，不影响使用
-        "usage": {"prompt_tokens": total_tokens, "total_tokens": total_tokens}
+        "usage": {"prompt_tokens": total_tokens, "total_tokens": total_tokens},
     }
 
 
@@ -191,10 +185,12 @@ async def rerank(request: RerankRequest):
     for idx, text in enumerate(texts):
         random.seed(hash(text))
         score = random.uniform(0.0, 1.0)
-        results.append({
-            "index": idx,
-            "score": score,
-        })
+        results.append(
+            {
+                "index": idx,
+                "score": score,
+            }
+        )
     return results
 
 

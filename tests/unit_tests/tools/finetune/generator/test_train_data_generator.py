@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import unittest
@@ -57,12 +49,10 @@ class TestTrainDataGenerator(unittest.TestCase):
         loader_mng.register_loader(loader_class=DocxLoader, file_types=[".docx"])
 
         # 加载文档切分器，使用langchain的
-        loader_mng.register_splitter(splitter_class=RecursiveCharacterTextSplitter,
-                                     file_types=[".docx"],
-                                     splitter_params={"chunk_size": 750,
-                                                      "chunk_overlap": 150,
-                                                      "keep_separator": False
-                                                      }
-                                     )
+        loader_mng.register_splitter(
+            splitter_class=RecursiveCharacterTextSplitter,
+            file_types=[".docx"],
+            splitter_params={"chunk_size": 750, "chunk_overlap": 150, "keep_separator": False},
+        )
         result = self.train_data_generator.generate_origin_document(os.path.join(self.file_path, "files"), loader_mng)
         self.assertNotEqual([], result)

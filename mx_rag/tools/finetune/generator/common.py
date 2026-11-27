@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 from pathlib import Path
@@ -32,8 +24,14 @@ from mx_rag.tools.finetune.dataprocess.generate_qd import generate_qa_embedding_
 from mx_rag.tools.finetune.dataprocess.llm_preferred import llm_preferred
 from mx_rag.tools.finetune.dataprocess.reciprocal_rank_fusion import reciprocal_rank_fusion
 from mx_rag.tools.finetune.dataprocess.reranker_featured import reranker_featured
-from mx_rag.utils.common import validate_list_str, TEXT_MAX_LEN, STR_MAX_LEN, validate_params, MAX_PATH_LENGTH, \
-    CALLABLE_TYPE_CHECK_TIP
+from mx_rag.utils.common import (
+    validate_list_str,
+    TEXT_MAX_LEN,
+    STR_MAX_LEN,
+    validate_params,
+    MAX_PATH_LENGTH,
+    CALLABLE_TYPE_CHECK_TIP,
+)
 from mx_rag.utils.file_check import FileCheck, SecFileCheck
 from mx_rag.utils.file_operate import read_jsonl_from_file, write_jsonl_to_file
 
@@ -44,22 +42,29 @@ SAMPLE_RANGE_MIN = 100
 
 
 class BaseGenerator:
-
-    def __init__(self, llm: Text2TextLLM, dataset_path: str, encrypt_fn: Callable[[str], str] = None,
-                 decrypt_fn: Callable[[str], str] = None):
+    def __init__(
+        self,
+        llm: Text2TextLLM,
+        dataset_path: str,
+        encrypt_fn: Callable[[str], str] = None,
+        decrypt_fn: Callable[[str], str] = None,
+    ):
         self.llm = llm
         self.dataset_path = dataset_path
         self.encrypt_fn = encrypt_fn
         self.decrypt_fn = decrypt_fn
 
     @validate_params(
-        document_path=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_PATH_LENGTH,
-                           message=f"param must be str and str length range (0, {MAX_PATH_LENGTH}]"),
+        document_path=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_PATH_LENGTH,
+            message=f"param must be str and str length range (0, {MAX_PATH_LENGTH}]",
+        ),
         loader_mng=dict(validator=lambda x: isinstance(x, LoaderMng), message="param must be instance of LoaderMng"),
         filter_func=dict(validator=lambda x: x is None or isinstance(x, Callable), message=CALLABLE_TYPE_CHECK_TIP),
     )
-    def generate_origin_document(self, document_path: str, loader_mng: LoaderMng,
-                                 filter_func: Callable[[List[str]], List[str]] = None):
+    def generate_origin_document(
+        self, document_path: str, loader_mng: LoaderMng, filter_func: Callable[[List[str]], List[str]] = None
+    ):
         logger.info("Original document splitting")
         FileCheck.dir_check(document_path)
 
@@ -114,11 +119,7 @@ class BaseGenerator:
 
         return split_doc_list
 
-    def _generate_coarsest_qd_pairs(self,
-                                    split_doc_list: list[str],
-                                    question_number: int,
-                                    prompt: str,
-                                    batch_size):
+    def _generate_coarsest_qd_pairs(self, split_doc_list: list[str], question_number: int, prompt: str, batch_size):
         logger.info("query document pair generation")
 
         query_list = []
@@ -141,7 +142,7 @@ class BaseGenerator:
                 logger.info("qd pairs generate finished, skip the generation process")
             else:
                 logger.info("qd pairs generate not finished, continue to process")
-                remain_doc_list = split_doc_list[(interrupted_index + 1):]
+                remain_doc_list = split_doc_list[(interrupted_index + 1) :]
                 new_query_list, new_doc_list = self._generate_qd_pairs(
                     remain_doc_list, question_number, origin_train_data_path, prompt, batch_size
                 )
@@ -160,8 +161,9 @@ class BaseGenerator:
         logger.info(f'remove duplicate queries len is {len(deduplicate_queries)}')
         return deduplicate_queries, deduplicate_docs
 
-    def _feature_qd_pair(self, query_list: list[str], doc_list: list[str],
-                         reranker: Reranker, featured_percentage: float):
+    def _feature_qd_pair(
+        self, query_list: list[str], doc_list: list[str], reranker: Reranker, featured_percentage: float
+    ):
         """文档精选，使用bm25和reranker共同打分，按比率保留前面的问答对"""
         if not (1 > featured_percentage > 0):
             raise ValueError("featured_percentage must 0 ~ 1 range")
@@ -175,8 +177,10 @@ class BaseGenerator:
         if len(bm25_scores) == 0:
             bm25_scores = bm25_featured(query_list, doc_list)
             # 保存bm25打分的分数
-            datas = [{'query': self._encrypt(query), 'corpus': self._encrypt(doc), 'score': score}
-                     for query, doc, score in zip(query_list, doc_list, bm25_scores)]
+            datas = [
+                {'query': self._encrypt(query), 'corpus': self._encrypt(doc), 'score': score}
+                for query, doc, score in zip(query_list, doc_list, bm25_scores)
+            ]
             write_jsonl_to_file(datas, bm25_scores_path)
         bm25_sorted_indices = sorted(range(len(bm25_scores)), key=lambda i: bm25_scores[i], reverse=True)
         bm25_query_list = [query_list[i] for i in bm25_sorted_indices]
@@ -191,8 +195,10 @@ class BaseGenerator:
         if len(reranker_scores) == 0:
             reranker_scores = reranker_featured(reranker, query_list, doc_list)
             # 保存reranker打分的分数
-            datas = [{'query': self._encrypt(query), 'corpus': self._encrypt(doc), 'score': score}
-                     for query, doc, score in zip(query_list, doc_list, reranker_scores)]
+            datas = [
+                {'query': self._encrypt(query), 'corpus': self._encrypt(doc), 'score': score}
+                for query, doc, score in zip(query_list, doc_list, reranker_scores)
+            ]
             write_jsonl_to_file(datas, reranker_scores_path)
         reranker_sorted_indices = sorted(range(len(reranker_scores)), key=lambda i: reranker_scores[i], reverse=True)
         reranker_query_list = [query_list[i] for i in reranker_sorted_indices]
@@ -212,15 +218,20 @@ class BaseGenerator:
         # 将排序后的元组列表解包并拆解成两个可迭代对象
         sorted_query_list, sorted_doc_list = zip(*sorted_zipped_lists)
 
-        logger.info(f"Select the top {featured_percentage * 100}% data as the featured set based "
-                    f"on the set parameters")
-        featured_query_list = list(sorted_query_list[:round(len(sorted_query_list) * featured_percentage)])
-        featured_doc_list = list(sorted_doc_list[:round(len(sorted_doc_list) * featured_percentage)])
+        logger.info(f"Select the top {featured_percentage * 100}% data as the featured set based on the set parameters")
+        featured_query_list = list(sorted_query_list[: round(len(sorted_query_list) * featured_percentage)])
+        featured_doc_list = list(sorted_doc_list[: round(len(sorted_doc_list) * featured_percentage)])
 
         return featured_query_list, featured_doc_list
 
-    def _prefer_qd_pair(self, featured_query_list: list[str], featured_doc_list: list[str],
-                        llm_threshold_score: float, prompt: str, batch_size: int = 512):
+    def _prefer_qd_pair(
+        self,
+        featured_query_list: list[str],
+        featured_doc_list: list[str],
+        llm_threshold_score: float,
+        prompt: str,
+        batch_size: int = 512,
+    ):
         """大模型精选"""
         if not (1 > llm_threshold_score > 0):
             raise ValueError("featured_percentage must 0 ~ 1 range")
@@ -238,8 +249,8 @@ class BaseGenerator:
                 logger.info("LLM scoring finished, skip the LLM scoring process")
             else:
                 logger.info("LLM scoring not finished, continue to LLM scoring process")
-                remain_query_list = featured_query_list[(interrupted_index + 1):]
-                remain_doc_list = featured_doc_list[(interrupted_index + 1):]
+                remain_query_list = featured_query_list[(interrupted_index + 1) :]
+                remain_doc_list = featured_doc_list[(interrupted_index + 1) :]
                 scores = self._prefer_scoring(remain_query_list, remain_doc_list, llm_scores_path, prompt, batch_size)
                 llm_scores.extend(scores)
         else:
@@ -263,30 +274,29 @@ class BaseGenerator:
         score_list = []
         count = 0
         for i in range(0, len(query_list), batch_size):
-            chunk_query_list = query_list[i:i + batch_size]
-            chunk_doc_list = doc_list[i:i + batch_size]
+            chunk_query_list = query_list[i : i + batch_size]
+            chunk_doc_list = doc_list[i : i + batch_size]
             llm_scores = llm_preferred(self.llm, chunk_query_list, chunk_doc_list, prompt)
             score_list.extend(llm_scores)
-            qd_pair_scores = [{'query': self._encrypt(query), 'corpus': self._encrypt(doc), 'score': score}
-                              for query, doc, score in zip(chunk_query_list, chunk_doc_list, llm_scores)]
+            qd_pair_scores = [
+                {'query': self._encrypt(query), 'corpus': self._encrypt(doc), 'score': score}
+                for query, doc, score in zip(chunk_query_list, chunk_doc_list, llm_scores)
+            ]
             write_jsonl_to_file(qd_pair_scores, llm_scores_path, 'a')
             logger.info(f"The {count + 1}st LLM scoring success")
             count += 1
 
         return score_list
 
-    def _generate_qd_pairs(self,
-                           split_doc_list: list[str],
-                           question_number: int,
-                           origin_train_data_path: str,
-                           prompt: str,
-                           batch_size: int):
+    def _generate_qd_pairs(
+        self, split_doc_list: list[str], question_number: int, origin_train_data_path: str, prompt: str, batch_size: int
+    ):
         logger.info(f"query document pair generation {len(split_doc_list)}")
         query_list = []
         doc_list = []
         count = 0
         for i in range(0, len(split_doc_list), batch_size):
-            chunk_doc_list = split_doc_list[i:i + batch_size]  # 切片获取当前块的数据
+            chunk_doc_list = split_doc_list[i : i + batch_size]  # 切片获取当前块的数据
             doc_queries = generate_qa_embedding_pairs(self.llm, chunk_doc_list, prompt, question_number)
             qd_pairs = []
             for doc, queries in doc_queries.items():
@@ -308,8 +318,10 @@ class BaseGenerator:
             if isinstance(result, str) and 0 < len(result) <= STR_MAX_LEN:
                 return result
             else:
-                raise ValueError(f"callback function {self.encrypt_fn.__name__} returned invalid result. "
-                                 f"Expected: str with length 0 < len <= {STR_MAX_LEN}.")
+                raise ValueError(
+                    f"callback function {self.encrypt_fn.__name__} returned invalid result. "
+                    f"Expected: str with length 0 < len <= {STR_MAX_LEN}."
+                )
         else:
             return text
 
@@ -319,8 +331,10 @@ class BaseGenerator:
             if isinstance(result, str) and 0 < len(result) <= STR_MAX_LEN:
                 return result
             else:
-                raise ValueError(f"callback function {self.decrypt_fn.__name__} returned invalid result. "
-                                 f"Expected: str with length 0 < len <= {STR_MAX_LEN}.")
+                raise ValueError(
+                    f"callback function {self.decrypt_fn.__name__} returned invalid result. "
+                    f"Expected: str with length 0 < len <= {STR_MAX_LEN}."
+                )
 
         else:
             return text

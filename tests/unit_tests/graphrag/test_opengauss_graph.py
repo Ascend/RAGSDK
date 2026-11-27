@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import MagicMock, call, patch
@@ -34,7 +26,7 @@ class TestOpenGaussGraph(unittest.TestCase):
         self.addCleanup(patcher_adapter.stop)
         self.addCleanup(patcher_settings.stop)
         self.mock_adapter = self.mock_adapter_cls.return_value
-        self.mock_adapter.connection = MagicMock() 
+        self.mock_adapter.connection = MagicMock()
         self.age_graph = self.mock_settings_cls.return_value
         self.graph = OpenGaussGraph('test_graph', self.age_graph)
 
@@ -107,10 +99,7 @@ class TestOpenGaussGraph(unittest.TestCase):
         self.mock_adapter.execute_cypher_query.assert_called_once()
 
     def test_get_node_attributes_all_and_key(self):
-        self.mock_adapter.execute_cypher_query.side_effect = [
-            [{"props": {"a": 1}}],
-            [{"value": 2}]
-        ]
+        self.mock_adapter.execute_cypher_query.side_effect = [[{"props": {"a": 1}}], [{"value": 2}]]
         self.assertEqual(self.graph.get_node_attributes("foo"), {"a": 1})
         self.assertEqual(self.graph.get_node_attributes("foo", "bar"), 2)
 
@@ -165,10 +154,7 @@ class TestOpenGaussGraph(unittest.TestCase):
 
     def test_update_edge_attributes_batch_append_false(self):
         self.mock_adapter.execute_cypher_query.reset_mock()
-        updates = [
-            ("foo", "bar", {"a": "1"}),
-            ("baz", "qux", {"a": "2", "b": "3"})
-        ]
+        updates = [("foo", "bar", {"a": "1"}), ("baz", "qux", {"a": "2", "b": "3"})]
         # Patch tqdm to passthrough
         with patch("mx_rag.graphrag.graphs.opengauss_graph.tqdm", lambda x, **k: x):
             self.graph.update_edge_attributes_batch(updates, batch_size=1, append=False)
@@ -184,13 +170,8 @@ class TestOpenGaussGraph(unittest.TestCase):
 
     def test_update_edge_attributes_batch_append_true_merges(self):
         # Simulate get_edge_attributes returning existing values
-        self.graph.get_edge_attributes = MagicMock(side_effect=[
-            {"a": "1,2"}, {"a": "2,3", "b": "x"}
-        ])
-        updates = [
-            ("foo", "bar", {"a": "2,3"}),
-            ("baz", "qux", {"a": "4", "b": "y"})
-        ]
+        self.graph.get_edge_attributes = MagicMock(side_effect=[{"a": "1,2"}, {"a": "2,3", "b": "x"}])
+        updates = [("foo", "bar", {"a": "2,3"}), ("baz", "qux", {"a": "4", "b": "y"})]
         with patch("mx_rag.graphrag.graphs.opengauss_graph.tqdm", lambda x, **k: x):
             self.graph.update_edge_attributes_batch(updates, batch_size=2, append=True)
         self.assertTrue(self.mock_adapter.execute_cypher_query.called)
@@ -198,7 +179,7 @@ class TestOpenGaussGraph(unittest.TestCase):
         cypher = self.mock_adapter.execute_cypher_query.call_args[0][0]
         self.assertIn('a: "1,2,3"', cypher)  # 1,2 + 2,3 => 1,2,3
         self.assertIn('a: "2,3,4"', cypher)  # 2,3 + 4 => 2,3,4
-        self.assertIn('b: "x,y"', cypher)   # x + y => x,y
+        self.assertIn('b: "x,y"', cypher)  # x + y => x,y
 
     def test_update_edge_attributes_batch_handles_empty_old_and_new(self):
         self.graph.get_edge_attributes = MagicMock(return_value={})
@@ -221,7 +202,7 @@ class TestOpenGaussGraph(unittest.TestCase):
         # Mock the adapter's execute_cypher_query method
         self.mock_adapter.execute_cypher_query.return_value = [
             {"label": "node1", "props": {"key1": "value1"}},
-            {"label": "node2", "props": {"key2": "value2"}}
+            {"label": "node2", "props": {"key2": "value2"}},
         ]
 
         # Call the method
@@ -229,15 +210,13 @@ class TestOpenGaussGraph(unittest.TestCase):
 
         # Assertions
         self.mock_adapter.execute_cypher_query.assert_called_once_with(
-            "MATCH (n:Node) RETURN n.text AS label, properties(n) AS props")
+            "MATCH (n:Node) RETURN n.text AS label, properties(n) AS props"
+        )
         self.assertEqual(result, [("node1", {"key1": "value1"}), ("node2", {"key2": "value2"})])
 
     def test_get_nodes_without_data(self):
         # Mock the adapter's execute_cypher_query method
-        self.mock_adapter.execute_cypher_query.return_value = [
-            {"label": "node1"},
-            {"label": "node2"}
-        ]
+        self.mock_adapter.execute_cypher_query.return_value = [{"label": "node1"}, {"label": "node2"}]
 
         # Call the method
         result = self.graph.get_nodes(with_data=False)
@@ -250,7 +229,7 @@ class TestOpenGaussGraph(unittest.TestCase):
         # Mock the adapter's execute_cypher_query method
         self.mock_adapter.execute_cypher_query.return_value = [
             {"props": {"text": "node1"}},
-            {"props": {"text": "node2"}}
+            {"props": {"text": "node2"}},
         ]
 
         # Call the method
@@ -258,14 +237,15 @@ class TestOpenGaussGraph(unittest.TestCase):
 
         # Assertions
         self.mock_adapter.execute_cypher_query.assert_called_once_with(
-            "MATCH (n:Node) WHERE n.key = 'value' RETURN properties(n) AS props")
+            "MATCH (n:Node) WHERE n.key = 'value' RETURN properties(n) AS props"
+        )
         self.assertEqual(result, ["node1", "node2"])
 
     def test_get_nodes_containing_attribute_value(self):
         # Mock the adapter's execute_cypher_query method
         self.mock_adapter.execute_cypher_query.return_value = [
             {"props": {"text": "node1"}},
-            {"props": {"text": "node2"}}
+            {"props": {"text": "node2"}},
         ]
 
         # Call the method
@@ -435,13 +415,7 @@ class TestOpenGaussGraph(unittest.TestCase):
 
     def test_get_edges_with_data(self):
         self.mock_adapter.execute_cypher_query.return_value = [
-            {
-                "source": "node1",
-                "target": "node2",
-                "start_id": "id1",
-                "end_id": "id2",
-                "props": {"key1": "value1"}
-            }
+            {"source": "node1", "target": "node2", "start_id": "id1", "end_id": "id2", "props": {"key1": "value1"}}
         ]
         result = self.graph.get_edges(with_data=True)
         self.mock_adapter.execute_cypher_query.assert_called_once()
@@ -449,12 +423,7 @@ class TestOpenGaussGraph(unittest.TestCase):
 
     def test_get_edges_without_data(self):
         self.mock_adapter.execute_cypher_query.return_value = [
-            {
-                "source": "node1",
-                "target": "node2",
-                "start_id": "id1",
-                "end_id": "id2"
-            }
+            {"source": "node1", "target": "node2", "start_id": "id1", "end_id": "id2"}
         ]
         result = self.graph.get_edges(with_data=False)
         self.mock_adapter.execute_cypher_query.assert_called_once()
@@ -463,7 +432,7 @@ class TestOpenGaussGraph(unittest.TestCase):
     def test_get_edge_attribute_values(self):
         self.mock_adapter.execute_cypher_query.return_value = [
             {'props': {'key1': 'value1'}},
-            {'props': {'key1': 'value2'}}
+            {'props': {'key1': 'value2'}},
         ]
         result = self.graph.get_edge_attribute_values('key1')
         self.mock_adapter.execute_cypher_query.assert_called_once()
@@ -550,10 +519,12 @@ class TestOpenGaussGraph(unittest.TestCase):
         self.assertEqual(self.graph._create_relation_indexes.call_count, 2)
 
     def test_create_index_for_node(self):
-        self.graph._get_node_index_definitions = MagicMock(return_value=[
-            ("index1", "CREATE INDEX index1 ON Node(id);", False),
-            ("index2", "CREATE INDEX index2 ON Node(properties);", True)
-        ])
+        self.graph._get_node_index_definitions = MagicMock(
+            return_value=[
+                ("index1", "CREATE INDEX index1 ON Node(id);", False),
+                ("index2", "CREATE INDEX index2 ON Node(properties);", True),
+            ]
+        )
         self.graph._create_single_node_index = MagicMock(return_value=True)
         self.graph.create_index_for_node()
         self.graph._create_single_node_index.assert_any_call("CREATE INDEX index1 ON Node(id);", False, "index1")
@@ -573,7 +544,7 @@ class TestOpenGaussGraph(unittest.TestCase):
     def test_subgraph(self):
         self.mock_adapter.execute_cypher_query.return_value = [
             {'source': 'A', 'relation': 'KNOWS', 'target': 'B'},
-            {'source': 'B', 'relation': 'FRIENDS', 'target': 'C'}
+            {'source': 'B', 'relation': 'FRIENDS', 'target': 'C'},
         ]
         result = self.graph.subgraph(['A', 'B'], depth=2)
         self.mock_adapter.execute_cypher_query.assert_called_once()
@@ -671,7 +642,6 @@ class TestOpenGaussGraph(unittest.TestCase):
         self.mock_adapter.connection.rollback.assert_called_once()
         self.mock_adapter.connection.commit.assert_not_called()
 
-
     def test_generate_safe_index_prefix(self):
         prefix = self.graph._generate_safe_index_prefix("relation-name")
         self.assertTrue(prefix.startswith("relation_name_"))
@@ -736,7 +706,7 @@ class TestOpenGaussGraph(unittest.TestCase):
         self.graph.get_nodes = MagicMock(return_value=["node1", "node2"])
         self.mock_adapter.execute_cypher_query.side_effect = [
             [{"label": "node2"}],  # node1 is connected to node2
-            []  # node2 has no additional connections
+            [],  # node2 has no additional connections
         ]
 
         # Call the method

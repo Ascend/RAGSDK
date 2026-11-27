@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import shutil
@@ -57,8 +49,7 @@ class MyTestCase(unittest.TestCase):
         logger.info("create emb done")
         logger.info("set_device done")
         os.system = MagicMock(return_value=0)
-        index = MindFAISS(x_dim=1024, devs=[0],
-                          load_local_index="./faiss.index")
+        index = MindFAISS(x_dim=1024, devs=[0], load_local_index="./faiss.index")
         knowledge_store = KnowledgeStore(MyTestCase.sql_db_file)
         knowledge_store.add_knowledge(knowledge_name='test', user_id='Default')
         knowledge_db = KnowledgeDB(knowledge_store, db, index, "test", white_paths=["/home"], user_id='Default')
@@ -85,8 +76,7 @@ class MyTestCase(unittest.TestCase):
         shutil.disk_usage = MagicMock(return_value=(1, 1, 1000 * 1024 * 1024))
         db = SQLiteDocstore(MyTestCase.sql_db_file)
         os.system = MagicMock(return_value=0)
-        vector_store = MindFAISS(x_dim=1024, devs=[0],
-                                 load_local_index="./faiss.index")
+        vector_store = MindFAISS(x_dim=1024, devs=[0], load_local_index="./faiss.index")
 
         r = MultiQueryRetriever(llm=mind_llm, vector_store=vector_store, document_store=db, embed_func=embed_func)
 
@@ -107,8 +97,7 @@ class MyTestCase(unittest.TestCase):
         get_relevant_documents_mock.return_value = [Document(page_content="this is a test", metadata={})]
         db = SQLiteDocstore(MyTestCase.sql_db_file)
         os.system = MagicMock(return_value=0)
-        vector_store = MindFAISS(x_dim=1024, devs=[0],
-                                 load_local_index="./faiss.index")
+        vector_store = MindFAISS(x_dim=1024, devs=[0], load_local_index="./faiss.index")
 
         r = MultiQueryRetriever(llm=mind_llm, vector_store=vector_store, document_store=db, embed_func=embed_func, k=10)
         doc = r.invoke("what is test?")

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import os
@@ -26,8 +18,7 @@ import unittest
 from loguru import logger
 from pymilvus import MilvusClient
 
-from mx_rag.cache import (CacheConfig, EvictPolicy, MxRAGCache,
-                          SimilarityCacheConfig)
+from mx_rag.cache import CacheConfig, EvictPolicy, MxRAGCache, SimilarityCacheConfig
 
 
 class TestSimilarityCacheDemo(unittest.TestCase):
@@ -43,9 +34,7 @@ class TestSimilarityCacheDemo(unittest.TestCase):
         client = MilvusClient(milvus_url, server_name="localhost")
         dev_id = 0
         cache_config = CacheConfig(
-            cache_size=100,
-            eviction_policy=EvictPolicy.LRU,
-            data_save_folder=self.path_to_cache_save_folder
+            cache_size=100, eviction_policy=EvictPolicy.LRU, data_save_folder=self.path_to_cache_save_folder
         )
         cache = MxRAGCache("memory_cache", cache_config)
         # 检查cache实例是否初始化成功
@@ -58,19 +47,19 @@ class TestSimilarityCacheDemo(unittest.TestCase):
                 "vector_type": "milvus_db",
                 "x_dim": dim,
                 "collection_name": "mxrag_cache",  # milvus db的标签
-                "param": None
+                "param": None,
             },
             cache_config="sqlite",
             emb_config={
                 "embedding_type": "local_text_embedding",
                 "x_dim": dim,
                 "model_path": "/home/data/bge-large-zh-v1.5",  # emb 模型路径
-                "dev_id": 0
+                "dev_id": 0,
             },
             similarity_config={
                 "similarity_type": "local_reranker",
                 "model_path": "/home/data/bge-reranker-large",  # reranker 模型路径
-                "dev_id": 0
+                "dev_id": 0,
             },
             retrieval_top_k=1,
             cache_size=100,
@@ -78,7 +67,7 @@ class TestSimilarityCacheDemo(unittest.TestCase):
             similarity_threshold=0.70,
             data_save_folder=self.path_to_cache_save_folder,
             disable_report=True,
-            eviction_policy=EvictPolicy.FIFO
+            eviction_policy=EvictPolicy.FIFO,
         )
         # cache 初始化
         similarity_cache = MxRAGCache("similarity_cache", similarity_config)

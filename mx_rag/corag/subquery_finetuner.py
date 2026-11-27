@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2026 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2026 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Dict, List, Any, Optional, Union
 from dataclasses import dataclass, field
@@ -37,7 +29,7 @@ from loguru import logger
 class _ChainOfRagCollator:
     """
     数据整理器类，用于处理Chain-of-RAG的训练数据
-    
+
     私有类，仅用于内部数据处理
     """
 
@@ -48,7 +40,7 @@ class _ChainOfRagCollator:
     ):
         """
         初始化ChainOfRagCollator
-        
+
         Args:
             tokenizer: 分词器
             max_len: 最大序列长度
@@ -56,14 +48,14 @@ class _ChainOfRagCollator:
         self.tokenizer = tokenizer
         self.max_len = max_len
         logger.info(f"Initialized ChainOfRagCollator with max_len: {max_len}")
-    
+
     def __call__(self, features: List[Dict[str, Any]]) -> Dict[str, Tensor]:
         """
         处理输入特征，返回整理后的数据
-        
+
         Args:
             features: 输入特征列表
-            
+
         Returns:
             整理后的数据字典
         """
@@ -90,7 +82,7 @@ class _ChainOfRagCollator:
 
                 part_ids = header_ids + content_ids + footer_ids
                 input_ids.extend(part_ids)
-                
+
                 if role == "assistant":
                     part_labels = [-100] * len(header_ids) + content_ids + footer_ids
                 else:
@@ -99,8 +91,8 @@ class _ChainOfRagCollator:
 
             if len(input_ids) > self.max_len:
                 logger.debug(f"Truncating input from {len(input_ids)} to {self.max_len} tokens")
-                input_ids = input_ids[:self.max_len]
-                labels = labels[:self.max_len]
+                input_ids = input_ids[: self.max_len]
+                labels = labels[: self.max_len]
 
             attention_mask = [1] * len(input_ids)
 
@@ -112,7 +104,7 @@ class _ChainOfRagCollator:
             {"input_ids": input_ids_list, "attention_mask": attention_mask_list},
             padding=True,
             max_length=self.max_len,
-            return_tensors="pt"
+            return_tensors="pt",
         )
 
         max_batch_len = padded["input_ids"].shape[1]
@@ -130,26 +122,22 @@ class FineTuneArguments:
     """
     模型微调参数类，用于配置模型微调相关参数
     """
-    
+
     model_name_or_path: str = field(
         default="Qwen/Qwen2.5-7B-Instruct",
-        metadata={"help": "Path to pretrained model or model identifier from huggingface.co/models"}
+        metadata={"help": "Path to pretrained model or model identifier from huggingface.co/models"},
     )
     train_file: Optional[str] = field(
-        default="data/aligned_train.jsonl",
-        metadata={"help": "The input training data file (a jsonl file)."}
+        default="data/aligned_train.jsonl", metadata={"help": "The input training data file (a jsonl file)."}
     )
-    max_len: int = field(
-        default=2048,
-        metadata={"help": "The maximum total input sequence length after tokenization."}
-    )
+    max_len: int = field(default=2048, metadata={"help": "The maximum total input sequence length after tokenization."})
 
 
 class SubqueryFineTuner:
     """
     子查询微调器类，用于微调模型以优化子查询生成，使用前需要调用torch.npu.set_device设置NPU设备
     """
-    
+
     def __init__(
         self,
         finetune_args: FineTuneArguments,
@@ -157,7 +145,7 @@ class SubqueryFineTuner:
     ):
         """
         初始化SubqueryFineTuner
-        
+
         Args:
             finetune_args: 模型微调参数
             train_args: 训练参数
@@ -169,7 +157,7 @@ class SubqueryFineTuner:
         self.collator: Optional[_ChainOfRagCollator] = None
         self.trainer: Optional[Trainer] = None
         logger.info(f"Initialized SubqueryFineTuner with model: {finetune_args.model_name_or_path}")
-    
+
     def _prepare_model_and_tokenizer(self):
         """
         准备模型和分词器
@@ -177,13 +165,10 @@ class SubqueryFineTuner:
         logger.info(f"Loading model from: {self.finetune_args.model_name_or_path}")
         try:
             self.model = AutoModelForCausalLM.from_pretrained(
-                self.finetune_args.model_name_or_path,
-                local_files_only=True
+                self.finetune_args.model_name_or_path, local_files_only=True
             )
             self.tokenizer = AutoTokenizer.from_pretrained(
-                self.finetune_args.model_name_or_path,
-                pad_token='</s>',
-                local_files_only=True
+                self.finetune_args.model_name_or_path, pad_token='</s>', local_files_only=True
             )
             if self.tokenizer.pad_token is None:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -196,7 +181,7 @@ class SubqueryFineTuner:
     def _prepare_datasets(self) -> Dataset:
         """
         准备数据集
-        
+
         Returns:
             训练数据集
         """
@@ -215,7 +200,7 @@ class SubqueryFineTuner:
     def _initialize_trainer(self, train_dataset: Dataset):
         """
         初始化训练器
-        
+
         Args:
             train_dataset: 训练数据集
         """
@@ -242,12 +227,12 @@ class SubqueryFineTuner:
             self._prepare_model_and_tokenizer()
             train_dataset = self._prepare_datasets()
             self._initialize_trainer(train_dataset)
-            
-            if(self.train_args.do_train):
+
+            if self.train_args.do_train:
                 logger.info("Beginning model training")
                 self.trainer.train()
                 logger.info("Training completed")
-                
+
                 logger.info(f"Saving model to: {self.train_args.output_dir}")
                 self.trainer.save_model(output_dir=self.train_args.output_dir)
                 self.tokenizer.save_pretrained(self.train_args.output_dir)

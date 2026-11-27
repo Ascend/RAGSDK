@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import patch, MagicMock
@@ -30,10 +22,8 @@ from mx_rag.graphrag.graphs.graph_util import OpenGaussAGEAdapter, CypherQueryBu
 class TestOpenGaussAGEAdapter(unittest.TestCase):
     def setUp(self):
         # Patch only the __init__ of openGaussAGEGraph and OpenGaussSettings
-        patcher_graph_init = patch(
-            'mx_rag.graphrag.graphs.graph_util.openGaussAGEGraph.__init__', return_value=None)
-        patcher_settings = patch(
-            'mx_rag.graphrag.graphs.graph_util.OpenGaussSettings', autospec=True)
+        patcher_graph_init = patch('mx_rag.graphrag.graphs.graph_util.openGaussAGEGraph.__init__', return_value=None)
+        patcher_settings = patch('mx_rag.graphrag.graphs.graph_util.OpenGaussSettings', autospec=True)
         self.mock_graph_init = patcher_graph_init.start()
         self.mock_settings = patcher_settings.start()
         self.addCleanup(patcher_graph_init.stop)
@@ -118,8 +108,7 @@ class TestCypherQueryBuilder(unittest.TestCase):
     def test_set_node_attribute_append(self):
         result = CypherQueryBuilder.set_node_attribute("label", "foo", "bar", append=True)
         self.assertIn(
-            "WITH n, CASE WHEN coalesce(n.foo, '') = '' THEN 'bar' else n.foo + ',' + 'bar' END AS new_value",
-            result
+            "WITH n, CASE WHEN coalesce(n.foo, '') = '' THEN 'bar' else n.foo + ',' + 'bar' END AS new_value", result
         )
         self.assertIn("SET n.foo = new_value", result)
 
@@ -167,7 +156,7 @@ class TestCypherQueryBuilder(unittest.TestCase):
         result = CypherQueryBuilder.match_edges(True)
         self.assertIn(
             "RETURN a.text AS source, b.text AS target, a.id AS start_id, b.id AS end_id, properties(r) AS props",
-            result
+            result,
         )
 
     def test_match_edges_without_data(self):
@@ -367,10 +356,7 @@ class TestCypherQueryBuilderInjectionProtection:
 
     def test_merge_edge_relation_injection_protection(self):
         """Test that merge_edge validates relation names."""
-        attributes = {
-            "relation": "'}}) DETACH DELETE (a) //'",
-            "weight": 1.0
-        }
+        attributes = {"relation": "'}}) DETACH DELETE (a) //'", "weight": 1.0}
         query = CypherQueryBuilder.merge_edge("source", "target", attributes)
         assert "'\\'}}\\\\) DETACH DELETE \\\\(a\\\\) //\\''" in query
 
@@ -441,8 +427,7 @@ class TestCypherQueryBuilderInjectionProtection:
         predecessors_query = CypherQueryBuilder.predecessors(malicious_label)
 
         # All should have escaped labels
-        for query in [in_deg_query, out_deg_query, neighbors_query,
-                      successors_query, predecessors_query]:
+        for query in [in_deg_query, out_deg_query, neighbors_query, successors_query, predecessors_query]:
             assert "\\'" in query or "\\)" in query
 
 
@@ -451,10 +436,7 @@ class TestComplexInjectionScenarios:
 
     def test_nested_quotes_in_dict_values(self):
         """Test that nested quotes in dictionary values are escaped."""
-        attributes = {
-            "name": "test'value",
-            "description": "complex'nested\"quotes"
-        }
+        attributes = {"name": "test'value", "description": "complex'nested\"quotes"}
         result = cypher_value(attributes)
         # Should have proper escaping
         assert "\\'" in result

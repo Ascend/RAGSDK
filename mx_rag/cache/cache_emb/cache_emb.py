@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 """
 MXRAGCache 的embedding 适配器类
 """
+
 from typing import List, Union
 
 from langchain_core.embeddings import Embeddings
@@ -42,11 +35,15 @@ class CacheEmb(BaseEmbedding):
     """
 
     @validate_params(
-        emb_obj=dict(validator=lambda x: isinstance(x, Embeddings) or x is None,
-                     message="param must be instance of Embeddings or None"),
-        x_dim=dict(validator=lambda x: isinstance(x, int) and 0 <= x <= MAX_VEC_DIM,
-                   message="param must be int and value range [0, 1024 * 1024]"),
-        skip_emb=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP)
+        emb_obj=dict(
+            validator=lambda x: isinstance(x, Embeddings) or x is None,
+            message="param must be instance of Embeddings or None",
+        ),
+        x_dim=dict(
+            validator=lambda x: isinstance(x, int) and 0 <= x <= MAX_VEC_DIM,
+            message="param must be int and value range [0, 1024 * 1024]",
+        ),
+        skip_emb=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
     )
     def __init__(self, emb_obj: Embeddings = None, x_dim: int = 0, skip_emb: bool = False):
         self.emb_obj = emb_obj

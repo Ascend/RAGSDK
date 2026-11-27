@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import io
 import os
@@ -30,8 +22,14 @@ from PIL import Image
 
 from mx_rag.llm import Img2TextLLM
 from mx_rag.utils import file_check
-from mx_rag.utils.common import validate_params, STR_TYPE_CHECK_TIP_1024, MAX_IMAGE_PIXELS, MIN_IMAGE_WIDTH, \
-    MIN_IMAGE_HEIGHT, MAX_BASE64_SIZE
+from mx_rag.utils.common import (
+    validate_params,
+    STR_TYPE_CHECK_TIP_1024,
+    MAX_IMAGE_PIXELS,
+    MIN_IMAGE_WIDTH,
+    MIN_IMAGE_HEIGHT,
+    MAX_BASE64_SIZE,
+)
 
 
 class BaseLoader(ABC):
@@ -55,21 +53,27 @@ class BaseLoader(ABC):
                 # 检查点1：检查文件个数，文件个数大于预期值时上报异常退出
                 file_count = len(zip_ref.infolist())
                 if file_count >= self.MAX_FILE_CNT * self.multi_size:
-                    logger.error(f'zip file ({self.file_path}) contains {file_count} files, exceed '
-                                 f'the limit of {self.MAX_FILE_CNT * self.multi_size}')
+                    logger.error(
+                        f'zip file ({self.file_path}) contains {file_count} files, exceed '
+                        f'the limit of {self.MAX_FILE_CNT * self.multi_size}'
+                    )
                     return True
                 # 检查点2：检查第一层解压文件总大小，总大小超过设定的上限值
                 total_uncompressed_size = sum(zinfo.file_size for zinfo in zip_ref.infolist())
                 if total_uncompressed_size > self.MAX_SIZE * self.multi_size:
-                    logger.error(f"zip file '{self.file_path}' uncompressed size is {total_uncompressed_size} bytes"
-                                 f"exceeds the limit of {self.MAX_SIZE * self.multi_size} bytes, Potential ZIP bomb")
+                    logger.error(
+                        f"zip file '{self.file_path}' uncompressed size is {total_uncompressed_size} bytes"
+                        f"exceeds the limit of {self.MAX_SIZE * self.multi_size} bytes, Potential ZIP bomb"
+                    )
                     return True
 
                 # 检查点3：检查第一层解压文件总大小，磁盘剩余空间-文件总大小<200M
                 remain_size = psutil.disk_usage(os.getcwd()).free
                 if remain_size - total_uncompressed_size < self.MAX_SIZE * 2:
-                    logger.error(f'zip file ({self.file_path}) uncompressed size is {total_uncompressed_size} bytes'
-                                 f' only {remain_size} bytes of disk space available')
+                    logger.error(
+                        f'zip file ({self.file_path}) uncompressed size is {total_uncompressed_size} bytes'
+                        f' only {remain_size} bytes of disk space available'
+                    )
                     return True
 
             return False
@@ -107,9 +111,12 @@ class BaseLoader(ABC):
             logger.warning(f"Failed to verify image size: {err}")
             return False
 
-    def _convert_to_base64(self, image_data,
-                           max_base64_size=MAX_BASE64_SIZE,  # base64最大长度
-                           max_iterations=10):
+    def _convert_to_base64(
+        self,
+        image_data,
+        max_base64_size=MAX_BASE64_SIZE,  # base64最大长度
+        max_iterations=10,
+    ):
         """
         将图片转为Base64编码，并控制大小不超过 max_base64_size。
         - 如果原始数据直接符合要求，直接返回；

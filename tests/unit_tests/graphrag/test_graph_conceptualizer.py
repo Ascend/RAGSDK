@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import Mock, patch
@@ -154,9 +146,10 @@ class TestGraphConceptualizer(unittest.TestCase):
 
     def test_conceptualize_entity(self):
         """Test the _conceptualize_entity method."""
+
         def get_edge_attributes_mock(src, tgt, attr):
             return f"{src} -> {tgt}"
-            
+
         conceptualizer = GraphConceptualizer(
             llm=self.mock_llm,
             graph=self.mock_graph,
@@ -216,9 +209,7 @@ class TestGraphConceptualizer(unittest.TestCase):
 
         result = extract_event_nodes(mock_graph)
 
-        mock_graph.get_nodes_by_attribute.assert_called_once_with(
-            key="type", value="event"
-        )
+        mock_graph.get_nodes_by_attribute.assert_called_once_with(key="type", value="event")
         self.assertEqual(result, ["event1", "event2"])
 
     def test_extract_entity_nodes(self):
@@ -228,9 +219,7 @@ class TestGraphConceptualizer(unittest.TestCase):
 
         result = extract_entity_nodes(mock_graph)
 
-        mock_graph.get_nodes_by_attribute.assert_called_once_with(
-            key="type", value="entity"
-        )
+        mock_graph.get_nodes_by_attribute.assert_called_once_with(key="type", value="entity")
         self.assertEqual(result, ["entity1", "entity2"])
 
     def test_extract_relation_edges(self):
@@ -262,18 +251,14 @@ class TestGraphConceptualizer(unittest.TestCase):
             )
         )
         self.assertTrue(
-            _check_conceptualizer_prompts(
-                {"event": "a" * 1000, "entity": "a" * 1000, "relation": "a" * 1000}
-            )
+            _check_conceptualizer_prompts({"event": "a" * 1000, "entity": "a" * 1000, "relation": "a" * 1000})
         )  # Within limit
 
     def test_check_conceptualizer_prompt_invalid(self):
         """Test _check_conceptualizer_prompt with invalid inputs."""
         from mx_rag.utils.common import MAX_PROMPT_LENGTH
 
-        self.assertFalse(
-            _check_conceptualizer_prompts({"event": "", "entity": "", "relation": ""})
-        )  # Empty string
+        self.assertFalse(_check_conceptualizer_prompts({"event": "", "entity": "", "relation": ""}))  # Empty string
         self.assertFalse(
             _check_conceptualizer_prompts(
                 {
@@ -283,15 +268,9 @@ class TestGraphConceptualizer(unittest.TestCase):
                 }
             )
         )  # Too long
+        self.assertFalse(_check_conceptualizer_prompts({"event": 123, "entity": 123, "relation": 123}))  # Not a string
         self.assertFalse(
-            _check_conceptualizer_prompts(
-                {"event": 123, "entity": 123, "relation": 123}
-            )
-        )  # Not a string
-        self.assertFalse(
-            _check_conceptualizer_prompts(
-                {"event": ["list"], "entity": ["list"], "relation": ["list"]}
-            )
+            _check_conceptualizer_prompts({"event": ["list"], "entity": ["list"], "relation": ["list"]})
         )  # Not a string
 
     def test_parameter_validation_invalid_llm(self):

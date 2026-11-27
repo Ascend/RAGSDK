@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import unittest
@@ -37,12 +29,8 @@ RESPONSE = {
     'object': 'chat.completion',
     'created': 1716561049,
     'model': 'llama2-7b-hf',
-    'choices': [{
-        'index': 0,
-        'message': {'role': 'assistant',
-                    'content': "测试图像描述"},
-        'finish_reason': 'stop'}],
-    'usage': {'prompt_tokens': 46, 'completion_tokens': 78, 'total_tokens': 124}
+    'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': "测试图像描述"}, 'finish_reason': 'stop'}],
+    'usage': {'prompt_tokens': 46, 'completion_tokens': 78, 'total_tokens': 124},
 }
 
 
@@ -81,22 +69,22 @@ class TestImg2TextLLM(unittest.TestCase):
             base_url=self.base_url,
             model_name=self.model_name,
             llm_config=self.llm_config,
-            client_param=self.client_param
+            client_param=self.client_param,
         )
 
     @patch("urllib3.PoolManager.request")
     def test_chat_success(self, mock_request_utils):
         # 模拟成功的 HTTP 请求
         RESPONSE['choices'][0]['finish_reason'] = "stop"
-        mock_request_utils.return_value = MockResponse(RESPONSE, {
-            "Content-Type": "application/json",
-            "Content-Length": 200
-        }, 200)
+        mock_request_utils.return_value = MockResponse(
+            RESPONSE, {"Content-Type": "application/json", "Content-Length": 200}, 200
+        )
 
         # 测试输入
         image_url = {
             "url": "data:image/jpeg;base64,"
-                   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        }
 
         # 调用 chat 方法
         result = self.img2text.chat(image_url=image_url)
@@ -107,10 +95,9 @@ class TestImg2TextLLM(unittest.TestCase):
     @patch("urllib3.PoolManager.request")
     def test_chat_failure(self, mock_request_utils):
         # 模拟失败的 HTTP 请求
-        mock_request_utils.return_value = MockResponse(RESPONSE, {
-            "Content-Type": "application/json",
-            "Content-Length": 200
-        }, 400)
+        mock_request_utils.return_value = MockResponse(
+            RESPONSE, {"Content-Type": "application/json", "Content-Length": 200}, 400
+        )
 
         # 测试输入
         image_url = {"url": "data:image/jpeg;base64,iVBORw0K"}
@@ -134,7 +121,7 @@ class TestImg2TextLLM(unittest.TestCase):
                 model_name=self.model_name,
                 llm_config=self.llm_config,
                 client_param=self.client_param,
-                prompt=""
+                prompt="",
             )
             image_url = {"url": "data:image/jpeg;base64,base64_string"}
             img2text.chat(image_url=image_url)
@@ -143,7 +130,8 @@ class TestImg2TextLLM(unittest.TestCase):
         # 测试有效的 image_url
         image_url = {
             "url": "data:image/jpeg;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfF"
-                   "cSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}
+            "cSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+        }
         self.assertTrue(_check_image_url(image_url))
 
     def test_check_image_url_invalid(self):
@@ -151,7 +139,7 @@ class TestImg2TextLLM(unittest.TestCase):
         invalid_urls = [
             {},  # 空字典
             {"url": 123},  # url 不是字符串
-            {"key": "value"}  # 不包含 url 键
+            {"key": "value"},  # 不包含 url 键
         ]
         for url in invalid_urls:
             self.assertFalse(_check_image_url(url))

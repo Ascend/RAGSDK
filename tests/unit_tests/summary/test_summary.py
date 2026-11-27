@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import patch
@@ -43,7 +35,7 @@ class TestSummary(unittest.TestCase):
         pass
 
     def mock_summary(self, text: str, prompt: PromptTemplate) -> str:
-        return text[0:len(text) - 1]
+        return text[0 : len(text) - 1]
 
     def test_summarize_none_str(self):
         su = Summary(llm=self.llm)
@@ -78,8 +70,9 @@ class TestSummary(unittest.TestCase):
         res = su._split_summary_by_threshold(["aaa", "2" * 1020, "2c3", "ddd", "67"], merge_threshold=1024)
         self.assertSequenceEqual(res, [(0, 1), (2, 4)])
 
-        res = su._split_summary_by_threshold(["11" * 1024, "22" * 1024, "111111" * 1024, "33", "33"],
-                                             merge_threshold=1024)
+        res = su._split_summary_by_threshold(
+            ["11" * 1024, "22" * 1024, "111111" * 1024, "33", "33"], merge_threshold=1024
+        )
         self.assertSequenceEqual(res, [(0, 0), (1, 1), (2, 2), (3, 4)])
 
         res = su._split_summary_by_threshold(["11111" * 1024, "33", "33"], merge_threshold=1024)

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from pathlib import Path
 from typing import Callable, List, Union
@@ -27,8 +19,16 @@ from mx_rag.document import LoaderMng
 from mx_rag.document.loader import BaseLoader
 from mx_rag.knowledge.base_knowledge import KnowledgeBase
 from mx_rag.knowledge.knowledge import KnowledgeDB
-from mx_rag.utils.common import validate_params, BOOL_TYPE_CHECK_TIP, CALLABLE_TYPE_CHECK_TIP, NO_SPLIT_FILE_TYPE, \
-    FILE_COUNT_MAX, STR_TYPE_CHECK_TIP_1024, check_embed_func, EMBED_FUNC_TIP
+from mx_rag.utils.common import (
+    validate_params,
+    BOOL_TYPE_CHECK_TIP,
+    CALLABLE_TYPE_CHECK_TIP,
+    NO_SPLIT_FILE_TYPE,
+    FILE_COUNT_MAX,
+    STR_TYPE_CHECK_TIP_1024,
+    check_embed_func,
+    EMBED_FUNC_TIP,
+)
 from mx_rag.utils.file_check import SecFileCheck, FileCheck
 
 
@@ -40,14 +40,14 @@ class FileHandlerError(Exception):
     knowledge=dict(validator=lambda x: isinstance(x, KnowledgeDB), message="param must be instance of KnowledgeDB"),
     loader_mng=dict(validator=lambda x: isinstance(x, LoaderMng), message="param must be instance of LoaderMng"),
     embed_func=dict(validator=lambda x: check_embed_func(x), message=EMBED_FUNC_TIP),
-    force=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP)
+    force=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
 )
 def upload_files(
-        knowledge: KnowledgeDB,
-        files: List[str],
-        loader_mng: LoaderMng,
-        embed_func: Union[Callable, dict],
-        force: bool = False
+    knowledge: KnowledgeDB,
+    files: List[str],
+    loader_mng: LoaderMng,
+    embed_func: Union[Callable, dict],
+    force: bool = False,
 ):
     """上传单个文档，不支持的文件类型会抛出异常，如果文档重复，可选择强制覆盖"""
     if len(files) > knowledge.max_file_count:
@@ -132,15 +132,17 @@ class FilesLoadInfo:
         loader_mng=dict(validator=lambda x: isinstance(x, LoaderMng), message="param must be instance of LoaderMng"),
         embed_func=dict(validator=lambda x: isinstance(x, Callable), message=CALLABLE_TYPE_CHECK_TIP),
         force=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
-        load_image=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP)
+        load_image=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
     )
-    def __init__(self,
-                 knowledge: KnowledgeDB,
-                 dir_path: str,
-                 loader_mng: LoaderMng,
-                 embed_func: Callable[[List[str]], List[List[float]]],
-                 force: bool = False,
-                 load_image: bool = False):
+    def __init__(
+        self,
+        knowledge: KnowledgeDB,
+        dir_path: str,
+        loader_mng: LoaderMng,
+        embed_func: Callable[[List[str]], List[List[float]]],
+        force: bool = False,
+        load_image: bool = False,
+    ):
         self.knowledge = knowledge
         self.dir_path = dir_path
         self.loader_mng = loader_mng
@@ -150,8 +152,7 @@ class FilesLoadInfo:
 
 
 @validate_params(
-    params=dict(validator=lambda x: isinstance(x, FilesLoadInfo),
-                message="param must be instance of FilesLoadInfo")
+    params=dict(validator=lambda x: isinstance(x, FilesLoadInfo), message="param must be instance of FilesLoadInfo")
 )
 def upload_dir(params: FilesLoadInfo):
     knowledge = params.knowledge
@@ -182,16 +183,19 @@ def upload_dir(params: FilesLoadInfo):
     unsupported_files = []
     for file in Path(dir_path).glob("*"):
         if count >= knowledge.max_file_count:
-            raise FileHandlerError(f'The number of files in the {dir_path} must less than'
-                                   f' {knowledge.max_file_count}, upload dir failed')
+            raise FileHandlerError(
+                f'The number of files in the {dir_path} must less than {knowledge.max_file_count}, upload dir failed'
+            )
         if file.suffix in support_file_type:
             files.append(file.as_posix())
             count += 1
         else:
             unsupported_files.append(file.as_posix())
     if len(unsupported_files) > 0:
-        logger.warning(f"These files '{unsupported_files}' are not of supported types "
-                       f"because no loader or splitter has been registered.")
+        logger.warning(
+            f"These files '{unsupported_files}' are not of supported types "
+            f"because no loader or splitter has been registered."
+        )
     fail_files = upload_files(knowledge, files, loader_mng, embed_func, force)
 
     return unsupported_files + fail_files
@@ -200,10 +204,7 @@ def upload_dir(params: FilesLoadInfo):
 @validate_params(
     knowledge=dict(validator=lambda x: isinstance(x, KnowledgeDB), message="param must be instance of KnowledgeDB"),
 )
-def delete_files(
-        knowledge: KnowledgeDB,
-        doc_names: List[str]
-):
+def delete_files(knowledge: KnowledgeDB, doc_names: List[str]):
     """删除上传的文档，需传入待删除的文档名称"""
     if len(doc_names) > knowledge.max_file_count:
         raise FileHandlerError(f'files list length must less than {knowledge.max_file_count}, delete files failed')

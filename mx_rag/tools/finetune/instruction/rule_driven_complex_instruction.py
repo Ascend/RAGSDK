@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import os.path
@@ -32,12 +24,12 @@ NAME = 'name'
 
 
 class RuleComplexInstructionRewriter:
-
     def __init__(self):
         self.init_success = False
 
         requirement_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), 'prompt', 'rewrite_requirements_AIGC_SR.json')
+            os.path.dirname(os.path.abspath(__file__)), 'prompt', 'rewrite_requirements_AIGC_SR.json'
+        )
 
         SecFileCheck(requirement_path, MAX_FILE_SIZE_100M).check()
         try:
@@ -53,7 +45,8 @@ class RuleComplexInstructionRewriter:
             return
 
         paraphrase_path = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), 'prompt', 'requirement_paraphrase.json')
+            os.path.dirname(os.path.abspath(__file__)), 'prompt', 'requirement_paraphrase.json'
+        )
 
         SecFileCheck(paraphrase_path, MAX_FILE_SIZE_100M).check()
         try:
@@ -77,7 +70,7 @@ class RuleComplexInstructionRewriter:
             '增加领域知识': 'DomainKnowledgeRequirements',
             '增加指令格式': 'ExtraFormattingRequirements',
             '增加指令要求': 'InstructionRequirements',
-            '更改指令语言风格': 'LanguageRequirements'
+            '更改指令语言风格': 'LanguageRequirements',
         }
 
         self.init_success = True
@@ -109,9 +102,11 @@ class RuleComplexInstructionRewriter:
             value = self.org2paraphrase.get('开头')
             if value is None:
                 logger.error("键'开头'不存在")
-            background = random.choice(value) + \
-                         "最后，#新指令#应该是完全独立的，请不要在#新指令#提及任何与#原指令#或者#改写要求#有关的内容。" \
-                         "不要将#改写要求#有关的内容直接转为指令。也不要在#新指令#的内容中提及”#新指令#“这样类似的关键词。\n\n"
+            background = (
+                random.choice(value)
+                + "最后，#新指令#应该是完全独立的，请不要在#新指令#提及任何与#原指令#或者#改写要求#有关的内容。"
+                "不要将#改写要求#有关的内容直接转为指令。也不要在#新指令#的内容中提及”#新指令#“这样类似的关键词。\n\n"
+            )
         else:
             starting_instruction = [
                 "你是一个指令改写专家。你需要根据我的#改写要求#，对我给定的#原指令#进行改写，得到#新指令#。一般而言，#新指令#应该满足以下要求：",
@@ -119,7 +114,7 @@ class RuleComplexInstructionRewriter:
                 "在内容上，#新指令#应该比#原指令#需要更多的知识、推理才能够被完美得回答。请不要随意扩大问题所涉及的广度来增加问题的复杂性。你在改写的过程中，需要优先通过加深问题的深度来增加#新指令#的复杂度。",
                 "#新指令#应该是完全独立的，请不要在#新指令#提及任何与#原指令#或者#改写要求#有关的内容。不要将#改写要求#有关的内容直接转为指令。也不要在#新指令#的内容中提及”#新指令#“这样类似的关键词。",
                 "请切记不要在#新指令#中以不同格式重复输出同样或者类似的内容，你要控制指令的长度以及可读性。",
-                "#新指令#应该能够用中文或者英文回答，请不要生成涉及除了中文、英文以外的指令。"
+                "#新指令#应该能够用中文或者英文回答，请不要生成涉及除了中文、英文以外的指令。",
             ]
             new_starting_instruction = [random.choice(self.org2paraphrase.get(v)) for v in starting_instruction]
             background = new_starting_instruction[0] + '\n'

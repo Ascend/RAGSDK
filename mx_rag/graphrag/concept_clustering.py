@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Dict, List, Tuple, Set
 import numpy as np
@@ -39,10 +31,10 @@ class ConceptCluster:
 
     @staticmethod
     def _build_edges(
-            concept_names: List[str],
-            distances: np.ndarray,
-            indices: np.ndarray,
-            threshold: float,
+        concept_names: List[str],
+        distances: np.ndarray,
+        indices: np.ndarray,
+        threshold: float,
     ) -> List[Tuple[str, str]]:
         edges = []
         index = 0
@@ -54,9 +46,7 @@ class ConceptCluster:
         return edges
 
     @validate_params(
-        concept_embeddings=dict(
-            validator=lambda x: isinstance(x, dict), message="param must be a dict"
-        ),
+        concept_embeddings=dict(validator=lambda x: isinstance(x, dict), message="param must be a dict"),
         top_k=dict(
             validator=lambda x: isinstance(x, int) and 0 < x <= 100,
             message="param must be an integer, value range [1, 100]",
@@ -67,11 +57,11 @@ class ConceptCluster:
         ),
     )
     def find_clusters(
-            self,
-            concept_embeddings: Dict[str, np.ndarray],
-            top_k: int = 5,
-            threshold: float = 0.5,
-            batch_size: int = 4,
+        self,
+        concept_embeddings: Dict[str, np.ndarray],
+        top_k: int = 5,
+        threshold: float = 0.5,
+        batch_size: int = 4,
     ) -> List[Set[str]]:
         if not concept_embeddings:
             logger.warning("No concept embeddings provided.")
@@ -82,10 +72,10 @@ class ConceptCluster:
 
         for start_index in range(0, embeddings.shape[0], batch_size):
             ids = list(range(start_index, min(start_index + batch_size, embeddings.shape[0])))
-            self.vector_store.add(embeddings[start_index:start_index + batch_size], ids)
+            self.vector_store.add(embeddings[start_index : start_index + batch_size], ids)
 
         for start_index in tqdm(range(0, embeddings.shape[0], batch_size), desc="Building edges"):
-            distances, indices = self.vector_store.search(embeddings[start_index:start_index + batch_size], top_k)
+            distances, indices = self.vector_store.search(embeddings[start_index : start_index + batch_size], top_k)
             edges = self._build_edges(concept_names, distances, indices, threshold)
             self.graph.add_edges_from(edges)
 

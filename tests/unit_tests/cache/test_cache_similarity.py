@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest import mock
@@ -34,24 +26,32 @@ def mock_create_similarity(*args, **kwargs):
 
 class TestCacheSimilarity(unittest.TestCase):
     def test_cache_similarity_init_exception(self):
-        reranker = RerankerFactory.create_reranker(**{
-            "similarity_type": 1234  # type error
-        })
+        reranker = RerankerFactory.create_reranker(
+            **{
+                "similarity_type": 1234  # type error
+            }
+        )
         self.assertEqual(reranker, None)
 
-        reranker = RerankerFactory.create_reranker(**{
-            "similarity_type": "xxxx"  # value error
-        })
+        reranker = RerankerFactory.create_reranker(
+            **{
+                "similarity_type": "xxxx"  # value error
+            }
+        )
         self.assertEqual(reranker, None)
 
-        reranker = RerankerFactory.create_reranker(**{
-            "xxxx": "xxxx"  # type error
-        })
+        reranker = RerankerFactory.create_reranker(
+            **{
+                "xxxx": "xxxx"  # type error
+            }
+        )
         self.assertEqual(reranker, None)
 
     def test_cache_similarity(self):
-        with patch('mx_rag.reranker.reranker_factory.RerankerFactory.create_reranker',
-                   mock.Mock(side_effect=mock_create_similarity)):
+        with patch(
+            'mx_rag.reranker.reranker_factory.RerankerFactory.create_reranker',
+            mock.Mock(side_effect=mock_create_similarity),
+        ):
             similarity = CacheSimilarity.create(similarity=1234)
 
             src_dict = {
@@ -70,8 +70,10 @@ class TestCacheSimilarity(unittest.TestCase):
             self.assertEqual(similarity.evaluation(src_dict, cache_dict), 0)
 
     def test_cache_similarity_range(self):
-        with patch('mx_rag.reranker.reranker_factory.RerankerFactory.create_reranker',
-                   mock.Mock(side_effect=mock_create_similarity)):
+        with patch(
+            'mx_rag.reranker.reranker_factory.RerankerFactory.create_reranker',
+            mock.Mock(side_effect=mock_create_similarity),
+        ):
             similarity = CacheSimilarity.create(similarity_type=1234)
 
             score_min, score_max = similarity.range()

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import patch, MagicMock
@@ -47,23 +39,16 @@ class TestMilvusDB(unittest.TestCase):
 
     def setUp(self):
         self.client = MagicMock(spec=MilvusClient)
-        self.dense_kwargs = dict(
-            client=self.client,
-            x_dim=1024,
-            collection_name="dense_collection"
-        )
+        self.dense_kwargs = dict(client=self.client, x_dim=1024, collection_name="dense_collection")
         self.sparse_kwargs = dict(
             client=self.client,
             collection_name="sparse_collection",
             search_mode=SearchMode.SPARSE,
             index_type="HNSW",
-            metric_type="IP"
+            metric_type="IP",
         )
         self.hybrid_kwargs = dict(
-            client=self.client,
-            collection_name="hybrid_collection",
-            search_mode=SearchMode.HYBRID,
-            x_dim=1024
+            client=self.client, collection_name="hybrid_collection", search_mode=SearchMode.HYBRID, x_dim=1024
         )
         self.not_exist_collection = "not_exist_collection"
         self.sparse_vecs = [{1: 0.1, 2: 0.3}, {1: 0.2, 2: 0.1, 3: 0.2}]
@@ -200,14 +185,15 @@ class TestMilvusDB(unittest.TestCase):
     def test_drop_collection(self):
         self.create_milvus_db_dense().drop_collection()
         self.create_milvus_db_dense().client.drop_collection.assert_called_once_with(
-            self.create_milvus_db_dense()._collection_name)
+            self.create_milvus_db_dense()._collection_name
+        )
 
     def test_search(self):
         with patch('mx_rag.storage.vectorstore.vectorstore.VectorStore._score_scale') as mock_score_scale:
             mock_score_scale.return_value = [1, 2, 3]
             self.client.search.return_value = [
                 [{'distance': 0.1, 'id': 1}, {'distance': 0.2, 'id': 2}, {'distance': 0.3, 'id': 3}],
-                [{'distance': 0.4, 'id': 4}, {'distance': 0.5, 'id': 5}, {'distance': 0.6, 'id': 6}]
+                [{'distance': 0.4, 'id': 4}, {'distance': 0.5, 'id': 5}, {'distance': 0.6, 'id': 6}],
             ]
             embedding = np.array([[1, 2, 3], [4, 5, 6]])
             scores, ids = self.create_milvus_db_dense().search(embedding.tolist(), 3)[:2]
@@ -228,8 +214,10 @@ class TestMilvusDB(unittest.TestCase):
 
     @patch("mx_rag.storage.vectorstore.milvus.MilvusDB.client")
     def test_update(self, client_mocker):
-        client_mocker.get.return_value = [{"id": 1, "vector": self.dense_vecs[0], "sparse_vector": self.sparse_vecs[0]},
-                                          {"id": 2, "vector": self.dense_vecs[0], "sparse_vector": self.sparse_vecs[0]}]
+        client_mocker.get.return_value = [
+            {"id": 1, "vector": self.dense_vecs[0], "sparse_vector": self.sparse_vecs[0]},
+            {"id": 2, "vector": self.dense_vecs[0], "sparse_vector": self.sparse_vecs[0]},
+        ]
         self.create_milvus_db_dense().update(self.ids, self.dense_vecs, self.sparse_vecs)
 
     @patch("pymilvus.orm.connections.Connections")

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2026 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2026 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import threading
 import re
@@ -49,7 +41,7 @@ def truncate_long_text_by_char(text: str, max_token_length: int) -> str:
     Args:
         text: 待截断的文本字符串
         max_token_length: 允许的最大字符长度
-        
+
     Returns:
         截断后的文本字符串
     """
@@ -60,7 +52,7 @@ def truncate_long_text_by_char(text: str, max_token_length: int) -> str:
     if len(text) <= max_char_len:
         return text
     half_len = max_char_len // 2
-    return text[:half_len] + text[- (max_char_len - half_len):]
+    return text[:half_len] + text[-(max_char_len - half_len) :]
 
 
 def normalize_text(text: str) -> str:
@@ -77,11 +69,11 @@ def normalize_text(text: str) -> str:
 
 
 def check_answer(prediction: str, ground_truths: List[str]) -> bool:
-    """检查预测答案是否匹配任一标准答案。     
+    """检查预测答案是否匹配任一标准答案。
     Args:
         prediction: 预测的答案。
         ground_truths: 标准答案列表。
-        
+
     Returns:
         如果匹配成功返回True，否则返回False。
     """
@@ -102,19 +94,19 @@ def check_answer(prediction: str, ground_truths: List[str]) -> bool:
 
 
 def check_answer_with_llm_judge(
-        prediction: str,
-        ground_truths: List[str],
-        query: str,
-        judge_llm: Text2TextLLM,
+    prediction: str,
+    ground_truths: List[str],
+    query: str,
+    judge_llm: Text2TextLLM,
 ) -> bool:
     """使用LLM作为评判者检查预测答案是否正确。
-    
+
     Args:
         prediction: 预测的答案。
         ground_truths: 标准答案列表。
         query: 原始查询。
         judge_llm: 用于评判的LLM实例。
-        
+
     Returns:
         如果答案正确返回True，否则返回False。
     """
@@ -148,7 +140,7 @@ def check_answer_with_llm_judge(
 class ThreadSafeCounter:
     def __init__(self, initial_value=0):
         """Initialize a thread-safe counter with the specified initial value.
-        
+
         Args:
             initial_value: Starting value for the counter (default: 0)
         """
@@ -157,10 +149,10 @@ class ThreadSafeCounter:
 
     def increment(self, step=1):
         """Atomically increment the counter by the specified step and return the updated value.
-        
+
         Args:
             step: Value to increment the counter by (default: 1)
-            
+
         Returns:
             The new value of the counter after increment
         """

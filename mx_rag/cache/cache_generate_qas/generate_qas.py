@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import re
 from typing import List, Dict
@@ -87,23 +79,36 @@ class QAGenerationConfig:
     """
 
     @validate_params(
-        titles=dict(validator=lambda x: validate_list_str(x, [1, 10000], [1, 100]),
-                    message="param must meets: Type is List[str], "
-                            "list length range [1, 10000], str length range [1, 100]"),
-        contents=dict(validator=lambda x: validate_list_str(x, [1, 10000], [1, MB]),
-                      message="param must meets: Type is List[str], "
-                              f"list length range [1, 10000], str length range [1, {MB}]"),
-        tokenizer=dict(validator=lambda x: isinstance(x, PreTrainedTokenizerBase),
-                       message="param must be instance of PreTrainedTokenizerBase"),
-        llm=dict(validator=lambda x: isinstance(x, Text2TextLLM),
-                 message="param must be instance of Text2TextLLM"),
-        max_tokens=dict(validator=lambda x: isinstance(x, int) and 500 <= x <= 100000,
-                        message="param must be int and value range [500, 100000]"),
-        qas_num=dict(validator=lambda x: isinstance(x, int) and 1 <= x <= 10,
-                     message="param must be int and value range [1, 10]")
+        titles=dict(
+            validator=lambda x: validate_list_str(x, [1, 10000], [1, 100]),
+            message="param must meets: Type is List[str], list length range [1, 10000], str length range [1, 100]",
+        ),
+        contents=dict(
+            validator=lambda x: validate_list_str(x, [1, 10000], [1, MB]),
+            message=f"param must meets: Type is List[str], list length range [1, 10000], str length range [1, {MB}]",
+        ),
+        tokenizer=dict(
+            validator=lambda x: isinstance(x, PreTrainedTokenizerBase),
+            message="param must be instance of PreTrainedTokenizerBase",
+        ),
+        llm=dict(validator=lambda x: isinstance(x, Text2TextLLM), message="param must be instance of Text2TextLLM"),
+        max_tokens=dict(
+            validator=lambda x: isinstance(x, int) and 500 <= x <= 100000,
+            message="param must be int and value range [500, 100000]",
+        ),
+        qas_num=dict(
+            validator=lambda x: isinstance(x, int) and 1 <= x <= 10, message="param must be int and value range [1, 10]"
+        ),
     )
-    def __init__(self, titles: List[str], contents: List[str], tokenizer: PreTrainedTokenizerBase, llm: Text2TextLLM,
-                 max_tokens: int = 1000, qas_num: int = 5):
+    def __init__(
+        self,
+        titles: List[str],
+        contents: List[str],
+        tokenizer: PreTrainedTokenizerBase,
+        llm: Text2TextLLM,
+        max_tokens: int = 1000,
+        qas_num: int = 5,
+    ):
         self.titles = titles
         self.contents = contents
         self.tokenizer = tokenizer
@@ -121,23 +126,26 @@ class QAGenerate:
     """
 
     @validate_params(
-        config=dict(validator=lambda x: isinstance(x, QAGenerationConfig),
-                    message="param must be instance of QAGenerationConfig")
+        config=dict(
+            validator=lambda x: isinstance(x, QAGenerationConfig),
+            message="param must be instance of QAGenerationConfig",
+        )
     )
     def __init__(self, config: QAGenerationConfig):
         self.config = config
 
     @staticmethod
-    def _generate_qa_from_html(config: QAGenerationConfig, title: str, content: str,
-                               system_prompt: str, llm_config: LLMParameterConfig) -> List[str]:
+    def _generate_qa_from_html(
+        config: QAGenerationConfig, title: str, content: str, system_prompt: str, llm_config: LLMParameterConfig
+    ) -> List[str]:
         logger.info(f"LLM generating QA, source title '{title}'")
         title = title.split("-")[0] if len(title.split("-")) > 1 else title
         sys_messages = [{"role": "system", "content": system_prompt}]
         prompt = USER_PROMPT.format(title_area=title, content_area=content)
         result = config.llm.chat(prompt, sys_messages=sys_messages, llm_config=llm_config)
-        results = [result.strip()
-                   for result in re.split(r'Q\d+[:：]', result)
-                   if len(re.findall(r"参考段落[:：]", result)) > 0]
+        results = [
+            result.strip() for result in re.split(r'Q\d+[:：]', result) if len(re.findall(r"参考段落[:：]", result)) > 0
+        ]
         qas_num = config.qas_num
         if len(results) < qas_num:
             logger.warning(f"The answer does not meet the requirements, skip")
@@ -155,7 +163,7 @@ class QAGenerate:
         # 句子tokens数量通常长于字符长度，粗略截取接近max_tokens的长度
         for i, text_line in enumerate(text_lines[::-1]):
             if current_tokens_length - len(tokenizer.encode(text_line)) <= max_tokens:
-                text_lines = text_lines[:len(text_lines) - i - 1]
+                text_lines = text_lines[: len(text_lines) - i - 1]
                 break
             current_tokens_length -= len(text_line)
         else:
@@ -165,8 +173,11 @@ class QAGenerate:
         return "\n".join(text_lines)
 
     @validate_params(
-        llm_config=dict(validator=lambda x: isinstance(x, LLMParameterConfig),
-                        message="param must be instance of LLMParameterConfig"))
+        llm_config=dict(
+            validator=lambda x: isinstance(x, LLMParameterConfig),
+            message="param must be instance of LLMParameterConfig",
+        )
+    )
     def generate_qa(self, llm_config: LLMParameterConfig = LLMParameterConfig(temperature=0.5, top_p=0.95)) -> Dict:
         if len(self.config.titles) != len(self.config.contents):
             raise ValueError("The length of titles and contents must be equal.")
@@ -177,7 +188,8 @@ class QAGenerate:
             if not content:
                 logger.warning(
                     f"The number of tokens in all lines exceeds the max_tokens value {self.config.max_tokens},"
-                    f" generate qa of {title} skip")
+                    f" generate qa of {title} skip"
+                )
                 continue
             qas = QAGenerate._generate_qa_from_html(self.config, title, content, system_prompt, llm_config)
             if not qas:

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import re
 from typing import List, Optional, Callable
@@ -37,10 +29,19 @@ class OpenGaussDocstore(Docstore):
         encrypt_fn=dict(validator=lambda x: x is None or callable(x), message="Param must be a callable or None"),
         decrypt_fn=dict(validator=lambda x: x is None or callable(x), message="Param must be a callable or None"),
         enable_bm25=dict(validator=lambda x: isinstance(x, bool), message="Param must be a bool"),
-        index_name=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                        message="Param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"))
-    def __init__(self, engine: Engine, encrypt_fn: Callable = None, decrypt_fn: Callable = None, enable_bm25=True,
-                 index_name: str = "chunks_content_bm25"):
+        index_name=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="Param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+    )
+    def __init__(
+        self,
+        engine: Engine,
+        encrypt_fn: Callable = None,
+        decrypt_fn: Callable = None,
+        enable_bm25=True,
+        index_name: str = "chunks_content_bm25",
+    ):
         super().__init__()
         if engine.name != "opengauss":
             raise StorageError("engine only support OpenGauss dialect.")
@@ -64,22 +65,26 @@ class OpenGaussDocstore(Docstore):
             self.index.drop(self.engine)
 
     @validate_params(
-        documents=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM and all(
-            isinstance(it, MxDocument) for it in x),
-                       message="param must be List[MxDocument] and length range in (0, 1000 * 1000]"),
-        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0,
-                         message="param must greater equal than 0")
+        documents=dict(
+            validator=lambda x: isinstance(x, list)
+            and 0 < len(x) <= MAX_CHUNKS_NUM
+            and all(isinstance(it, MxDocument) for it in x),
+            message="param must be List[MxDocument] and length range in (0, 1000 * 1000]",
+        ),
+        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0"),
     )
     def add(self, documents: List[MxDocument], document_id: int) -> List[int]:
         return self.doc_store.add(documents, document_id)
 
     @validate_params(
-        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0"))
+        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0")
+    )
     def delete(self, document_id: int) -> List[int]:
         return self.doc_store.delete(document_id)
 
     @validate_params(
-        chunk_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0"))
+        chunk_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message="param must greater equal than 0")
+    )
     def search(self, chunk_id: int) -> Optional[MxDocument]:
         return self.doc_store.search(chunk_id)
 
@@ -90,16 +95,21 @@ class OpenGaussDocstore(Docstore):
         return self.doc_store.get_all_document_id()
 
     @validate_params(
-        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message=f"document_id must >= 0"))
+        document_id=dict(validator=lambda x: isinstance(x, int) and x >= 0, message=f"document_id must >= 0")
+    )
     def search_by_document_id(self, document_id: int):
         return self.doc_store.search_by_document_id(document_id)
 
     @validate_params(
-        chunk_ids=dict(validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM,
-                       message=f"param value range (0, {MAX_CHUNKS_NUM}]"),
-        texts=dict(validator=lambda x: validate_list_str(x, [1, MAX_CHUNKS_NUM], [1, STR_MAX_LEN]),
-                   message="param must meets: Type is List[str], "
-                           f"list length range [1, {MAX_CHUNKS_NUM}], str length range [1, {STR_MAX_LEN}]"),
+        chunk_ids=dict(
+            validator=lambda x: isinstance(x, list) and 0 < len(x) <= MAX_CHUNKS_NUM,
+            message=f"param value range (0, {MAX_CHUNKS_NUM}]",
+        ),
+        texts=dict(
+            validator=lambda x: validate_list_str(x, [1, MAX_CHUNKS_NUM], [1, STR_MAX_LEN]),
+            message="param must meets: Type is List[str], "
+            f"list length range [1, {MAX_CHUNKS_NUM}], str length range [1, {STR_MAX_LEN}]",
+        ),
     )
     def update(self, chunk_ids: List[int], texts: List[str]):
         self.doc_store.update(chunk_ids, texts)
@@ -107,12 +117,16 @@ class OpenGaussDocstore(Docstore):
     @validate_params(
         query=dict(
             validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
-            message=f"param must be str and length range (0, {TEXT_MAX_LEN}]"),
+            message=f"param must be str and length range (0, {TEXT_MAX_LEN}]",
+        ),
         top_k=dict(
             validator=lambda x: isinstance(x, int) and 0 < x <= MAX_TOP_K,
-            message="param must be int and must in range (0, 10000]"),
-        filter_dict=dict(validator=lambda x: x is None or isinstance(x, dict),
-                         message="param filter_dict must be None or dict"))
+            message="param must be int and must in range (0, 10000]",
+        ),
+        filter_dict=dict(
+            validator=lambda x: x is None or isinstance(x, dict), message="param filter_dict must be None or dict"
+        ),
+    )
     def full_text_search(self, query: str, top_k: int = 3, filter_dict: dict = None) -> List[MxDocument]:
         if not self._enable_bm25:
             logger.error("OpenGaussDocstore full_text_search failed due to enable_bm25 is False")
@@ -123,10 +137,7 @@ class OpenGaussDocstore(Docstore):
             data = self._do_bm25_search()
         else:
             data = self._do_bm25_search_with_filter(doc_filter)
-        params = {
-            'question_query': query,
-            'top_k': top_k
-        }
+        params = {'question_query': query, 'top_k': top_k}
         with self.doc_store.get_transaction() as session:
             try:
                 session.execute(text("SET enable_indexscan = on"))
@@ -144,35 +155,40 @@ class OpenGaussDocstore(Docstore):
                 logger.warning(f"full_text_search: parse OpenGauss result failed, length of item less 4({len(item)})")
                 continue
             item[1]["score"] = item[3]
-            final_results.append(MxDocument(
-                page_content=item[0],
-                metadata=item[1],
-                document_name=item[2]
-            ))
+            final_results.append(MxDocument(page_content=item[0], metadata=item[1], document_name=item[2]))
         return final_results
 
     def _do_bm25_search(self):
-        data = select(
-            ChunkModel.chunk_content,
-            ChunkModel.chunk_metadata,
-            ChunkModel.document_name,
-            (ChunkModel.chunk_content.op("<&>")(func.cast(text(":question_query"),
-                                                          ChunkModel.chunk_content.type))).label("score")
-        ).order_by(
-            text("score DESC")
-        ).limit(bindparam("top_k"))
+        data = (
+            select(
+                ChunkModel.chunk_content,
+                ChunkModel.chunk_metadata,
+                ChunkModel.document_name,
+                (
+                    ChunkModel.chunk_content.op("<&>")(
+                        func.cast(text(":question_query"), ChunkModel.chunk_content.type)
+                    )
+                ).label("score"),
+            )
+            .order_by(text("score DESC"))
+            .limit(bindparam("top_k"))
+        )
         return data
 
     def _do_bm25_search_with_filter(self, doc_filter: list):
-        data = select(
-            ChunkModel.chunk_content,
-            ChunkModel.chunk_metadata,
-            ChunkModel.document_name,
-            (ChunkModel.chunk_content.op("<&>")(func.cast(text(":question_query"),
-                                                          ChunkModel.chunk_content.type))).label("score")
-        ).filter(
-            ChunkModel.document_id.in_(doc_filter)
-        ).order_by(
-            text("score DESC")
-        ).limit(bindparam("top_k"))
+        data = (
+            select(
+                ChunkModel.chunk_content,
+                ChunkModel.chunk_metadata,
+                ChunkModel.document_name,
+                (
+                    ChunkModel.chunk_content.op("<&>")(
+                        func.cast(text(":question_query"), ChunkModel.chunk_content.type)
+                    )
+                ).label("score"),
+            )
+            .filter(ChunkModel.document_id.in_(doc_filter))
+            .order_by(text("score DESC"))
+            .limit(bindparam("top_k"))
+        )
         return data

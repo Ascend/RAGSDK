@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import itertools
 
@@ -40,10 +32,12 @@ class PowerPointLoader(BaseLoader, mxBaseLoader):
     MAX_TABLE_COL = 50
 
     @validate_params(
-        vlm=dict(validator=lambda x: isinstance(x, Img2TextLLM) or x is None,
-                 message="param must be instance of Img2TextLLM or None"),
+        vlm=dict(
+            validator=lambda x: isinstance(x, Img2TextLLM) or x is None,
+            message="param must be instance of Img2TextLLM or None",
+        ),
         lang=dict(validator=lambda x: isinstance(x, Lang), message="param must be instance of Lang"),
-        enable_ocr=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP)
+        enable_ocr=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
     )
     def __init__(self, file_path, vlm: Img2TextLLM = None, lang=Lang.CH, enable_ocr=False):
         super().__init__(file_path)
@@ -146,7 +140,9 @@ class PowerPointLoader(BaseLoader, mxBaseLoader):
         for slide in tqdm(prs.slides, desc="Processing slides", total=total_slides, disable=total_slides < 5):
             slide_text, img_base64_list, image_summaries = self._load_slide(slide)
             for img_base64, image_summary in zip(img_base64_list, image_summaries):
-                yield Document(page_content=image_summary, metadata={"source": self.file_path,
-                                                                     "image_base64": img_base64, "type": "image"})
+                yield Document(
+                    page_content=image_summary,
+                    metadata={"source": self.file_path, "image_base64": img_base64, "type": "image"},
+                )
 
             yield Document(page_content=slide_text, metadata={"source": self.file_path, "type": "text"})

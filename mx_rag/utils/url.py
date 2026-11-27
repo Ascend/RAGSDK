@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import stat
@@ -58,14 +50,7 @@ def is_url_valid(url, use_http) -> bool:
 
 
 class RequestUtils:
-
-    def __init__(self,
-                 retries=3,
-                 num_pools=200,
-                 maxsize=200,
-                 client_param: ClientParam = ClientParam()
-                 ):
-
+    def __init__(self, retries=3, num_pools=200, maxsize=200, client_param: ClientParam = ClientParam()):
         self.use_http = client_param.use_http
         self.response_limit_size = client_param.response_limit_size
 
@@ -79,11 +64,9 @@ class RequestUtils:
                 # When failed, ssl_ctx is the error message
                 raise ValueError(f'{ssl_ctx}')
 
-        self.pool = urllib3.PoolManager(ssl_context=ssl_ctx,
-                                        retries=retries,
-                                        timeout=client_param.timeout,
-                                        num_pools=num_pools,
-                                        maxsize=maxsize)
+        self.pool = urllib3.PoolManager(
+            ssl_context=ssl_ctx, retries=retries, timeout=client_param.timeout, num_pools=num_pools, maxsize=maxsize
+        )
 
     @staticmethod
     def _check_ca_content(ca_file: str):
@@ -113,11 +96,7 @@ class RequestUtils:
             return Result(False, "")
 
         try:
-            response = self.pool.request(method='POST',
-                                         url=url,
-                                         body=body,
-                                         headers=headers,
-                                         preload_content=False)
+            response = self.pool.request(method='POST', url=url, body=body, headers=headers, preload_content=False)
         except urllib3_TimeoutError:
             logger.error("The request timed out")
             return Result(False, "")

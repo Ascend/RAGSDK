@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import os
@@ -258,26 +250,19 @@ class TestSecDirCheck(unittest.TestCase):
         self.assertTrue("FileSizeLimit" in cm.exception.__str__())
 
     def create_jsonl_file(self, path: str):
-        datas = [
-            {"id": 1, "name": "Alice"},
-            {"id": 2, "name": "Bob"}
-        ]
+        datas = [{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}]
         with open(path, "w") as f:
             for data in datas:
                 f.write(json.dumps(data) + '\n')
 
     def data(self):
-        return [
-            {"id": 3, "name": "Ali"},
-            {"id": 4, "name": "Lucy"}
-        ]
+        return [{"id": 3, "name": "Ali"}, {"id": 4, "name": "Lucy"}]
 
     def test_write_jsonl_to_file(self):
         self.create_jsonl_file("test.jsonl")
         write_jsonl_to_file(self.data(), "test.jsonl")
 
     def test_write_jsonl_to_file_exception(self):
-
         self.create_temp_file("test.txt", 0o755)
         with self.assertRaises(Exception):
             write_jsonl_to_file(self.data(), "test.txt")

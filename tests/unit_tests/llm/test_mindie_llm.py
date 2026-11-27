@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import json
 import os
@@ -54,22 +45,20 @@ class MockResponse:
         return bytes(json.dumps(self.json_data), 'utf-8')
 
 
-CONTENT = ('根据题目所给信息，我们可以知道这道题考查的是《赵氏孤儿》中的人物。'
-           '因此，我们需要回忆起这部作品中的主要人物。'
-           '\n\n经过查阅资料和记忆，我们得知，《赵氏孤儿》中的人物有程婴、公孙杵臼等。'
-           '而选项A正是《赵氏孤儿》的别名之一，因此答案为A。')
+CONTENT = (
+    '根据题目所给信息，我们可以知道这道题考查的是《赵氏孤儿》中的人物。'
+    '因此，我们需要回忆起这部作品中的主要人物。'
+    '\n\n经过查阅资料和记忆，我们得知，《赵氏孤儿》中的人物有程婴、公孙杵臼等。'
+    '而选项A正是《赵氏孤儿》的别名之一，因此答案为A。'
+)
 
 RESPONSE = {
     'id': '99',
     'object': 'chat.completion',
     'created': 1716561049,
     'model': 'llama2-7b-hf',
-    'choices': [{
-        'index': 0,
-        'message': {'role': 'assistant',
-                    'content': CONTENT},
-        'finish_reason': 'stop'}],
-    'usage': {'prompt_tokens': 46, 'completion_tokens': 78, 'total_tokens': 124}
+    'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': CONTENT}, 'finish_reason': 'stop'}],
+    'usage': {'prompt_tokens': 46, 'completion_tokens': 78, 'total_tokens': 124},
 }
 
 RESPONSE_STREAM = {
@@ -77,12 +66,8 @@ RESPONSE_STREAM = {
     'object': 'chat.completion',
     'created': 1716561049,
     'model': 'llama2-7b-hf',
-    'choices': [{
-        'index': 0,
-        'delta': {'role': 'assistant',
-                  'content': CONTENT},
-        'finish_reason': None}],
-    'usage': {'prompt_tokens': 46, 'completion_tokens': 78, 'total_tokens': 124}
+    'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': CONTENT}, 'finish_reason': None}],
+    'usage': {'prompt_tokens': 46, 'completion_tokens': 78, 'total_tokens': 124},
 }
 
 
@@ -99,53 +84,63 @@ class TestMindieLLM(unittest.TestCase):
             b"\"usage\":{\"prompt_tokens\":46,\"completion_tokens\":78,\"total_tokens\":124}}\n",
             b"data: {\"id\":\"99\",\"object\":\"chat.completion\",\"created\":1716561049,\"model\":\"llama2-7b-hf\","
             b"\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
-            b"\"usage\":{\"prompt_tokens\":46,\"completion_tokens\":78,\"total_tokens\":124}}\n"
+            b"\"usage\":{\"prompt_tokens\":46,\"completion_tokens\":78,\"total_tokens\":124}}\n",
         ]
 
     def test_chat(self):
-        with patch("urllib3.PoolManager.request", mock.Mock(
-                return_value=MockResponse(RESPONSE, {
-                    "Content-Type": "application/json",
-                    "Content-Length": 200
-                }, 200))):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+        with patch(
+            "urllib3.PoolManager.request",
+            mock.Mock(
+                return_value=MockResponse(RESPONSE, {"Content-Type": "application/json", "Content-Length": 200}, 200)
+            ),
+        ):
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
             data = llm_model.chat(
                 query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
                 sys_messages=[],
-                llm_config=LLMParameterConfig(max_tokens=1024)
+                llm_config=LLMParameterConfig(max_tokens=1024),
             )
             self.assertEqual(data, CONTENT)
 
     def test_chat_finish_reason_length(self):
         RESPONSE['choices'][0]['finish_reason'] = "length"
-        with patch("urllib3.PoolManager.request", mock.Mock(
-                return_value=MockResponse(RESPONSE, {
-                    "Content-Type": "application/json",
-                    "Content-Length": 200
-                }, 200))):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+        with patch(
+            "urllib3.PoolManager.request",
+            mock.Mock(
+                return_value=MockResponse(RESPONSE, {"Content-Type": "application/json", "Content-Length": 200}, 200)
+            ),
+        ):
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
             data = llm_model.chat(
                 query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
                 sys_messages=[],
-                llm_config=LLMParameterConfig(max_tokens=1024)
+                llm_config=LLMParameterConfig(max_tokens=1024),
             )
             self.assertEqual(data, CONTENT + "......")
         RESPONSE['choices'][0]['finish_reason'] = "stop"
 
     def test_chat_json_error(self):
-        with patch("urllib3.PoolManager.request", mock.Mock(
-                return_value=MockResponse(json_data="invalid json", headers={
-                    "Content-Type": "application/json",
-                    "Content-Length": 200
-                }, status=200))):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+        with patch(
+            "urllib3.PoolManager.request",
+            mock.Mock(
+                return_value=MockResponse(
+                    json_data="invalid json",
+                    headers={"Content-Type": "application/json", "Content-Length": 200},
+                    status=200,
+                )
+            ),
+        ):
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
             data = llm_model.chat(
                 query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
                 sys_messages=[],
-                llm_config=LLMParameterConfig(max_tokens=1024)
+                llm_config=LLMParameterConfig(max_tokens=1024),
             )
             self.assertEqual(data, "")
 
@@ -163,12 +158,11 @@ class TestMindieLLM(unittest.TestCase):
         mock_response.stream = mock_stream
 
         with patch("urllib3.PoolManager.request", return_value=mock_response):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
             stream_data = llm_model.chat_streamly(
-                query="test query",
-                sys_messages=[],
-                llm_config=LLMParameterConfig(max_tokens=1024)
+                query="test query", sys_messages=[], llm_config=LLMParameterConfig(max_tokens=1024)
             )
             expected_output = ["Hello", "Hello World"]
             for i, data in enumerate(stream_data):
@@ -188,11 +182,10 @@ class TestMindieLLM(unittest.TestCase):
         mock_response.stream = mock_stream
 
         with patch("urllib3.PoolManager.request", return_value=mock_response):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
-            stream_data = llm_model.chat_streamly(
-                query="test query"
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
             )
+            stream_data = llm_model.chat_streamly(query="test query")
             expected_output = ["Hello", "Hello World", "Hello World......"]
             for i, data in enumerate(stream_data):
                 self.assertEqual(data, expected_output[i])
@@ -216,35 +209,50 @@ class TestMindieLLM(unittest.TestCase):
         mock_response.stream = mock_stream
 
         with patch("urllib3.PoolManager.request", return_value=mock_response):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
             stream_data = llm_model.chat_streamly(
-                query="test query",
-                sys_messages=[],
-                llm_config=LLMParameterConfig(max_tokens=1024)
+                query="test query", sys_messages=[], llm_config=LLMParameterConfig(max_tokens=1024)
             )
             expected_output = ["Hello", "Hello World"]
             for i, data in enumerate(stream_data):
                 self.assertEqual(data, expected_output[i])
 
     def test_chat_interrupt(self):
-        with patch("urllib3.PoolManager.request", mock.Mock(return_value=MockResponse(RESPONSE_STREAM, {
-            "Content-Type": "application/json",
-            "Content-Length": 200
-        }, 404))):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+        with patch(
+            "urllib3.PoolManager.request",
+            mock.Mock(
+                return_value=MockResponse(
+                    RESPONSE_STREAM, {"Content-Type": "application/json", "Content-Length": 200}, 404
+                )
+            ),
+        ):
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
             data = llm_model.chat(query="你好", sys_messages=[], llm_config=LLMParameterConfig(max_tokens=1024))
             self.assertEqual(data, "")
 
     def test_chat_stream_interrupt(self):
-        with patch("urllib3.PoolManager.request", mock.Mock(return_value=MockResponse(RESPONSE_STREAM, {
-            "Content-Type": "text/event-stream",
-        }, 404))):
-            llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
-            stream_data = llm_model.chat_streamly(query="你好", sys_messages=[],
-                                                  llm_config=LLMParameterConfig(max_tokens=1024))
+        with patch(
+            "urllib3.PoolManager.request",
+            mock.Mock(
+                return_value=MockResponse(
+                    RESPONSE_STREAM,
+                    {
+                        "Content-Type": "text/event-stream",
+                    },
+                    404,
+                )
+            ),
+        ):
+            llm_model = Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="http://test:8888", client_param=ClientParam(use_http=True)
+            )
+            stream_data = llm_model.chat_streamly(
+                query="你好", sys_messages=[], llm_config=LLMParameterConfig(max_tokens=1024)
+            )
             data = False
             for _ in stream_data:
                 data = True
@@ -252,8 +260,9 @@ class TestMindieLLM(unittest.TestCase):
 
     def test_chat_param_max_tokens(self):
         error = False
-        llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+        llm_model = Text2TextLLM(
+            model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(use_http=True)
+        )
         try:
             llm_model.chat(query="你好", llm_config=LLMParameterConfig(max_tokens=0))
         except ValueError:
@@ -262,8 +271,9 @@ class TestMindieLLM(unittest.TestCase):
 
     def test_chat_param_history(self):
         error = False
-        llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+        llm_model = Text2TextLLM(
+            model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(use_http=True)
+        )
         sys_messages = [{"role": "users", "content": "test"}] * 101
         try:
             llm_model.chat(query="你好", sys_messages=sys_messages)
@@ -273,8 +283,9 @@ class TestMindieLLM(unittest.TestCase):
 
     def test_chat_param_history_2(self):
         error = False
-        llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+        llm_model = Text2TextLLM(
+            model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(use_http=True)
+        )
         sys_messages = [{"role": "users", "content": "test", "111": "1"}]
         try:
             llm_model.chat(query="你好", sys_messages=sys_messages)
@@ -284,8 +295,9 @@ class TestMindieLLM(unittest.TestCase):
 
     def test_chat_param_history_3(self):
         error = False
-        llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+        llm_model = Text2TextLLM(
+            model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(use_http=True)
+        )
         sys_messages = [{"role": "user", "contentcontentcontentcontent": "test", "111": "1"}]
         try:
             llm_model.chat(query="你好", sys_messages=sys_messages)
@@ -295,8 +307,9 @@ class TestMindieLLM(unittest.TestCase):
 
     def test_chat_param_presence_penalty(self):
         error = False
-        llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+        llm_model = Text2TextLLM(
+            model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(use_http=True)
+        )
         try:
             llm_model.chat(query="你好", llm_config=LLMParameterConfig(presence_penalty=-5.0))
         except ValueError:
@@ -305,8 +318,9 @@ class TestMindieLLM(unittest.TestCase):
 
     def test_chat_param_presence_penalty_2(self):
         error = False
-        llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+        llm_model = Text2TextLLM(
+            model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(use_http=True)
+        )
         try:
             llm_model.chat(query="你好", llm_config=LLMParameterConfig(presence_penalty=-5.0))
         except ValueError:
@@ -317,8 +331,9 @@ class TestMindieLLM(unittest.TestCase):
         cart_file = os.path.join(self.current_dir, "../../data/root_ca.crt")
         cart_file = os.path.realpath(cart_file)
         try:
-            Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                         client_param=ClientParam(ca_file=cart_file))
+            Text2TextLLM(
+                model_name="llama2-7b-hf", base_url="https://test:8888", client_param=ClientParam(ca_file=cart_file)
+            )
         except Exception as e:
             logger.info(e)
 

@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import unittest
@@ -49,7 +41,8 @@ class TestExcelLoader(unittest.TestCase):
             ':中文资讯;source:测试4;link:www.test4.com;count(3月15日为例):4篇;SUM:24篇;',
             ':中文资讯;source:测试5;link:行业资讯 | 公园 (test.net);count(3月15日为例):7篇;SUM:24篇;',
             ':英文文献;source:测试6;link:行业资讯 | 公园 (test.net);count(3月15日为例):14篇;SUM:55篇;',
-            ':英文文献;source:测试7;link:行业资讯 | 公园 (test.net);count(3月15日为例):41篇;SUM:55篇;']
+            ':英文文献;source:测试7;link:行业资讯 | 公园 (test.net);count(3月15日为例):41篇;SUM:55篇;',
+        ]
         self.assertEqual(len(contents), len(docs))
         self.assertEqual(contents[0], docs[0].page_content)
         self.assertEqual(docs[0].metadata["sheet"], '不需要订阅')
@@ -70,7 +63,8 @@ class TestExcelLoader(unittest.TestCase):
             ':中文资讯;source:test4;link:www.test4.com;count(3月15日为例):4篇;SUM:24篇;',
             ':中文资讯;source:test5;link:www.test5.com;count(3月15日为例):7篇;SUM:24篇;',
             ':英文文献;source:test6;link:www.test6.com;count(3月15日为例):14篇;SUM:55篇;',
-            ':英文文献;source:test7;link:www.test7.com;count(3月15日为例):41篇;SUM:55篇;']
+            ':英文文献;source:test7;link:www.test7.com;count(3月15日为例):41篇;SUM:55篇;',
+        ]
         self.assertEqual(len(docs), len(contents))
         for idx, content in enumerate(contents):
             self.assertEqual(docs[idx].page_content, content)

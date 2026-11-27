@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from contextlib import contextmanager
 from typing import List, Optional, Callable, Iterator, Iterable
@@ -33,11 +25,11 @@ from mx_rag.utils.common import MAX_CHUNKS_NUM, STR_MAX_LEN, MAX_PAGE_CONTENT
 
 class _DocStoreHelper(Docstore):
     def __init__(
-            self,
-            engine: Engine,
-            encrypt_fn: Optional[Callable[[str], str]] = None,
-            decrypt_fn: Optional[Callable[[str], str]] = None,
-            batch_size: int = 500
+        self,
+        engine: Engine,
+        encrypt_fn: Optional[Callable[[str], str]] = None,
+        decrypt_fn: Optional[Callable[[str], str]] = None,
+        batch_size: int = 500,
     ):
         """
         文档存储实现
@@ -49,23 +41,13 @@ class _DocStoreHelper(Docstore):
             batch_size: 批量操作大小
         """
         self.engine = engine
-        self.session_factory = scoped_session(
-            sessionmaker(
-                bind=self.engine,
-                autoflush=False,
-                expire_on_commit=False
-            )
-        )
+        self.session_factory = scoped_session(sessionmaker(bind=self.engine, autoflush=False, expire_on_commit=False))
         self._init_db()
         self.batch_size = batch_size
         self.encrypt_fn = encrypt_fn
         self.decrypt_fn = decrypt_fn
 
-    def add(
-            self,
-            documents: List[MxDocument],
-            document_id: int
-    ) -> List[int]:
+    def add(self, documents: List[MxDocument], document_id: int) -> List[int]:
         """分批次添加文档块"""
         if not 0 < len(documents) <= MAX_CHUNKS_NUM:
             raise ValueError(f"Documents count must be between 1 and {MAX_CHUNKS_NUM}")
@@ -78,25 +60,24 @@ class _DocStoreHelper(Docstore):
                     document_id=document_id,
                     document_name=doc.document_name,
                     chunk_content=self._encrypt(doc.page_content),
-                    chunk_metadata=doc.metadata
+                    chunk_metadata=doc.metadata,
                 )
                 chunks.append(chunk)
             session.bulk_save_objects(chunks, return_defaults=True)
 
         try:
             # 分批次处理原始文档
-            self._batch_operation(
-                iterable=documents,
-                operation=batch_insert,
-                desc=f"for document {document_id}"
-            )
+            self._batch_operation(iterable=documents, operation=batch_insert, desc=f"for document {document_id}")
 
             # 获取生成的ID需要特殊处理（批量插入返回ID的限制）
             with self._transaction() as session:
-                last_chunk = session.query(ChunkModel) \
-                    .filter_by(document_id=document_id) \
-                    .order_by(ChunkModel.chunk_id.desc()) \
-                    .limit(len(documents)).all()
+                last_chunk = (
+                    session.query(ChunkModel)
+                    .filter_by(document_id=document_id)
+                    .order_by(ChunkModel.chunk_id.desc())
+                    .limit(len(documents))
+                    .all()
+                )
                 inserted_ids = [c.chunk_id for c in reversed(last_chunk)]
 
             logger.info("Inserted {} chunks for doc {}", len(inserted_ids), document_id)
@@ -110,23 +91,14 @@ class _DocStoreHelper(Docstore):
         try:
             # 先查询所有需要删除的ID
             with self._transaction() as session:
-                target_ids = session.query(ChunkModel.chunk_id) \
-                    .filter_by(document_id=document_id) \
-                    .all()
+                target_ids = session.query(ChunkModel.chunk_id).filter_by(document_id=document_id).all()
                 target_ids = [id_[0] for id_ in target_ids]
 
             # 分批次执行删除
             def batch_delete(id_batch, session):
-                session.execute(
-                    delete(ChunkModel)
-                    .where(ChunkModel.chunk_id.in_(id_batch))
-                )
+                session.execute(delete(ChunkModel).where(ChunkModel.chunk_id.in_(id_batch)))
 
-            self._batch_operation(
-                iterable=target_ids,
-                operation=batch_delete,
-                desc=f"deleting doc {document_id}"
-            )
+            self._batch_operation(iterable=target_ids, operation=batch_delete, desc=f"deleting doc {document_id}")
 
             logger.info("Deleted {} chunks for doc {}", len(target_ids), document_id)
             return target_ids
@@ -151,7 +123,7 @@ class _DocStoreHelper(Docstore):
             return MxDocument(
                 page_content=self._decrypt(chunk.chunk_content),
                 metadata=chunk.chunk_metadata,
-                document_name=chunk.document_name
+                document_name=chunk.document_name,
             )
 
     def get_all_chunk_id(self) -> List[int]:
@@ -170,19 +142,23 @@ class _DocStoreHelper(Docstore):
         """通过document_id来获取"""
         with self._transaction() as session:
             chunks = session.query(ChunkModel).filter_by(document_id=document_id).all()
-            documents = [MxDocument(
-                page_content=self._decrypt(chunk.chunk_content),
-                metadata=chunk.chunk_metadata,
-                document_name=chunk.document_name
-            ) for chunk in chunks]
+            documents = [
+                MxDocument(
+                    page_content=self._decrypt(chunk.chunk_content),
+                    metadata=chunk.chunk_metadata,
+                    document_name=chunk.document_name,
+                )
+                for chunk in chunks
+            ]
             return documents
 
     def update(self, chunk_ids: List[int], texts: List[str]):
         if len(chunk_ids) != len(texts):
             raise StorageError("chunk_ids and texts length not the same while calling update function.")
         with self._transaction() as session:
-            updates = [{"chunk_id": chunk_id, "chunk_content": self._encrypt(text)}
-                       for chunk_id, text in zip(chunk_ids, texts)]
+            updates = [
+                {"chunk_id": chunk_id, "chunk_content": self._encrypt(text)} for chunk_id, text in zip(chunk_ids, texts)
+            ]
             session.bulk_update_mappings(ChunkModel, updates)
         logger.info(f"Successfully updated chunk ids {chunk_ids}")
 
@@ -257,8 +233,10 @@ class _DocStoreHelper(Docstore):
             if isinstance(result, str) and 0 < len(result) <= STR_MAX_LEN:
                 return result
             else:
-                raise ValueError(f"callback function {self.encrypt_fn.__name__} returned invalid result. "
-                                 f"Expected: str with length 0 < len <= {STR_MAX_LEN}.")
+                raise ValueError(
+                    f"callback function {self.encrypt_fn.__name__} returned invalid result. "
+                    f"Expected: str with length 0 < len <= {STR_MAX_LEN}."
+                )
         else:
             return text
 
@@ -268,8 +246,10 @@ class _DocStoreHelper(Docstore):
             if isinstance(result, str) and 0 < len(result) <= MAX_PAGE_CONTENT:
                 return result
             else:
-                raise ValueError(f"callback function {self.decrypt_fn.__name__} returned invalid result. "
-                                 f"Expected: str with length 0 < len <= {MAX_PAGE_CONTENT}.")
+                raise ValueError(
+                    f"callback function {self.decrypt_fn.__name__} returned invalid result. "
+                    f"Expected: str with length 0 < len <= {MAX_PAGE_CONTENT}."
+                )
 
         else:
             return text

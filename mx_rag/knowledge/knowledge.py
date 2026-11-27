@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import datetime
 import os
@@ -34,9 +26,21 @@ from sqlalchemy.orm import sessionmaker, declarative_base, scoped_session
 from mx_rag.knowledge.base_knowledge import KnowledgeBase, KnowledgeError
 from mx_rag.storage.document_store import Docstore, MxDocument
 from mx_rag.storage.vectorstore import VectorStore
-from mx_rag.utils.common import validate_params, FILE_COUNT_MAX, MAX_SQLITE_FILE_NAME_LEN, \
-    check_db_file_limit, validate_list_str, TEXT_MAX_LEN, STR_TYPE_CHECK_TIP_1024, validate_sequence, STR_MAX_LEN, \
-    check_pathlib_path, validate_lock, BOOL_TYPE_CHECK_TIP, check_embed_func
+from mx_rag.utils.common import (
+    validate_params,
+    FILE_COUNT_MAX,
+    MAX_SQLITE_FILE_NAME_LEN,
+    check_db_file_limit,
+    validate_list_str,
+    TEXT_MAX_LEN,
+    STR_TYPE_CHECK_TIP_1024,
+    validate_sequence,
+    STR_MAX_LEN,
+    check_pathlib_path,
+    validate_lock,
+    BOOL_TYPE_CHECK_TIP,
+    check_embed_func,
+)
 from mx_rag.utils.file_check import FileCheck, check_disk_free_space
 
 Base = declarative_base()
@@ -53,7 +57,7 @@ class KnowledgeModel(Base):
     create_time = Column(DateTime, comment="创建时间", default=datetime.datetime.utcnow)
     __table_args__ = (
         UniqueConstraint('knowledge_name', 'user_id', name="knowledge_name"),
-        {"sqlite_autoincrement": True}
+        {"sqlite_autoincrement": True},
     )
 
 
@@ -68,7 +72,7 @@ class DocumentModel(Base):
     create_time = Column(DateTime, comment="创建时间", default=datetime.datetime.utcnow)
     __table_args__ = (
         UniqueConstraint('knowledge_id', 'document_name', name="knowledge_id"),
-        {"sqlite_autoincrement": True}
+        {"sqlite_autoincrement": True},
     )
 
 
@@ -88,15 +92,15 @@ class KnowledgeStore:
         os.chmod(db_path, 0o600)
 
     @validate_params(
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                      message=STR_TYPE_CHECK_TIP_1024),
-        file_path=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                       message=STR_TYPE_CHECK_TIP_1024),
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'")
-
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024),
+        file_path=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024),
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
     )
     def add_doc_info(self, knowledge_name: str, doc_name: str, file_path: str, user_id: str):
         if check_disk_free_space(os.path.dirname(self.db_path), self.FREE_SPACE_LIMIT):
@@ -105,85 +109,108 @@ class KnowledgeStore:
         check_db_file_limit(self.db_path)
         with self.session() as session:
             try:
-                knowledge = session.query(KnowledgeModel
-                                          ).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
+                knowledge = (
+                    session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
+                )
                 if knowledge is None:
-                    raise KnowledgeError(f"knowledge_name={knowledge_name}, user_id={user_id} does not exist in "
-                                         f"knowledge_table, please use add_knowledge or add_usr_id_to_knowledge"
-                                         f" function to add them")
+                    raise KnowledgeError(
+                        f"knowledge_name={knowledge_name}, user_id={user_id} does not exist in "
+                        f"knowledge_table, please use add_knowledge or add_usr_id_to_knowledge"
+                        f" function to add them"
+                    )
                 if not self._check_usr_role_is_admin(knowledge_name, user_id):
                     raise KnowledgeError(f"(user_id={user_id}) is not admin, can not add document")
                 knowledge_id = knowledge.knowledge_id
                 # 创建新的文档
-                document_model = DocumentModel(knowledge_id=knowledge_id, knowledge_name=knowledge_name,
-                                               document_name=doc_name, document_file_path=file_path)
+                document_model = DocumentModel(
+                    knowledge_id=knowledge_id,
+                    knowledge_name=knowledge_name,
+                    document_name=doc_name,
+                    document_file_path=file_path,
+                )
                 session.add(document_model)
                 session.commit()
-                logger.debug(f"success add (knowledge_name={knowledge_name}, "
-                             f"doc_name={doc_name}, user_id={user_id}) in knowledge_table.")
+                logger.debug(
+                    f"success add (knowledge_name={knowledge_name}, "
+                    f"doc_name={doc_name}, user_id={user_id}) in knowledge_table."
+                )
                 return document_model.document_id
             except SQLAlchemyError as db_err:
                 session.rollback()
                 logger.error(
-                    f"Database error while adding knowledge: '{knowledge_name}', document: '{doc_name}': {db_err}")
+                    f"Database error while adding knowledge: '{knowledge_name}', document: '{doc_name}': {db_err}"
+                )
                 raise KnowledgeError(
                     f"Failed to add knowledge: '{knowledge_name}', document: '{doc_name}' "
-                    "due to a database error: {db_err}") from db_err
+                    "due to a database error: {db_err}"
+                ) from db_err
             except Exception as err:
                 session.rollback()
                 raise KnowledgeError(f"add chunk failed, {err}") from err
 
     @validate_params(
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                      message=STR_TYPE_CHECK_TIP_1024),
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'")
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024),
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
     )
     def delete_doc_info(self, knowledge_name: str, doc_name: str, user_id: str):
         if not self._check_usr_role_is_admin(knowledge_name, user_id):
             raise KnowledgeError(f"(user_id={user_id}) is not admin, can not delete document")
         with self.session() as session:
             try:
-                knowledge = session.query(KnowledgeModel
-                                          ).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
+                knowledge = (
+                    session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
+                )
                 if not knowledge:
                     logger.debug(f"{knowledge_name} does not exist in knowledge_table, no need delete.")
                     return None
                 # 删除文档信息
-                doc_to_delete = session.query(DocumentModel).filter_by(document_name=doc_name,
-                                                                       knowledge_id=knowledge.knowledge_id).first()
+                doc_to_delete = (
+                    session.query(DocumentModel)
+                    .filter_by(document_name=doc_name, knowledge_id=knowledge.knowledge_id)
+                    .first()
+                )
                 if not doc_to_delete:
                     logger.debug(f"{doc_name} does not exist in {knowledge_name}, no need delete.")
                     return None
                 else:
                     session.delete(doc_to_delete)
                     session.commit()
-                    logger.debug(f"success delete (knowledge_name={knowledge_name}, "
-                                 f"document_name={doc_name}, user_id={user_id}) in document_table.")
+                    logger.debug(
+                        f"success delete (knowledge_name={knowledge_name}, "
+                        f"document_name={doc_name}, user_id={user_id}) in document_table."
+                    )
                 return doc_to_delete.document_id
             except SQLAlchemyError as db_err:
                 session.rollback()
                 logger.error(
-                    f"Database error while deleting knowledge: '{knowledge_name}', document: '{doc_name}': {db_err}")
+                    f"Database error while deleting knowledge: '{knowledge_name}', document: '{doc_name}': {db_err}"
+                )
                 raise KnowledgeError(
                     f"Failed to delete knowledge: '{knowledge_name}', document: '{doc_name}' "
-                    "due to a database error: {db_err}") from db_err
+                    "due to a database error: {db_err}"
+                ) from db_err
             except Exception as err:
                 session.rollback()
                 raise KnowledgeError(f"delete chunk failed, {err}") from err
 
     @validate_params(
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'")
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
     )
     def get_all_documents(self, knowledge_name: str, user_id: str):
         with self.session() as session:
-            knowledge = session.query(KnowledgeModel
-                                      ).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
+            knowledge = session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
             if knowledge is None:
                 logger.debug(f"(knowledge_name={knowledge_name}, user_id={user_id}) does not exist in knowledge_table")
 
@@ -192,12 +219,14 @@ class KnowledgeStore:
             return []
 
     @validate_params(
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                      message=STR_TYPE_CHECK_TIP_1024),
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'")
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024),
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
     )
     def check_document_exist(self, knowledge_name: str, doc_name: str, user_id: str) -> bool:
         with self.session() as session:
@@ -205,15 +234,21 @@ class KnowledgeStore:
             knowledge = session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
             if not knowledge:
                 return False
-            chunk = session.query(DocumentModel).filter_by(
-                knowledge_id=knowledge.knowledge_id, document_name=doc_name).first()
+            chunk = (
+                session.query(DocumentModel)
+                .filter_by(knowledge_id=knowledge.knowledge_id, document_name=doc_name)
+                .first()
+            )
             return chunk is not None
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"),
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024)
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
     )
     def _check_usr_role_is_admin(self, knowledge_name: str, user_id: str) -> bool:
         with self.session() as session:
@@ -223,8 +258,10 @@ class KnowledgeStore:
             return knowledge.role == 'admin'
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'")
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        )
     )
     def get_all_knowledge_info(self, user_id):
         with self.session() as session:
@@ -232,37 +269,49 @@ class KnowledgeStore:
         return knowledge_list or []
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"),
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        role=dict(validator=lambda x: isinstance(x, str) and x in ['admin'],
-                  message="param must be  meets: Type is str, and only admin can add knowledge")
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        role=dict(
+            validator=lambda x: isinstance(x, str) and x in ['admin'],
+            message="param must be  meets: Type is str, and only admin can add knowledge",
+        ),
     )
     def add_knowledge(self, knowledge_name, user_id, role='admin'):
         with self.session() as session:
             knowledge = session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name).first()
             if knowledge:
-                logger.debug(f"knowledge={knowledge_name} already in knowledge_table, now add user_id={user_id} "
-                             f"to knowledge={knowledge_name}")
+                logger.debug(
+                    f"knowledge={knowledge_name} already in knowledge_table, now add user_id={user_id} "
+                    f"to knowledge={knowledge_name}"
+                )
                 self.add_usr_id_to_knowledge(knowledge_name, user_id, role)
                 return knowledge.knowledge_id
-            max_id = session.query(KnowledgeModel).with_entities(
-                func.max(KnowledgeModel.knowledge_id)).scalar() or 0
+            max_id = session.query(KnowledgeModel).with_entities(func.max(KnowledgeModel.knowledge_id)).scalar() or 0
             knowledge_id = max_id + 1
-            knowledge_model = KnowledgeModel(knowledge_id=knowledge_id, knowledge_name=knowledge_name,
-                                             user_id=user_id, role=role)
+            knowledge_model = KnowledgeModel(
+                knowledge_id=knowledge_id, knowledge_name=knowledge_name, user_id=user_id, role=role
+            )
             session.add(knowledge_model)
             session.commit()
             return knowledge_id
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"),
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        role=dict(validator=lambda x: isinstance(x, str) and x in ['admin', 'member'],
-                  message="param must be  meets: Type is str, one of ['admin', 'member']")
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        role=dict(
+            validator=lambda x: isinstance(x, str) and x in ['admin', 'member'],
+            message="param must be  meets: Type is str, one of ['admin', 'member']",
+        ),
     )
     def add_usr_id_to_knowledge(self, knowledge_name, user_id, role):
         try:
@@ -270,63 +319,85 @@ class KnowledgeStore:
                 knowledge = session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name)
                 if not knowledge:
                     raise KnowledgeError(f"knowledge_name={knowledge_name} does not exist in knowledge_table")
-                user_id_in_knowledge = session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name,
-                                                                               user_id=user_id).first()
+                user_id_in_knowledge = (
+                    session.query(KnowledgeModel).filter_by(knowledge_name=knowledge_name, user_id=user_id).first()
+                )
                 if user_id_in_knowledge:
                     logger.debug(f"user_id={user_id} already in knowledge_table")
                     return
-                knowledge_model = KnowledgeModel(knowledge_id=knowledge.first().knowledge_id,
-                                                 knowledge_name=knowledge_name, user_id=user_id, role=role)
+                knowledge_model = KnowledgeModel(
+                    knowledge_id=knowledge.first().knowledge_id,
+                    knowledge_name=knowledge_name,
+                    user_id=user_id,
+                    role=role,
+                )
                 session.add(knowledge_model)
                 session.commit()
         except SQLAlchemyError as db_err:
             logger.error(f"Database error while add {user_id} to {knowledge_name}: {db_err}")
             raise KnowledgeError(
-                f"Failed to add {user_id} to {knowledge_name} due to a database error: {db_err}") from db_err
+                f"Failed to add {user_id} to {knowledge_name} due to a database error: {db_err}"
+            ) from db_err
         except Exception as e:
             raise KnowledgeError(f"failed to add {user_id} to {knowledge_name}") from e
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"),
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        role=dict(validator=lambda x: isinstance(x, str) and x in ['admin', 'member'],
-                  message="param must be  meets: Type is str, one of ['admin', 'member']"),
-        force=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP)
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        role=dict(
+            validator=lambda x: isinstance(x, str) and x in ['admin', 'member'],
+            message="param must be  meets: Type is str, one of ['admin', 'member']",
+        ),
+        force=dict(validator=lambda x: isinstance(x, bool), message=BOOL_TYPE_CHECK_TIP),
     )
     def delete_usr_id_from_knowledge(self, knowledge_name, user_id, role, force=False):
         with self.session() as session:
-            knowledge = session.query(KnowledgeModel
-                                      ).filter_by(knowledge_name=knowledge_name, user_id=user_id, role=role).first()
+            knowledge = (
+                session.query(KnowledgeModel)
+                .filter_by(knowledge_name=knowledge_name, user_id=user_id, role=role)
+                .first()
+            )
             if not knowledge:
-                raise KnowledgeError(f"(user_id={user_id}, role={role}, knowledge_name={knowledge_name})"
-                                     f" does not exist in knowledge_table")
-            knowledges = session.query(KnowledgeModel
-                                       ).filter_by(knowledge_id=knowledge.knowledge_id).all()
+                raise KnowledgeError(
+                    f"(user_id={user_id}, role={role}, knowledge_name={knowledge_name})"
+                    f" does not exist in knowledge_table"
+                )
+            knowledges = session.query(KnowledgeModel).filter_by(knowledge_id=knowledge.knowledge_id).all()
             if len(knowledges) == 1 and not force:
                 raise KnowledgeError(
                     f"The knowledge {knowledge_name} now only belongs to user {user_id}, not support delete. "
                     f"please use KnowledgeDB.delete_all to clear, that operation will delete all documents "
-                    f"of {knowledge_name}, and the vector database.")
+                    f"of {knowledge_name}, and the vector database."
+                )
 
             session.delete(knowledge)
             session.commit()
-            logger.debug(f"success delete (knowledge_name={knowledge_name}, user_id={user_id}), "
-                         f"role={role} in knowledge_table.")
+            logger.debug(
+                f"success delete (knowledge_name={knowledge_name}, user_id={user_id}), role={role} in knowledge_table."
+            )
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"),
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024)
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
     )
     def check_knowledge_exist(self, knowledge_name: str, user_id: str) -> bool:
         return knowledge_name in self._get_all_knowledge_name(user_id)
 
     @validate_params(
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'")
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        )
     )
     def _get_all_knowledge_name(self, user_id: str) -> List[str]:
         knowledge_list = self.get_all_knowledge_info(user_id)
@@ -334,8 +405,9 @@ class KnowledgeStore:
         return knowledge_name_list
 
     @validate_params(
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024)
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        )
     )
     def get_all_usr_role_by_knowledge(self, knowledge_name: str) -> dict:
         with self.session() as session:
@@ -363,13 +435,16 @@ def _check_metadatas(metadatas) -> bool:
 
 def _check_embedding(embed_type, embeddings, texts, metadatas):
     if embed_type == "dense":
-        if not (isinstance(embeddings, (List, np.ndarray)) and len(embeddings) > 0 and
-                isinstance(embeddings[0], (List, np.ndarray)) and len(embeddings[0]) > 0
-                and isinstance(embeddings[0][0], (float, np.floating))):
+        if not (
+            isinstance(embeddings, (List, np.ndarray))
+            and len(embeddings) > 0
+            and isinstance(embeddings[0], (List, np.ndarray))
+            and len(embeddings[0]) > 0
+            and isinstance(embeddings[0][0], (float, np.floating))
+        ):
             raise KnowledgeError("The data type of dense embedding should be List[List[float]]")
     if embed_type == "sparse":
-        if not (isinstance(embeddings, List) and len(embeddings) > 0 and
-                isinstance(embeddings[0], dict)):
+        if not (isinstance(embeddings, List) and len(embeddings) > 0 and isinstance(embeddings[0], dict)):
             raise KnowledgeError("The data type of sparse embedding should be List[List[dict]]")
     if not len(texts) == len(metadatas) == len(embeddings):
         raise KnowledgeError(f"texts, metadatas, {embed_type} embeddings expected to be equal length")
@@ -377,31 +452,39 @@ def _check_embedding(embed_type, embeddings, texts, metadatas):
 
 class KnowledgeDB(KnowledgeBase):
     @validate_params(
-        knowledge_store=dict(validator=lambda x: isinstance(x, KnowledgeStore),
-                             message="param must be instance of KnowledgeStore"),
-        chunk_store=dict(validator=lambda x: isinstance(x, Docstore),
-                         message="param must be instance of Docstore"),
-        vector_store=dict(validator=lambda x: isinstance(x, VectorStore),
-                          message="param must be instance of VectorStore"),
-        knowledge_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                            message=STR_TYPE_CHECK_TIP_1024),
-        max_file_count=dict(validator=lambda x: isinstance(x, int) and 1 <= x <= FILE_COUNT_MAX,
-                            message=f"param value range must be [1, {FILE_COUNT_MAX}]"),
-        user_id=dict(validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
-                     message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'"),
-        lock=dict(validator=lambda x: x is None or validate_lock(x),
-                  message="param must be one of None, multiprocessing.Lock(), threading.Lock()")
+        knowledge_store=dict(
+            validator=lambda x: isinstance(x, KnowledgeStore), message="param must be instance of KnowledgeStore"
+        ),
+        chunk_store=dict(validator=lambda x: isinstance(x, Docstore), message="param must be instance of Docstore"),
+        vector_store=dict(
+            validator=lambda x: isinstance(x, VectorStore), message="param must be instance of VectorStore"
+        ),
+        knowledge_name=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024
+        ),
+        max_file_count=dict(
+            validator=lambda x: isinstance(x, int) and 1 <= x <= FILE_COUNT_MAX,
+            message=f"param value range must be [1, {FILE_COUNT_MAX}]",
+        ),
+        user_id=dict(
+            validator=lambda x: isinstance(x, str) and bool(re.fullmatch(r'^[a-zA-Z0-9_-]{6,64}$', x)),
+            message="param must meets: Type is str, match '^[a-zA-Z0-9_-]{6,64}$'",
+        ),
+        lock=dict(
+            validator=lambda x: x is None or validate_lock(x),
+            message="param must be one of None, multiprocessing.Lock(), threading.Lock()",
+        ),
     )
     def __init__(
-            self,
-            knowledge_store: KnowledgeStore,
-            chunk_store: Docstore,
-            vector_store: VectorStore,
-            knowledge_name: str,
-            white_paths: List[str],
-            user_id: str,
-            max_file_count: int = 1000,
-            lock=None
+        self,
+        knowledge_store: KnowledgeStore,
+        chunk_store: Docstore,
+        vector_store: VectorStore,
+        knowledge_name: str,
+        white_paths: List[str],
+        user_id: str,
+        max_file_count: int = 1000,
+        lock=None,
     ):
         super().__init__(white_paths)
         self._knowledge_store = knowledge_store
@@ -423,18 +506,25 @@ class KnowledgeDB(KnowledgeBase):
 
     @validate_params(
         file=dict(validator=lambda x: check_pathlib_path(x), message="param check failed, please see the log"),
-        texts=dict(validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, STR_MAX_LEN]),
-                   message="param must meets: Type is List[str], "
-                           f"list length range [1, {TEXT_MAX_LEN}], str length range [1, {STR_MAX_LEN}]"),
-        embed_func=dict(validator=lambda x: isinstance(x, dict) and check_embed_func(x),
-                        message="embed_func must be {'dense': x, 'sparse': y}, "
-                                "and xy is callable or None, and cannot be None at the same time."),
-        metadatas=dict(validator=lambda x: _check_metadatas(x),
-                       message='param must meets: Type is List[dict] or None,'
-                               f' list length range [1, {TEXT_MAX_LEN}], other check please see the log')
+        texts=dict(
+            validator=lambda x: validate_list_str(x, [1, TEXT_MAX_LEN], [1, STR_MAX_LEN]),
+            message="param must meets: Type is List[str], "
+            f"list length range [1, {TEXT_MAX_LEN}], str length range [1, {STR_MAX_LEN}]",
+        ),
+        embed_func=dict(
+            validator=lambda x: isinstance(x, dict) and check_embed_func(x),
+            message="embed_func must be {'dense': x, 'sparse': y}, "
+            "and xy is callable or None, and cannot be None at the same time.",
+        ),
+        metadatas=dict(
+            validator=lambda x: _check_metadatas(x),
+            message='param must meets: Type is List[dict] or None,'
+            f' list length range [1, {TEXT_MAX_LEN}], other check please see the log',
+        ),
     )
-    def add_file(self, file: pathlib.Path, texts: List[str], embed_func: dict,
-                 metadatas: Optional[List[dict]]) -> NoReturn:
+    def add_file(
+        self, file: pathlib.Path, texts: List[str], embed_func: dict, metadatas: Optional[List[dict]]
+    ) -> NoReturn:
         metadatas = metadatas or [{} for _ in texts]
         embeddings = {}
         if embed_func.get("dense"):
@@ -451,8 +541,7 @@ class KnowledgeDB(KnowledgeBase):
             self._storage_and_vector_add(file.name, file.as_posix(), documents, embeddings)
 
     @validate_params(
-        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                      message=STR_TYPE_CHECK_TIP_1024)
+        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024)
     )
     def delete_file(self, doc_name: str):
         if self.lock:
@@ -462,8 +551,9 @@ class KnowledgeDB(KnowledgeBase):
             self._storage_and_vector_delete(doc_name)
 
     def delete_all(self):
-        documents = [doc.document_name
-                     for doc in self._knowledge_store.get_all_documents(self.knowledge_name, self.user_id)]
+        documents = [
+            doc.document_name for doc in self._knowledge_store.get_all_documents(self.knowledge_name, self.user_id)
+        ]
         for document in documents:
             self._storage_and_vector_delete(document)
         user_role = self._knowledge_store.get_all_usr_role_by_knowledge(self.knowledge_name)
@@ -471,8 +561,7 @@ class KnowledgeDB(KnowledgeBase):
             self._knowledge_store.delete_usr_id_from_knowledge(self.knowledge_name, user_id, role, True)
 
     @validate_params(
-        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024,
-                      message=STR_TYPE_CHECK_TIP_1024)
+        doc_name=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= 1024, message=STR_TYPE_CHECK_TIP_1024)
     )
     def check_document_exist(self, doc_name: str) -> bool:
         return self._knowledge_store.check_document_exist(self.knowledge_name, doc_name, self.user_id)
@@ -504,6 +593,7 @@ class KnowledgeDB(KnowledgeBase):
             self._vector_store.add(ids, np.array(dense_vector), document_id)
         else:
             from mx_rag.storage.vectorstore import MindFAISS
+
             if isinstance(self._vector_store, MindFAISS):
                 raise KnowledgeError("MindFAISS does not support sparse embeddings")
             self._vector_store.add_sparse(ids, sparse_vector)

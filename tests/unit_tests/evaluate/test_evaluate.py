@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import unittest
 from unittest.mock import MagicMock, patch
@@ -33,7 +25,7 @@ class TestRAGEvaluator(unittest.TestCase):
         dataset = {
             "user_input": ["世界上最高的山峰是哪座？"],
             "response": ["珠穆朗玛峰"],
-            "retrieved_contexts": [["世界上最高的山峰是珠穆朗玛峰，位于喜马拉雅山脉，海拔8848米。"]]
+            "retrieved_contexts": [["世界上最高的山峰是珠穆朗玛峰，位于喜马拉雅山脉，海拔8848米。"]],
         }
         llm = MagicMock(spec=Text2TextLLM)
         embeddings = MagicMock(spec=TextEmbedding)
@@ -43,9 +35,7 @@ class TestRAGEvaluator(unittest.TestCase):
         result.scores = scores
         evaluate_mock.return_value = result
         scores = evaluator.evaluate(
-            metrics=["answer_relevancy", "context_utilization", "faithfulness"],
-            dataset=dataset,
-            language="chinese"
+            metrics=["answer_relevancy", "context_utilization", "faithfulness"], dataset=dataset, language="chinese"
         )
         self.assertEqual(scores, {'answer_relevancy': [0.09], 'context_utilization': [0.01], 'faithfulness': [0.5]})
 
@@ -54,7 +44,7 @@ class TestRAGEvaluator(unittest.TestCase):
         dataset = {
             "user_input": ["What is the capital of France?"],
             "response": ["Paris"],
-            "retrieved_contexts": [["Paris is the capital of France."]]
+            "retrieved_contexts": [["Paris is the capital of France."]],
         }
         llm = MagicMock(spec=Text2TextLLM)
         embeddings = MagicMock(spec=TextEmbedding)
@@ -65,9 +55,7 @@ class TestRAGEvaluator(unittest.TestCase):
         evaluate_mock.return_value = result
         # Only 'faithfulness' is supported, 'unsupported_metric' should be filtered out
         output = evaluator.evaluate(
-            metrics=["faithfulness", "unsupported_metric", "faithfulness"],
-            dataset=dataset,
-            language="english"
+            metrics=["faithfulness", "unsupported_metric", "faithfulness"], dataset=dataset, language="english"
         )
         self.assertEqual(output, {'faithfulness': [1.0]})
 
@@ -76,34 +64,26 @@ class TestRAGEvaluator(unittest.TestCase):
         dataset = {
             "user_input": ["What is the capital of France?"],
             "response": ["Paris"],
-            "retrieved_contexts": [["Paris is the capital of France."]]
+            "retrieved_contexts": [["Paris is the capital of France."]],
         }
         llm = MagicMock(spec=Text2TextLLM)
         embeddings = MagicMock(spec=TextEmbedding)
         evaluator = RAGEvaluator(llm=llm, embeddings=embeddings)
         with self.assertRaises(ValueError):
-            evaluator.evaluate(
-                metrics=[],
-                dataset=dataset,
-                language="english"
-            )
+            evaluator.evaluate(metrics=[], dataset=dataset, language="english")
 
     @patch("mx_rag.evaluate.rag_evaluator.evaluate", autospec=True)
     def test_evaluate_handles_ragas_value_error(self, evaluate_mock):
         dataset = {
             "user_input": ["What is the capital of France?"],
             "response": ["Paris"],
-            "retrieved_contexts": [["Paris is the capital of France."]]
+            "retrieved_contexts": [["Paris is the capital of France."]],
         }
         llm = MagicMock(spec=Text2TextLLM)
         embeddings = MagicMock(spec=TextEmbedding)
         evaluator = RAGEvaluator(llm=llm, embeddings=embeddings)
         evaluate_mock.side_effect = ValueError("ragas error")
-        result = evaluator.evaluate(
-            metrics=["faithfulness"],
-            dataset=dataset,
-            language="english"
-        )
+        result = evaluator.evaluate(metrics=["faithfulness"], dataset=dataset, language="english")
         self.assertIsNone(result)
 
     @patch("mx_rag.evaluate.rag_evaluator.evaluate", autospec=True)
@@ -111,17 +91,13 @@ class TestRAGEvaluator(unittest.TestCase):
         dataset = {
             "user_input": ["What is the capital of France?"],
             "response": ["Paris"],
-            "retrieved_contexts": [["Paris is the capital of France."]]
+            "retrieved_contexts": [["Paris is the capital of France."]],
         }
         llm = MagicMock(spec=Text2TextLLM)
         embeddings = MagicMock(spec=TextEmbedding)
         evaluator = RAGEvaluator(llm=llm, embeddings=embeddings)
         evaluate_mock.side_effect = Exception("unexpected error")
-        result = evaluator.evaluate(
-            metrics=["faithfulness"],
-            dataset=dataset,
-            language="english"
-        )
+        result = evaluator.evaluate(metrics=["faithfulness"], dataset=dataset, language="english")
         self.assertIsNone(result)
 
 

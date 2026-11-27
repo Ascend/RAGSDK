@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import random
 from typing import Any, Dict, List, Optional
@@ -110,14 +102,14 @@ class GraphConceptualizer:
     """
 
     def __init__(
-            self,
-            llm: Text2TextLLM,
-            graph: GraphStore,
-            sample_num: Optional[int] = None,
-            lang: Lang = Lang.CH,
-            seed: int = 4096,
-            prompts: Optional[dict] = None,
-            max_workers=None
+        self,
+        llm: Text2TextLLM,
+        graph: GraphStore,
+        sample_num: Optional[int] = None,
+        lang: Lang = Lang.CH,
+        seed: int = 4096,
+        prompts: Optional[dict] = None,
+        max_workers=None,
     ) -> None:
         random.seed(seed)
         self.llm = llm
@@ -136,12 +128,8 @@ class GraphConceptualizer:
 
         if sample_num:
             self.events = random.sample(self.events, min(sample_num, len(self.events)))
-            self.entities = random.sample(
-                self.entities, min(sample_num, len(self.entities))
-            )
-            self.relations = random.sample(
-                self.relations, min(sample_num, len(self.relations))
-            )
+            self.entities = random.sample(self.entities, min(sample_num, len(self.entities)))
+            self.relations = random.sample(self.relations, min(sample_num, len(self.relations)))
 
     def conceptualize(self) -> List[Dict[str, Any]]:
         """
@@ -156,22 +144,12 @@ class GraphConceptualizer:
             outputs = []
             with ThreadPoolExecutor(self.max_workers) as executor:
                 future_to_item = {executor.submit(func, item): item for item in items}
-                for future in tqdm(
-                        as_completed(future_to_item), total=len(items), desc=desc
-                ):
+                for future in tqdm(as_completed(future_to_item), total=len(items), desc=desc):
                     outputs.append(future.result())
             return outputs
 
-        result.extend(
-            run_parallel(
-                self.events, self._conceptualize_event, "Conceptualizing events"
-            )
-        )
-        result.extend(
-            run_parallel(
-                self.entities, self._conceptualize_entity, "Conceptualizing entities"
-            )
-        )
+        result.extend(run_parallel(self.events, self._conceptualize_event, "Conceptualizing events"))
+        result.extend(run_parallel(self.entities, self._conceptualize_entity, "Conceptualizing entities"))
         result.extend(
             run_parallel(
                 self.relations,
@@ -223,20 +201,16 @@ class GraphConceptualizer:
 
         context = ""
         if entity_predecessors:
-            neighbors = random.sample(
-                entity_predecessors, min(1, len(entity_predecessors))
-            )
+            neighbors = random.sample(entity_predecessors, min(1, len(entity_predecessors)))
             context += ", ".join(
-                f"{neighbor} {local_graph.get_edge_attributes(neighbor, entity, 'relation')}"
-                for neighbor in neighbors
+                f"{neighbor} {local_graph.get_edge_attributes(neighbor, entity, 'relation')}" for neighbor in neighbors
             )
         if entity_successors:
             neighbors = random.sample(entity_successors, min(1, len(entity_successors)))
             if context:
                 context += ", "
             context += ", ".join(
-                f"{local_graph.get_edge_attributes(entity, neighbor, 'relation')} {neighbor}"
-                for neighbor in neighbors
+                f"{local_graph.get_edge_attributes(entity, neighbor, 'relation')} {neighbor}" for neighbor in neighbors
             )
 
         prompt = prompt.replace("[CONTEXT]", context)

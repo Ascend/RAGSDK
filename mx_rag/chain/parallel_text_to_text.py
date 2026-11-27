@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Union, Dict, Iterator
 from multiprocessing import Process, Value, Lock, Queue
@@ -31,13 +23,13 @@ class ParallelText2TextChain(SingleText2TextChain):
         "根据上述已知信息，简洁和专业地回答用户的问题。如果无法从已知信息中得到答案，请根据自身经验做出回答"
     )
 
-    NEXT_RAG_PROMPT = (
-        "下面是已知信息:"
-    )
+    NEXT_RAG_PROMPT = "下面是已知信息:"
 
     @validate_params(
-        prompt=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_PROMPT_LENGTH,
-                    message=f"param must be a str and its length meets (0, {MAX_PROMPT_LENGTH}]")
+        prompt=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= MAX_PROMPT_LENGTH,
+            message=f"param must be a str and its length meets (0, {MAX_PROMPT_LENGTH}]",
+        )
     )
     def __init__(self, prompt: str = FIRST_RAG_PROMPT, **kwargs):
         super().__init__(prompt=prompt, **kwargs)
@@ -46,19 +38,25 @@ class ParallelText2TextChain(SingleText2TextChain):
         self.lock = Lock()
 
     @validate_params(
-        text=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
-                  message=f"param must be a str and its length meets (0, {TEXT_MAX_LEN}]"),
-        llm_config=dict(validator=lambda x: isinstance(x, LLMParameterConfig),
-                        message="llm_config must be instance of LLMParameterConfig")
+        text=dict(
+            validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
+            message=f"param must be a str and its length meets (0, {TEXT_MAX_LEN}]",
+        ),
+        llm_config=dict(
+            validator=lambda x: isinstance(x, LLMParameterConfig),
+            message="llm_config must be instance of LLMParameterConfig",
+        ),
     )
-    def query(self, text: str, llm_config: LLMParameterConfig = LLMParameterConfig(temperature=0.5, top_p=0.95),
-              *args, **kwargs) -> Union[Dict, Iterator[Dict]]:
+    def query(
+        self,
+        text: str,
+        llm_config: LLMParameterConfig = LLMParameterConfig(temperature=0.5, top_p=0.95),
+        *args,
+        **kwargs,
+    ) -> Union[Dict, Iterator[Dict]]:
         return self._query(text, llm_config)
 
-    def _query(self,
-               question: str,
-               llm_config: LLMParameterConfig
-               ) -> Union[Dict, Iterator[Dict]]:
+    def _query(self, question: str, llm_config: LLMParameterConfig) -> Union[Dict, Iterator[Dict]]:
         """
             推理和检索并行查询 query
             首先开启prefill 推理检测进程，之后进行检索过程，如果检索完成，prefill未完成则此次回答包含检索内容

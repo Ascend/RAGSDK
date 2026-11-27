@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 from typing import Iterator
@@ -36,11 +27,14 @@ from mx_rag.utils.common import validate_params, BOOL_TYPE_CHECK_TIP
 
 class DocxLoader(BaseLoader, mxBaseLoader):
     """Loading logic for loading documents from docx."""
+
     EXTENSION = (".docx",)
 
     @validate_params(
-        vlm=dict(validator=lambda x: isinstance(x, Img2TextLLM) or x is None,
-                 message="param must be instance of Img2TextLLM or None")
+        vlm=dict(
+            validator=lambda x: isinstance(x, Img2TextLLM) or x is None,
+            message="param must be instance of Img2TextLLM or None",
+        )
     )
     def __init__(self, file_path: str, vlm: Img2TextLLM = None):
         """Initialize with filepath and options."""
@@ -68,8 +62,9 @@ class DocxLoader(BaseLoader, mxBaseLoader):
                 all_text.append(para_text)
 
         one_text = "\n\n".join([t for t in all_text])
-        one_text and (yield Document(page_content=one_text,
-                                     metadata={"source": os.path.basename(self.file_path), "type": "text"}))
+        one_text and (
+            yield Document(page_content=one_text, metadata={"source": os.path.basename(self.file_path), "type": "text"})
+        )
 
         if self.vlm:
             for rel in doc.part.rels.values():
@@ -77,12 +72,16 @@ class DocxLoader(BaseLoader, mxBaseLoader):
                     image_part = rel.target_part
                     image_data = image_part.blob
                     img_base64, image_summary = self._interpret_image(image_data, self.vlm)
-                    img_base64 and image_summary and (yield Document(page_content=image_summary,
-                                                                     metadata={
-                                                                         "source": os.path.basename(
-                                                                             self.file_path),
-                                                                         "image_base64": img_base64,
-                                                                         "type": "image"}))
+                    img_base64 and image_summary and (
+                        yield Document(
+                            page_content=image_summary,
+                            metadata={
+                                "source": os.path.basename(self.file_path),
+                                "image_base64": img_base64,
+                                "type": "image",
+                            },
+                        )
+                    )
 
     def _handle_table(self, element):
         """docx.oxml.table.CT_Tbl"""

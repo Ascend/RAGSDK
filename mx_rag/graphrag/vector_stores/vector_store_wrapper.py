@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import Optional, List
 import numpy as np
@@ -31,10 +22,10 @@ class VectorStoreWrapper:
     """
     A wrapper class for VectorStore.
     """
+
     @validate_params(
         vector_store=dict(
-            validator=lambda x: isinstance(x, VectorStore),
-            message="param must be an instance of VectorStore"
+            validator=lambda x: isinstance(x, VectorStore), message="param must be an instance of VectorStore"
         )
     )
     def __init__(self, vector_store: VectorStore) -> None:
@@ -91,6 +82,7 @@ class VectorStoreWrapper:
         """
         try:
             from mx_rag.storage.vectorstore.faiss_npu import MindFAISS
+
             if isinstance(self.vector_store, MindFAISS):
                 return self.vector_store.get_ntotal()
             return len(self.vector_store.get_all_ids())
@@ -110,6 +102,7 @@ class VectorStoreWrapper:
         # only MindFAISS needs to call save_local
         try:
             from mx_rag.storage.vectorstore.faiss_npu import MindFAISS
+
             if isinstance(self.vector_store, MindFAISS):
                 self.vector_store.save_local()
         except ImportError:

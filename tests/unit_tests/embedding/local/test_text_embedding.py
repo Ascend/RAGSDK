@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import os
 import random
@@ -101,19 +93,15 @@ class TestTextEmbedding(unittest.TestCase):
     @patch("transformers.AutoTokenizer.from_pretrained")
     @patch("transformers.is_torch_npu_available")
     @patch("sentence_transformers.models.Pooling")
-    def test_encode_success_fp16_mean(self,
-                                      pooling_mock,
-                                      torch_avail_mock,
-                                      tok_pre_mock,
-                                      model_pre_mock,
-                                      dir_check_mock):
+    def test_encode_success_fp16_mean(
+        self, pooling_mock, torch_avail_mock, tok_pre_mock, model_pre_mock, dir_check_mock
+    ):
         pooling_mock.return_value = self.Pooling()
         model_pre_mock.return_value = self.Model(1024, self.PretrainedConfig())
         tok_pre_mock.return_value = self.Tokenizer()
         torch_avail_mock.return_value = False
 
-        embed = TextEmbedding(model_path=self.model_path,
-                              pooling_method='mean')
+        embed = TextEmbedding(model_path=self.model_path, pooling_method='mean')
 
         texts = ['test_txt'] * 100
         ret = embed.embed_documents(texts=texts)
@@ -128,19 +116,15 @@ class TestTextEmbedding(unittest.TestCase):
     @patch("transformers.AutoTokenizer.from_pretrained")
     @patch("transformers.is_torch_npu_available")
     @patch("sentence_transformers.models.Pooling")
-    def test_encode_success_fp32_cls(self,
-                                     pooling_mock,
-                                     torch_avail_mock,
-                                     tok_pre_mock,
-                                     model_pre_mock,
-                                     dir_check_mock):
+    def test_encode_success_fp32_cls(
+        self, pooling_mock, torch_avail_mock, tok_pre_mock, model_pre_mock, dir_check_mock
+    ):
         pooling_mock.return_value = self.Pooling()
         model_pre_mock.return_value = self.Model(1024, self.PretrainedConfig())
         tok_pre_mock.return_value = self.Tokenizer()
         torch_avail_mock.return_value = True
 
-        embed = TextEmbedding(model_path=self.model_path,
-                              use_fp16=False)
+        embed = TextEmbedding(model_path=self.model_path, use_fp16=False)
 
         texts = ['test_txt'] * 100
         ret = embed.embed_documents(texts=texts)
@@ -155,20 +139,16 @@ class TestTextEmbedding(unittest.TestCase):
     @patch("transformers.AutoTokenizer.from_pretrained")
     @patch("transformers.is_torch_npu_available")
     @patch("sentence_transformers.models.Pooling")
-    def test_encode_failed_invalid_pooling(self,
-                                           pooling_mock,
-                                           torch_avail_mock,
-                                           tok_pre_mock,
-                                           model_pre_mock,
-                                           dir_check_mock):
+    def test_encode_failed_invalid_pooling(
+        self, pooling_mock, torch_avail_mock, tok_pre_mock, model_pre_mock, dir_check_mock
+    ):
         pooling_mock.return_value = self.Pooling()
         dir_check_mock.return_value = True
         model_pre_mock.return_value = self.Model(1024, self.PretrainedConfig())
         tok_pre_mock.return_value = self.Tokenizer()
         torch_avail_mock.return_value = True
         with self.assertRaises(ValueError):
-            embed = TextEmbedding(model_path=self.model_path,
-                                  pooling_method='no valid')
+            embed = TextEmbedding(model_path=self.model_path, pooling_method='no valid')
         embed = TextEmbedding(model_path=self.model_path)
         texts = ['test_txt'] * 100
         embed.embed_documents(texts)

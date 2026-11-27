@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union, Callable
@@ -54,7 +45,7 @@ class GraphStore(ABC):
 
     @abstractmethod
     def update_node_attributes_batch(
-            self, node_updates: List[Tuple[str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
+        self, node_updates: List[Tuple[str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
     ) -> None:
         pass
 
@@ -87,27 +78,21 @@ class GraphStore(ABC):
         pass
 
     @abstractmethod
-    def get_edge_attributes(
-            self, u: str, v: str, key: Optional[str] = None
-    ) -> Union[Dict[str, Any], Any]:
+    def get_edge_attributes(self, u: str, v: str, key: Optional[str] = None) -> Union[Dict[str, Any], Any]:
         pass
 
     @abstractmethod
     def update_edge_attributes_batch(
-            self, edge_updates: List[Tuple[str, str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
+        self, edge_updates: List[Tuple[str, str, Dict[str, Any]]], batch_size: int = 1024, append: bool = False
     ) -> None:
         pass
 
     @abstractmethod
-    def update_edge_attribute(
-            self, u: str, v: str, key: str, value: Any, append: bool = False
-    ) -> None:
+    def update_edge_attribute(self, u: str, v: str, key: str, value: Any, append: bool = False) -> None:
         pass
 
     @abstractmethod
-    def get_edges(
-            self, with_data: bool = True
-    ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
+    def get_edges(self, with_data: bool = True) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
         pass
 
     @abstractmethod
@@ -156,7 +141,7 @@ class GraphStore(ABC):
 
     @abstractmethod
     def get_subgraph_edges(
-            self, nodes: Iterable[str], with_data: bool = True
+        self, nodes: Iterable[str], with_data: bool = True
     ) -> Union[List[Tuple[str, str]], List[Tuple[str, str, Dict[str, Any]]]]:
         pass
 

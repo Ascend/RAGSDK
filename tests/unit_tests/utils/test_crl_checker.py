@@ -1,22 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 import datetime
 import tempfile
@@ -40,7 +32,7 @@ def _generate_test_crypto(temp_path):
     ca_public_key = ca_private_key.public_key()
 
     # Generate self-signed CA certificate
-    ca_subject = ca_issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, u"Test CA")])
+    ca_subject = ca_issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_subject)
@@ -60,7 +52,7 @@ def _generate_test_crypto(temp_path):
     peer_public_key = peer_private_key.public_key()
 
     # Generate peer certificate signed by CA
-    peer_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, u"Test Peer")])
+    peer_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test Peer")])
     peer_cert = (
         x509.CertificateBuilder()
         .subject_name(peer_subject)
@@ -75,7 +67,7 @@ def _generate_test_crypto(temp_path):
     peer_cert_path.write_bytes(peer_cert.public_bytes(serialization.Encoding.PEM))
 
     # Generate another peer certificate to be revoked
-    revoked_peer_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, u"Revoked Peer")])
+    revoked_peer_subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Revoked Peer")])
     revoked_peer_cert = (
         x509.CertificateBuilder()
         .subject_name(revoked_peer_subject)
@@ -161,12 +153,11 @@ class TestCRLCheckerWithCrypto(unittest.TestCase):
     def test_check_crl_fails_with_invalid_signature(self):
         # Create a different CA to sign the CRL, making the signature invalid
         other_ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        crl_builder = x509.CertificateRevocationListBuilder().issuer_name(
-            x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, u"Test CA")])
-        ).last_update(
-            datetime.datetime.now(datetime.timezone.utc)
-        ).next_update(
-            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)
+        crl_builder = (
+            x509.CertificateRevocationListBuilder()
+            .issuer_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")]))
+            .last_update(datetime.datetime.now(datetime.timezone.utc))
+            .next_update(datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1))
         )
         bad_crl = crl_builder.sign(other_ca_key, hashes.SHA256())
         bad_crl_path = self.tmp_path / "bad_sig.crl"
@@ -182,9 +173,9 @@ class TestCRLCheckerWithCrypto(unittest.TestCase):
     @patch('mx_rag.utils.crl_checker.datetime')
     def test_check_crl_time_expired_crl_denied(self, mock_datetime):
         # Set time to be after the CRL's next_update
-        mock_datetime.datetime.now.return_value = datetime.datetime.now(
-            datetime.timezone.utc
-        ) + datetime.timedelta(days=2)
+        mock_datetime.datetime.now.return_value = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+            days=2
+        )
         mock_datetime.timezone.utc = datetime.timezone.utc
 
         checker = CRLChecker(
@@ -197,9 +188,9 @@ class TestCRLCheckerWithCrypto(unittest.TestCase):
 
     @patch('mx_rag.utils.crl_checker.datetime')
     def test_check_crl_time_expired_crl_allowed(self, mock_datetime):
-        mock_datetime.datetime.now.return_value = datetime.datetime.now(
-            datetime.timezone.utc
-        ) + datetime.timedelta(days=2)
+        mock_datetime.datetime.now.return_value = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(
+            days=2
+        )
         mock_datetime.timezone.utc = datetime.timezone.utc
 
         checker = CRLChecker(

@@ -1,30 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
--------------------------------------------------------------------------
-This file is part of the RAGSDK project.
-Copyright (c) 2025 Huawei Technologies Co.,Ltd.
-
-RAGSDK is licensed under Mulan PSL v2.
-You can use this software according to the terms and conditions of the Mulan PSL v2.
-You may obtain a copy of Mulan PSL v2 at:
-
-         http://license.coscl.org.cn/MulanPSL2
-
-THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
-EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
-MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
-See the Mulan PSL v2 for more details.
--------------------------------------------------------------------------
-"""
-
+# Copyright (c) 2025 Huawei Technologies Co.,Ltd.
+# RAGSDK is licensed under Mulan PSL v2.
+# You can use this software according to the terms and conditions of the Mulan PSL v2.
+# You may obtain a copy of Mulan PSL v2 at:
+#          http://license.coscl.org.cn/MulanPSL2
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND,
+# EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT,
+# MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
+# See the Mulan PSL v2 for more details.
 
 from typing import List, Optional
 from tqdm import tqdm
 
 from mx_rag.llm import Text2TextLLM, LLMParameterConfig
 from mx_rag.graphrag.prompts.evaluate_qa import (
-    EVAL_GENERATION_TEMPLATE_CN, EVAL_GENERATION_TEMPLATE_EN, LLM_PLAIN_TEMPLATE
+    EVAL_GENERATION_TEMPLATE_CN,
+    EVAL_GENERATION_TEMPLATE_EN,
+    LLM_PLAIN_TEMPLATE,
 )
 from mx_rag.utils.common import Lang
 
@@ -37,11 +30,7 @@ class EvaluationStrategy:
     """
 
     def evaluate(
-        self,
-        questions: List[str],
-        answers: List[str],
-        responses: List[str],
-        language: Lang = Lang.CH
+        self, questions: List[str], answers: List[str], responses: List[str], language: Lang = Lang.CH
     ) -> List[str]:
         """
         Evaluate model responses.
@@ -58,9 +47,7 @@ class EvaluationStrategy:
         Raises:
             NotImplementedError: If not implemented in subclass.
         """
-        raise NotImplementedError(
-            "Subclasses of EvaluationStrategy must implement the evaluate method."
-        )
+        raise NotImplementedError("Subclasses of EvaluationStrategy must implement the evaluate method.")
 
 
 class GenerationEvaluationStrategy(EvaluationStrategy):
@@ -84,11 +71,7 @@ class GenerationEvaluationStrategy(EvaluationStrategy):
         self.llm_config = llm_config
 
     def evaluate(
-        self,
-        questions: List[str],
-        answers: List[str],
-        responses: List[str],
-        language: Lang = Lang.CH
+        self, questions: List[str], answers: List[str], responses: List[str], language: Lang = Lang.CH
     ) -> List[str]:
         """
         Evaluate responses using the generation evaluation template.
@@ -112,13 +95,7 @@ class GenerationEvaluationStrategy(EvaluationStrategy):
             eval_results.append(eval_result)
         return eval_results
 
-    def _build_prompt(
-        self,
-        question: str,
-        answer: str,
-        response: str,
-        language: Lang
-    ) -> str:
+    def _build_prompt(self, question: str, answer: str, response: str, language: Lang) -> str:
         """
         Build the evaluation prompt based on the language.
 
@@ -146,12 +123,7 @@ class QABaseModel:
         evaluation_strategy (Optional[EvaluationStrategy]): The evaluation strategy instance.
     """
 
-    def __init__(
-        self,
-        llm: Text2TextLLM,
-        llm_config: LLMParameterConfig,
-        metric: str = "generation"
-    ) -> None:
+    def __init__(self, llm: Text2TextLLM, llm_config: LLMParameterConfig, metric: str = "generation") -> None:
         """
         Initialize the QABaseModel.
 
@@ -178,11 +150,7 @@ class QABaseModel:
         return self._plain_generate(questions)
 
     def evaluate(
-        self,
-        questions: List[str],
-        answers: List[str],
-        responses: List[str],
-        language: Lang = Lang.CH
+        self, questions: List[str], answers: List[str], responses: List[str], language: Lang = Lang.CH
     ) -> List[str]:
         """
         Evaluate model responses using the selected evaluation strategy.
@@ -202,7 +170,7 @@ class QABaseModel:
         if not self.evaluation_strategy:
             raise ValueError(f"Metric '{self.metric}' is not supported.")
         return self.evaluation_strategy.evaluate(questions, answers, responses, language)
-    
+
     def _select_evaluation_strategy(self) -> Optional[EvaluationStrategy]:
         """
         Select the appropriate evaluation strategy based on the metric.
@@ -230,9 +198,7 @@ class QABaseModel:
             sys_messages = [
                 {
                     "role": "system",
-                    "content": (
-                        "You are a helpful AI assistant that answers questions as simply as possible."
-                    ),
+                    "content": ("You are a helpful AI assistant that answers questions as simply as possible."),
                 }
             ]
             prompt = LLM_PLAIN_TEMPLATE.format(question=question)
