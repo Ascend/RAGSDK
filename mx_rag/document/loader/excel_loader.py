@@ -167,13 +167,13 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
         file_check.SecFileCheck(self.file_path, self.MAX_SIZE).check()
         # 判断文件种类：支持 xlsx 与 xls 格式
         file_format = xlrd.inspect_format(self.file_path)
-        if not file_format or (file_format != "xlsx" and file_format != 'xls'):
+        if not file_format or file_format not in ("xlsx", "xls"):
             raise ValueError('file type is not xlsx and xls')
         if self.file_path.endswith(XLRD_EXTENSION):
             return self._load_xls()
         elif self.file_path.endswith(OPENPYXL_EXTENSION):
             if self._is_zip_bomb():
-                raise ValueError(f"file is a risk of zip bombs")
+                raise ValueError("file is a risk of zip bombs")
             else:
                 return self._load_xlsx()
         else:
@@ -228,13 +228,13 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
         column_end = ws.max_column + 1
         for row_index in range(first_row + 1, ws.max_row + 1):
             # 空行无数据，不解析
-            if row_index in blank_rows.keys():
+            if row_index in blank_rows:
                 continue
 
-            text_line = ""
+            parts = []
             for col_index in range(1, column_end):
                 # 空列无数据，不解析
-                if col_index in blank_cols.keys():
+                if col_index in blank_cols:
                     continue
 
                 val = self._parse_xlsx_cell(ws, row_index, col_index)
@@ -242,9 +242,9 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
                 if not val:
                     continue
 
-                text_line += str(ti).strip() + ":" + str(val).strip() + ";"
+                parts.append(str(ti).strip() + ":" + str(val).strip() + ";")
 
-            lines.append(text_line)
+            lines.append("".join(parts))
 
         return lines
 
@@ -283,13 +283,13 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
         ncols = ws.ncols
         for row_index in range(first_row + 1, ws.nrows):
             # 空行无数据，不解析
-            if row_index in blank_rows.keys():
+            if row_index in blank_rows:
                 continue
 
-            text_line = ""
+            parts = []
             for col_index in range(ncols):
                 # 空列无数据，不解析
-                if col_index in blank_cols.keys():
+                if col_index in blank_cols:
                     continue
                 val = self._parse_xls_cell(ws, row_index, col_index)
                 if not val:
@@ -298,11 +298,11 @@ class ExcelLoader(BaseLoader, mxBaseLoader):
                 ti = title[col_index - first_col]
 
                 if ti in ["time"] and 0 <= float(val) <= 1:
-                    text_line += str(ti) + ":" + str(self._exceltime_to_datetime(float(val))) + ";"
+                    parts.append(str(ti) + ":" + str(self._exceltime_to_datetime(float(val))) + ";")
                 else:
-                    text_line += str(ti).strip() + ":" + str(val).strip() + ";"
+                    parts.append(str(ti).strip() + ":" + str(val).strip() + ";")
 
-            lines.append(text_line)
+            lines.append("".join(parts))
 
         return lines
 

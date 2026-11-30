@@ -11,6 +11,7 @@
 # See the Mulan PSL v2 for more details.
 
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -76,7 +77,43 @@ class TestExcelLoader(unittest.TestCase):
     def test_load_csv(self):
         loader = ExcelLoader(os.path.join(self.data_dir, "test.csv"))
         with self.assertRaises(ValueError):
-            docs = loader.load()
+            loader.load()
+
+    def test_load_xlsx_one_sheet_join_output(self):
+        """Validate the loader assembles each row through "".join into the
+        'title:value;' format and skips an all-blank row.
+
+        A real workbook is written to a temporary file because ExcelLoader
+        validates the path in BaseLoader.__init__ (existence, size, owner,
+        mode), so a placeholder path cannot be used. Regression cover for the
+        parts-list + "".join row assembly.
+        """
+        from openpyxl import Workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "s1"
+        ws["A1"], ws["B1"], ws["C1"] = "title", "source", "link"
+        ws["A2"], ws["B2"], ws["C2"] = "t1", "src1", "www.1.com"
+        # row 3 intentionally left empty -> blank-row skip path
+        ws["A4"], ws["B4"], ws["C4"] = "t2", "src2", "www.2.com"
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            xlsx_path = os.path.join(temp_dir, "one_sheet_join.xlsx")
+            wb.save(xlsx_path)
+            wb.close()
+            # the loader only accepts files whose mode is within 0755, and the
+            # mode inherited from the umask is not guaranteed to be that strict
+            os.chmod(xlsx_path, 0o600)
+            docs = ExcelLoader(xlsx_path).load()
+
+        self.assertEqual(
+            [doc.page_content for doc in docs],
+            [
+                "title:t1;source:src1;link:www.1.com;",
+                "title:t2;source:src2;link:www.2.com;",
+            ],
+        )
 
 
 if __name__ == '__main__':
