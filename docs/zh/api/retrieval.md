@@ -13,7 +13,8 @@
 ```python
 from mx_rag.retrievers import Retriever
 # 所有参数需通过关键字参数传递
-Retriever(vector_store, document_store, embed_func, k, score_threshold)
+Retriever(vector_store=vector_store, document_store=document_store, embed_func=embed_func,
+          k=k, score_threshold=score_threshold, filter_dict=filter_dict)
 ```
 
 **依赖关系<a name="section424045119368"></a>**
@@ -121,11 +122,11 @@ def set_filter(filter_dict)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002018595425"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 将输入的query发送给大模型进行问题改写，然后再根据每个问题检索对应的topk个相似文档，对n个问题\*topk个文档去重和按文本长度排序。该类继承mx\_rag.retrievers.Retriever，通过调用基类的invoke方法使用检索功能，输入的query长度不超过100万。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.retrievers import MultiQueryRetriever
@@ -133,12 +134,12 @@ from mx_rag.retrievers import MultiQueryRetriever
 MultiQueryRetriever(llm, prompt, parser, llm_config)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |llm|Text2TextLLM|必选|大模型对象实例，具体类型请参见[Text2TextLLM](./llm_client.md#text2textllm)。|
-|prompt|langchain_core.prompts.PromptTemplate|可选|默认值如下，其中question字符串是固定的，不能更改，表示输入的问题；prompt.input_variables必须包含question，prompt.template的长度取值范围为(0,1 \* 1024 \* 1024]，表示提示词。注意：prompt和question的语言类型最好保持一致，或者指明大模型回答语言类型，否则会影响大模型回答效果。<br>```PromptTemplate(    input_variables=["question"],    template="""你是一个人工智能语言模型助理。您的任务是根据用户的原始问题，从不同角度改写生成3个问题。    请从1开始编号且用中文回答，每个问题用换行符分隔开。下面是一个改写例子：    样例原始问题：    你能告诉我关于爱因斯坦相关的信息吗？    样例改写生成后的3个问题：    1.爱因斯坦的生平和主要科学成就有哪些？    2.爱因斯坦在相对论和其他物理学领域有哪些重要贡献？    3.爱因斯坦的个人生活和他对社会的影响是怎样的？    需要改写的问题：{question}""")```|
+|prompt|langchain_core.prompts.PromptTemplate|可选|默认值如下，其中question字符串是固定的，不能更改，表示输入的问题；prompt.input_variables必须包含question，prompt.template的长度取值范围为(0,1 \* 1024 \* 1024]，表示提示词。注意：prompt和question的语言类型最好保持一致，或者指明大模型回答语言类型，否则会影响大模型回答效果。若使用 MindIE 服务，最终请求的输入 token 数受服务端的 `maxInputTokenLen` 和 `maxSeqLen` 限制。参见[MindIE 服务化配置](https://www.hiascend.com/document/detail/zh/mindie/230/mindiellm/llmdev/mindie_service0285.html)。<br>```PromptTemplate(    input_variables=["question"],    template="""你是一个人工智能语言模型助理。您的任务是根据用户的原始问题，从不同角度改写生成3个问题。    请从1开始编号且用中文回答，每个问题用换行符分隔开。下面是一个改写例子：    样例原始问题：    你能告诉我关于爱因斯坦相关的信息吗？    样例改写生成后的3个问题：    1.爱因斯坦的生平和主要科学成就有哪些？    2.爱因斯坦在相对论和其他物理学领域有哪些重要贡献？    3.爱因斯坦的个人生活和他对社会的影响是怎样的？    需要改写的问题：{question}""")```|
 |parser|langchain_core.output_parsers.BaseOutputParser|可选|对大模型返回内容处理的类OutputParser的实现类，默认值是DefaultOutputParser。其继承实现了langchain_core.output_parsers.BaseOutputParser，对大模型返回的多个问题通过数字编号进行拆分。|
 |llm_config|LLMParameterConfig|可选|调用大模型的参数，详细描述可参见[LLMParameterConfig](./llm_client.md#llmparameterconfig)。|
 
@@ -164,11 +165,11 @@ print(res)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000001989736728"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 将输入的query通过大模型提取关键词，再使用BM25进行topk检索，该类继承langchain\_core.retrievers.BaseRetriever，通过调用基类的invoke方法使用检索功能，输入的query长度不超过100万。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 from mx_rag.retrievers.bm_retriever import BMRetriever
@@ -176,7 +177,7 @@ from mx_rag.retrievers.bm_retriever import BMRetriever
 BMRetriever(docs, llm, k, llm_config, prompt, preprocess_func)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -184,10 +185,29 @@ BMRetriever(docs, llm, k, llm_config, prompt, preprocess_func)
 |llm|Text2TextLLM|必选|大模型对象实例，具体类型请参见[Text2TextLLM](./llm_client.md#text2textllm)。|
 |k|int|可选|检索返回的top k，取值范围：[1,10000]，默认值为1。|
 |llm_config|LLMParameterConfig|可选|调用大模型参数，此处默认值temperature为0.5，top_p为0.95，其余参数说明请参见[LLMParameterConfig](./llm_client.md#llmparameterconfig)。|
-|prompt|langchain_core.prompts.PromptTemplate|可选|默认值如下，其中question字符串是固定的，不能更改，表示输入的问题；prompt.input_variables必须包含question，prompt.template的长度取值范围为(0,1 \* 1024 \* 1024]，表示提示词。实际请求大模型的query为prompt拼接question。注意：prompt和question的语言类型最好保持一致，或者指明大模型回答语言类型，否则会影响大模型回答效果。<br>PromptTemplate(<br>input_variables=["question"],<br>template="""根据问题提取关键词，不超过10个。关键词尽量切分为动词、名词、或形容词等单独的词，<br>不要长词组（目的是更好的匹配检索到语义相关但表述不同的相关资料）。请根据给定参考资料提取关键词，关键词之间使用逗号分隔，比如{{关键词1, 关键词2}}<br>Question: CANN如何安装？<br>Keywords: CANN, 安装, install<br>Question: MindStudio 容器镜像怎么制作<br>Keywords: MindStudio, 容器镜像, Docker build<br>Question: {question}<br>Keywords:<br>""")|
+|prompt|langchain_core.prompts.PromptTemplate|可选|默认值如下，其中question字符串是固定的，不能更改，表示输入的问题；prompt.input_variables必须包含question，prompt.template的长度取值范围为(0,1 \* 1024 \* 1024]，表示提示词。实际请求大模型的query为prompt拼接question。注意：prompt和question的语言类型最好保持一致，或者指明大模型回答语言类型，否则会影响大模型回答效果。若使用 MindIE 服务，最终请求的输入 token 数受服务端的 `maxInputTokenLen` 和 `maxSeqLen` 限制。参见[MindIE 服务化配置](https://www.hiascend.com/document/detail/zh/mindie/230/mindiellm/llmdev/mindie_service0285.html)。|
 |preprocess_func|Callable[[str], List[str]]|可选|BM25检索前预处理，对大模型返回的文本串数据进行切分获取关键词列表。默认对字符串使用逗号进行切分。|
 
-**调用示例<a name="section129100236713"></a>**
+**默认提示词**
+
+```python
+PromptTemplate(
+    input_variables=["question"],
+    template="""根据问题提取关键词，不超过10个。关键词尽量切分为动词、名词、或形容词等单独的词，
+不要长词组（目的是更好的匹配检索到语义相关但表述不同的相关资料）。请根据给定参考资料提取关键词，关键词之间使用逗号分隔，比如{{关键词1, 关键词2}}
+Question: CANN如何安装？
+Keywords: CANN, 安装, install
+
+Question: RAGSDK 容器镜像怎么制作
+Keywords: RAGSDK, 容器镜像, Docker build
+
+Question: {question}
+Keywords:
+""",
+)
+```
+
+**调用示例<a name="section129100236713-2"></a>**
 
 ```python
 from mx_rag.document.loader import DocxLoader
@@ -210,18 +230,18 @@ print(res)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002299145589"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-4"></a>**
 
 使用BM25对输入的query进行topk检索，该类继承langchain\_core.retrievers.BaseRetriever，通过调用基类的invoke方法使用检索功能，输入的query长度不超过100万。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-4"></a>**
 
 ```python
 from mx_rag.retrievers.full_text_retriever import FullTextRetriever
-FullTextRetriever(document_store, k)
+FullTextRetriever(document_store=document_store, k=k, filter_dict=filter_dict)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -229,7 +249,7 @@ FullTextRetriever(document_store, k)
 |k|int|可选|检索返回的top k个MxDocument的数目，取值范围：[1,10000]，默认值为1。|
 |filter_dict|Dict|可选|默认为{}，由检索条件组成的字典，当前只支持对document_id进行过滤，过滤的文档id以列表形式传入，id列表长度不超过1000*1000。例如，需要在document_id为1，2，4这几篇文档中过滤，则传入的字典为{"document_id": [1, 2, 4]}。|
 
-**调用示例<a name="section129100236713"></a>**
+**调用示例<a name="section129100236713-3"></a>**
 
 ```python
 import getpass
@@ -253,17 +273,17 @@ print(full_retrieve.invoke("爪哇岛"))
 
 ### set\_filter<a name="ZH-CN_TOPIC_0000002319871057"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-2"></a>**
 
 设置全文检索的过滤条件。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def set_filter(filter_dict)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|

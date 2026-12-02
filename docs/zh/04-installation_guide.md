@@ -30,7 +30,7 @@ RAG SDK支持物理机部署和容器部署两种方式，本文档介绍在物�
 </tr>
 <tr>
 <td>Index SDK检索软件包</td>
-<td>Ascend-mindxsdk-mxindex_<em id="i13839185810816"><a name="i13839185810816"></a><a name="i13839185810816"></a>&lt;version&gt;</em>_linux-<em id="i21954331981"><a name="i21954331981"></a><a name="i21954331981"></a>&lt;arch&gt;</em>.run</td>
+<td>Ascend-mindxsdk-mxindex_<em id="i13839185810816"><a name="i13839185810816"></a>&lt;version&gt;</em>_linux-<em id="i21954331981"><a name="i21954331981"></a>&lt;arch&gt;</em>.run</td>
 <td>26.1.0</td>
 <td><a href="https://www.hiascend.com/zh/developer/download/community/result?module=sdk+cann">获取链接</a></td>
 </tr>
@@ -171,13 +171,13 @@ RAG SDK 提供三种安装方式：离线安装（run 包 / Wheel 包）、源�
    pip3 install -r <安装路径>/mxRag/requirements.txt
    ```
 
-10. 验证 RAG SDK 依赖包安装是否成功：
+10. 验证 RAG SDK 软件包是否已安装：
 
     ```bash
-    pip3 list | grep mxRag
+    python3 -m pip show mx-rag
     ```
 
-    若能检索到 `mxRag` 相关包，说明安装成功。
+    如果命令显示 `mx_rag` 的软件包信息，说明该软件包已安装。
 
     > [!NOTE]
     > 安装 RAG SDK 时可能出现报错信息：
@@ -230,7 +230,7 @@ RAG SDK 提供三种安装方式：离线安装（run 包 / Wheel 包）、源�
 2. 验证 RAG SDK 是否安装成功：
 
     ```bash
-    python3 -c "import mxRag; print('RAG SDK import: OK')"
+    python3 -c "import mx_rag; print('RAG SDK import: OK')"
     ```
 
 ### 离线安装：Wheel 包安装
@@ -290,7 +290,7 @@ RAG SDK 提供三种安装方式：离线安装（run 包 / Wheel 包）、源�
 1. 验证 RAG SDK Python 包是否可正常导入：
 
     ```bash
-    python3 -c "import mxRag; print('RAG SDK import: OK')"
+    python3 -c "import mx_rag; print('RAG SDK import: OK')"
     ```
 
 2. 验证环境变量是否设置正确：
@@ -325,45 +325,43 @@ RAG SDK 提供三种安装方式：离线安装（run 包 / Wheel 包）、源�
     bash Ascend-mindxsdk-mxrag_<version>_linux-<arch>.run --upgrade --install-path=<安装路径>
     ```
 
-    <i><version\></i>为版本号，<i><arch\></i>为操作系统架构，<i><npu\_type\></i>为芯片类型。
+    <i><version\></i>为版本号，<i><arch\></i>为操作系统架构。
 
     **表 1**  参数名及说明
 
     <a name="table17754104316374"></a>
-    <table><thead align="left"><tr id="row575494393716"><th class="cellrowborder" valign="top" width="35.18%" id="mcps1.2.3.1.1"><p id="p1875474393717"><a name="p1875474393717"></a><a name="p1875474393717"></a>参数名</p>
+    <table><thead align="left"><tr id="row575494393716"><th class="cellrowborder" valign="top" width="35.18%" id="mcps1.2.3.1.1"><p id="p1875474393717"><a name="p1875474393717"></a>参数名</p>
     </th>
-    <th class="cellrowborder" valign="top" width="64.82%" id="mcps1.2.3.1.2"><p id="p375584303712"><a name="p375584303712"></a><a name="p375584303712"></a>参数说明</p>
+    <th class="cellrowborder" valign="top" width="64.82%" id="mcps1.2.3.1.2"><p id="p375584303712"><a name="p375584303712"></a>参数说明</p>
     </th>
     </tr>
     </thead>
-    <tbody><tr id="row1975564333719"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p37557431375"><a name="p37557431375"></a><a name="p37557431375"></a>--upgrade</p>
+    <tbody><tr id="row1975564333719"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p37557431375"><a name="p37557431375"></a>--upgrade</p>
     </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p77551431377"><a name="p77551431377"></a><a name="p77551431377"></a>软件包升级操作命令，将<span id="ph1656424955418"><a name="ph1656424955418"></a><a name="ph1656424955418"></a>RAG SDK</span>升级到安装包所包含的版本。</p>
-    </td>
-    </tr>
-    <tr id="row167552043133716"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3755943183713"><a name="p3755943183713"></a><a name="p3755943183713"></a>--platform</p>
-    </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p0755943163719"><a name="p0755943163719"></a><a name="p0755943163719"></a>对应<span id="ph075594383717"><a name="ph075594383717"></a><a name="ph075594383717"></a>昇腾AI处理器</span>类型。</p>
-    <p id="p1399417513288"><a name="p1399417513288"></a><a name="p1399417513288"></a>请在安装昇腾AI处理器的服务器执行npu-smi info命令进行查询，将查询到的“Name”最后一位数字删掉，即是--platform的取值。</p>
-    <p id="p145658372256"><a name="p145658372256"></a><a name="p145658372256"></a>若是<span id="ph12325145818223"><a name="ph12325145818223"></a><a name="ph12325145818223"></a>Atlas 800I A3 超节点服务器</span>则取值为A3。</p>
-    <p id="p_new002"><a name="p_new002"></a><a name="p_new002"></a><b>注意：--platform 该参数当前版本已废弃使用，无需配置。</b></p>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p77551431377"><a name="p77551431377"></a>软件包升级操作命令，将<span id="ph1656424955418"><a name="ph1656424955418"></a>RAG SDK</span>升级到安装包所包含的版本。</p>
     </td>
     </tr>
-    <tr id="row15756174312379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p12756114363719"><a name="p12756114363719"></a><a name="p12756114363719"></a>--install-path</p>
+    <tr id="row167552043133716"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3755943183713"><a name="p3755943183713"></a>--platform</p>
     </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p19756943133712"><a name="p19756943133712"></a><a name="p19756943133712"></a>（可选）自定义软件包安装根目录。如未设置，默认为当前命令执行所在目录。配置的路径必须是"/"或"~"开头，路径取值合法字符为"a-zA-Z0-9_/-"。</p>
-    <p id="p14756174303720"><a name="p14756174303720"></a><a name="p14756174303720"></a>如使用自定义目录安装，建议在升级操作时使用该参数。</p>
-    <p id="p1637441211"><a name="p1637441211"></a><a name="p1637441211"></a>请确保配置的路径下已安装<span id="ph431844192119"><a name="ph431844192119"></a><a name="ph431844192119"></a>RAG SDK</span>。</p>
-    </td>
-    </tr>
-    <tr id="row97569438379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p1975694363720"><a name="p1975694363720"></a><a name="p1975694363720"></a>--quiet</p>
-    </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p1075634353718"><a name="p1075634353718"></a><a name="p1075634353718"></a><span id="ph264718181219"><a name="ph264718181219"></a><a name="ph264718181219"></a>表示静默操作</span><span id="ph1127692317123"><a name="ph1127692317123"></a><a name="ph1127692317123"></a>。</span></p>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p0755943163719"><a name="p0755943163719"></a>对应<span id="ph075594383717"><a name="ph075594383717"></a>昇腾AI处理器</span>类型。</p>
+    <p id="p_new002"><a name="p_new002"></a><b>该参数已废弃，仅为兼容旧命令而保留。安装或升级时可省略。</b></p>
     </td>
     </tr>
-    <tr id="row38771538191618"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3380154113280"><a name="p3380154113280"></a><a name="p3380154113280"></a>--whitelist</p>
+    <tr id="row15756174312379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p12756114363719"><a name="p12756114363719"></a>--install-path</p>
     </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p4380141182816"><a name="p4380141182816"></a><a name="p4380141182816"></a>可选参数，表示安装白名单特性，取值可以是operator或者whl，安装多个特性时，可以用逗号分隔。</p>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p19756943133712"><a name="p19756943133712"></a>（可选）自定义软件包安装根目录。如未设置，默认为当前命令执行所在目录。配置的路径必须是"/"或"~"开头，路径取值合法字符为"a-zA-Z0-9_/-"。</p>
+    <p id="p14756174303720"><a name="p14756174303720"></a>如使用自定义目录安装，建议在升级操作时使用该参数。</p>
+    <p id="p1637441211"><a name="p1637441211"></a>请确保配置的路径下已安装<span id="ph431844192119"><a name="ph431844192119"></a>RAG SDK</span>。</p>
+    </td>
+    </tr>
+    <tr id="row97569438379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p1975694363720"><a name="p1975694363720"></a>--quiet</p>
+    </td>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p1075634353718"><a name="p1075634353718"></a><span id="ph264718181219"><a name="ph264718181219"></a>表示静默操作</span><span id="ph1127692317123"><a name="ph1127692317123"></a>。</span></p>
+    </td>
+    </tr>
+    <tr id="row38771538191618"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3380154113280"><a name="p3380154113280"></a>--whitelist</p>
+    </td>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p4380141182816"><a name="p4380141182816"></a>可选参数，表示安装白名单特性，取值可以是operator或者whl，安装多个特性时，可以用逗号分隔。</p>
     </td>
     </tr>
     </tbody>

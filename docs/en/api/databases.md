@@ -190,7 +190,7 @@ OpenGaussDocstore(engine, encrypt_fn, decrypt_fn, enable_bm25, index_name)
 
 |Parameter|Data Type|Optional/Required|Description|
 |--|--|--|--|
-|engine|Engine|Required|An `Engine` instance. For details, see <a href="https://docs.sqlalchemy.org/en/20/core/connections.html#sqlalchemy.engine.Engine">Engine</a>. Only the OpenGauss dialect is supported.<br>> [!NOTE] The `Engine` instance comes from the user. Therefore, ensure that you use a secure connection method.|
+|engine|Engine|Required|An `Engine` instance. For details, see <a href="https://docs.sqlalchemy.org/en/20/core/connections.html#sqlalchemy.engine.Engine">Engine</a>. Only the OpenGauss dialect is supported.<br>Note: The `Engine` instance comes from the user. Therefore, ensure that you use a secure connection method.|
 |encrypt_fn|Callable[[str], str]|Optional|A callback that returns a string no longer than `128 * 1024 * 1024` characters. It encrypts the `chunk` content of the [ChunkModel class](#chunkmodel-class) and returns a string. When `add` saves data, the database stores the data processed by `encrypt_fn` in the `chunk` field.<br>If the uploaded document involves personal data such as bank card numbers, ID card numbers, passport numbers, or passwords, configure this parameter to ensure data security.|
 |decrypt_fn|Callable[[str], str]|Optional|A callback that returns a string no longer than `16 * 1024 * 1024` characters. It decrypts the `chunk` content of the `ChunkModel` class and returns a string. When `search` returns data, it returns the data processed by `decrypt_fn` in the `chunk` field.|
 |enable_bm25|bool|Optional|Specifies whether the database supports BM25 sparse retrieval. If you set this parameter to `False`, full-text search is unavailable and `full_text_search` always returns `[]`. The default value is `True`.|
@@ -447,14 +447,14 @@ Provides a knowledge database based on Milvus that mainly stores split chunk inf
 
 ```python
 from mx_rag.storage.document_store import MilvusDocstore
-MilvusDocstore(client, collection_name, enable_bm25, bm25_k1, bm25_b, auto_flush)
+MilvusDocstore(client, collection_name, enable_bm25, bm25_k1, bm25_b, auto_flush, encrypt_fn, decrypt_fn)
 ```
 
 **Input Parameters**
 
 |Parameter|Data Type|Optional/Required|Description|
 |--|--|--|--|
-|client|MilvusClient|Required|A `MilvusClient` instance. It supports <a href="https://milvus.io/docs/zh/connect-to-milvus-server.md">server mode</a> and <a href="https://milvus.io/docs/zh/milvus_lite.md">Lite mode</a>.<br>> [!NOTE] The `MilvusClient` instance comes from the user. Therefore, ensure that you use a secure connection method.|
+|client|MilvusClient|Required|A `MilvusClient` instance. It supports <a href="https://milvus.io/docs/zh/connect-to-milvus-server.md">server mode</a> and <a href="https://milvus.io/docs/zh/milvus_lite.md">Lite mode</a>.<br>Note: The `MilvusClient` instance comes from the user. Therefore, ensure that you use a secure connection method.|
 |collection_name|str|Optional|The collection name cannot be empty. The maximum length is 1024. The default value is `doc_store`.|
 |enable_bm25|bool|Optional|Specifies whether to enable BM25 sparse vector retrieval. The default value is `True`. If you set this parameter to `False`, full-text search is unavailable and `full_text_search` always returns `[]`.|
 |bm25_k1|float|Optional|Controls the term frequency saturation in BM25 sparse vector retrieval. A larger value gives more importance to term frequency in document ranking. The value range is `[1.2, 2.0]`. The default value is 1.2. For details, see <a href="https://milvus.io/docs/zh/full-text-search.md#Full-Text-Search">Milvus Full-Text Search</a>.|
@@ -1317,7 +1317,7 @@ OpenGaussDB(engine, collection_name, search_mode, index_type, metric_type)
 
 |Parameter|Data Type|Optional/Required|Description|
 |--|--|--|--|
-|engine|Engine|Required|An `Engine` instance. For details, see <a href="https://docs.sqlalchemy.org/en/20/core/connections.html#sqlalchemy.engine.Engine">Engine</a>. Only the OpenGauss dialect is supported.<br>> [!NOTE] The `Engine` instance comes from the user. Therefore, ensure that you use a secure connection method.|
+|engine|Engine|Required|An `Engine` instance. For details, see <a href="https://docs.sqlalchemy.org/en/20/core/connections.html#sqlalchemy.engine.Engine">Engine</a>. Only the OpenGauss dialect is supported.<br>Note: The `Engine` instance comes from the user. Therefore, ensure that you use a secure connection method.|
 |collection_name|str|Optional|The collection name cannot be empty. The maximum length is 1024. It must be a valid Python identifier. The default value is `vectorstore`.|
 |search_mode|SearchMode|Optional|The retrieval mode. Three modes are currently supported: dense retrieval (`DENSE`), sparse retrieval (`SPARSE`), and hybrid retrieval (`HYBRID`). The default value is dense retrieval. For an introduction to the type, see [SearchMode](#search_mode).|
 |index_type|str|Optional|The vector retrieval type. IVFFLAT and HNSW are currently supported. The default value is HNSW. This field is valid for dense vectors in dense retrieval and hybrid retrieval modes. Sparse vector retrieval uses HNSW and does not support configuration.|
@@ -1639,7 +1639,7 @@ MilvusDB(client, collection_name, search_mode, auto_id, index_type, metric_type,
 
 |Parameter|Data Type|Optional/Required|Description|
 |--|--|--|--|
-|client|MilvusClient|Required|A `MilvusClient` instance. It supports <a href="https://milvus.io/docs/zh/connect-to-milvus-server.md">server mode</a> and <a href="https://milvus.io/docs/zh/milvus_lite.md">Lite mode</a>.<br>> [!NOTE] The `MilvusClient` instance comes from the user. Therefore, ensure that you use a secure connection method.|
+|client|MilvusClient|Required|A `MilvusClient` instance. It supports <a href="https://milvus.io/docs/zh/connect-to-milvus-server.md">server mode</a> and <a href="https://milvus.io/docs/zh/milvus_lite.md">Lite mode</a>.<br>Note: The `MilvusClient` instance comes from the user. Therefore, ensure that you use a secure connection method.|
 |collection_name|str|Optional|The collection name cannot be empty. The maximum length is 1024. The default value is `rag_sdk`.|
 |search_mode|SearchMode|Optional|The retrieval mode. Three modes are currently supported: dense retrieval (`DENSE`), sparse retrieval (`SPARSE`), and hybrid retrieval (`HYBRID`). The default value is dense retrieval. For an introduction to the type, see [SearchMode](#search_mode).|
 |auto_id|bool|Optional|Specifies whether the primary key auto-increments. The default value is `False`.|
@@ -2302,3 +2302,4 @@ class SearchMode(Enum):
     DENSE = 0
     SPARSE = 1
     HYBRID = 2
+```

@@ -63,7 +63,7 @@ Configuration data structure for the memory cache.
 from gptcache.config import Config
 from mx_rag.cache import CacheConfig
 # Inherits from Config
-CacheConfig(cache_size, eviction_policy, auto_flush, data_save_folder, min_free_space, similarity_threshold, disable_report, lock)
+CacheConfig(cache_size, eviction_policy, data_save_folder, min_free_space, auto_flush, similarity_threshold, disable_report, lock)
 ```
 
 **Input Parameters**
@@ -72,9 +72,9 @@ CacheConfig(cache_size, eviction_policy, auto_flush, data_save_folder, min_free_
 |--|--|--|--|
 |cache_size|int|Required|Cache size. This configures the number of cache entries.<br>`cache_size` cannot be less than or equal to 0.<br>Value range: `(0, 100000]`.|
 |eviction_policy|EvictPolicy|Optional|Cache aging policy.<br>The default value is LRU. See [EvictPolicy](#evictpolicy) for details.|
-|auto_flush|int|Optional|Frequency for persisting data to disk. This is the number of cache entries after which the system performs one disk write.<br>Default value: `20`<br>Value range: `(0, cache_size]`.|
 |data_save_folder|str|Optional|Path for persisting cache data. The path length cannot exceed 1024, and the path cannot be a symbolic link or a relative path.<li>The size of each file in the directory cannot exceed 100 GB, the directory depth cannot exceed 64, and the total number of files cannot exceed 512.</li><li>The running user's group and users other than the running user must not have write permission to files in that directory.</li><li>The group of the files in the directory and the group of the parent directory of those files must belong to the running user.</li><br>Default value: the current user's home directory + `"/Ascend/mxRag/cache_save_folder"`. If the path does not exist, you must create it. The storage path cannot be in the following path list: `["/etc", "/usr/bin", "/usr/lib", "/usr/lib64", "/sys/", "/dev/", "/sbin", "/tmp"]`.|
 |min_free_space|int|Optional|Available space check for the disk persistence path, in bytes. Default value: `1 GB`.<br>Value range: `[20 MB, 100 GB]`.|
+|auto_flush|int|Optional|Frequency for persisting data to disk. This is the number of cache entries after which the system performs one disk write.<br>Default value: `20`<br>Value range: `(0, cache_size]`.|
 |similarity_threshold|float|Optional|Similarity calculation threshold.<br>Default value: `0.8`<br>Value range: `[0.0, 1.0]`.|
 |disable_report|bool|Optional|Whether to support telemetry data.<br>Default value: `False`<br>Value range: `True` means not supported, and `False` means supported.|
 |lock|multiprocessing.synchronize.Lock, _thread.LockType|Optional|`CacheConfig` does not support multithreaded or multiprocess processing. If you need to call this interface from multiple processes or threads, you must acquire a lock. Default value: `None`.<br>Possible values:<br>`None`: Do not use a lock. In this case, the interface does not support concurrency.<br>`multiprocessing.Lock()`: Process lock. In this case, the interface supports multiprocess calls.<br>`threading.Lock()`: Thread lock. In this case, the interface supports multithreaded calls.|
@@ -660,7 +660,7 @@ Provides an interface for querying the cache. When the cache cannot answer the q
 **Function Prototype**
 
 ```python
-def query(text, *args, **kwargs) -> Union[Dict, Iterator[Dict]]
+def query(text, llm_config, *args, **kwargs) -> Union[Dict, Iterator[Dict]]
 ```
 
 **Input Parameters**
@@ -784,7 +784,7 @@ QAGenerationConfig(titles, contents, tokenizer, llm, max_tokens, qas_num)
 |contents|List[str]|Required|Body list. The titles and bodies correspond one to one. List length range: `[1, 10000]`. String length range: `[1, 1048576]`.|
 |tokenizer|transformers.PreTrainedTokenizerBase|Required|Tokenizer instance loaded through `AutoTokenizer.from_pretrained`. Loading external models has security risks, so set `local_files_only` to `True`.|
 |llm|Text2TextLLM|Required|LLM object instance. See [Text2TextLLM](./llm_client.md#text2textllm) for the specific type.|
-|max_tokens|int|Optional|Maximum token size used to truncate the body. The excess is discarded. Value range: `[500, 100000]`. Default value: `1000`. The actual effective value depends on the MindIE configuration. See the description of `maxSeqLen` in the "Core Concepts and Configuration > Configuration Parameter Descriptions (Service-Based)" section of the MindIE LLM Development Guide.|
+|max_tokens|int|Optional|Maximum token size used to truncate the body. The excess is discarded. Value range: `[500, 100000]`. Default value: `1000`. When using a MindIE service, its input limits apply to the final request, including the body, title, and prompts. See the [MindIE serving configuration](https://www.hiascend.com/doc_center/source/en/mindie/230/LLMframe/llmdev/mindie_service0285.html).|
 |qas_num|int|Optional|Number of QA pairs to generate. Value range: `[1, 10]`. Default value: `5`.|
 
 **Example**

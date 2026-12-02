@@ -286,7 +286,7 @@ LLMParameterConfig(max_tokens, presence_penalty, frequency_penalty, temperature,
 
 |Parameter|Data Type|Optional/Required|Description|
 |--|--|--|--|
-|max_tokens|int|Optional|Maximum number of tokens that inference can generate. Value range: `[1, 100000]`. The default value is 512. Pass this value through `kwargs`. The actual valid value depends on the MindIE configuration. For details, see the description of `maxSeqLen` in the "Core Concepts and Configuration > Configuration Parameter Description (Service-Based)" section of the MindIE LLM Development Guide.|
+|max_tokens|int|Optional|Maximum number of tokens that inference can generate. Value range: `[1, 100000]`. The default value is 512. Pass this value through `kwargs`. When using a MindIE service, the generated token count is also limited by the server's `maxIterTimes` and the sequence space remaining after subtracting the input token count from `maxSeqLen`. See the [MindIE serving configuration](https://www.hiascend.com/doc_center/source/en/mindie/230/LLMframe/llmdev/mindie_service0285.html).|
 |presence_penalty|float, int|Optional|Controls how the model penalizes new tokens based on whether they have already appeared in the text so far. Positive values increase the likelihood that the model will talk about new topics by penalizing words it has already used. Value range: [-2.0, 2.0]. The default value is 0.0.|
 |frequency_penalty|float, int|Optional|Controls how the model penalizes new tokens based on the existing frequency of words or tokens in the text. Positive values reduce the likelihood that the model repeats words on a line by penalizing words it has already used frequently. Value range: [-2.0, 2.0]. The default value is 0.0.|
 |seed|int|Optional|Random seed used to specify the inference process. The same `seed` value ensures reproducible inference results, and different `seed` values increase the randomness of inference results. Value range: `[0, 2 ** 31 - 1]`. If you do not pass this parameter, the system generates a random `seed` value. The default value is `None`.|
@@ -396,7 +396,7 @@ Interact with the VLM service to obtain the inference result of the VLM model.
 **Prototype**
 
 ```python
-def chat(image_url, prompt, sys_messages, role, llm_config)
+def chat(image_url, sys_messages, role, llm_config)
 ```
 
 **Parameters**

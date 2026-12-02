@@ -184,11 +184,11 @@ print(llm_data)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000001981995500"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 单轮对话Chain，实现基本的问答对话功能，继承Chain，参考[基本对话功能](#section175571825169)。也可实现图文并茂对话功能，参考[图文并茂对话功能](#section175571825169)。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.chain import SingleText2TextChain
@@ -474,18 +474,18 @@ print(response)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002023612945"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 支持检索并行推理文生文对话Chain。继承了SingleText2TextChain基类，节省检索时延。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 from mx_rag.chain import ParallelText2TextChain
 class ParallelText2TextChain(SingleText2TextChain)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -537,17 +537,17 @@ def _user_content_builder(query: str, docs: List[Document], prompt: str) -> str:
 
 ### query<a name="ZH-CN_TOPIC_0000002023613429"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-2"></a>**
 
 RAG SDK对话功能。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def query(text: str, llm_config, *args, **kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -592,11 +592,11 @@ print(answer)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002195686116"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-4"></a>**
 
 知识图谱Chain，继承自[SingleText2TextChain](#singletext2textchain)，调用示例可参考：[调用示例](./knowledge_graph.md#类功能)。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-4"></a>**
 
 ```python
 from mx_rag.chain.single_text_to_text import GraphRagText2TextChain
@@ -619,13 +619,13 @@ GraphRagText2TextChain(llm, retriever, reranker)
 
 调用此接口进行知识图谱知识问答。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def query(text, llm_config, *args, **kwargs)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -634,7 +634,7 @@ def query(text, llm_config, *args, **kwargs)
 |args|列表|可选|继承父类方法签名，此处未使用。|
 |kwargs|字典|可选|继承父类方法签名，此处未使用。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|

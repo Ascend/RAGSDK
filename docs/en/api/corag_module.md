@@ -1,12 +1,12 @@
 # CoRAG Interface Reference
 
-# CoRAG Module
+## CoRAG Module
 
 CoRAG (Chain of Retrieval-Augmented Generation) is a multi-turn question-answering framework based on chained retrieval-augmented generation. It iteratively generates subqueries, retrieves relevant documents, and integrates the information to support deep reasoning and answering complex questions.
 
-## `CoRagBaseConfig`
+### `CoRagBaseConfig`
 
-### Class Functionality
+#### Class Functionality
 
 **Function Description**
 
@@ -45,7 +45,7 @@ CoRagBaseConfig(base_llm, retrieve_api_url, num_threads, max_path_length, final_
 
 The API supports multiple response formats. Common examples are as follows.
 
-### Format 1: Standard Format with `document_ids` and `documents`
+#### Format 1: Standard Format with `document_ids` and `documents`
 
 ```json
 {
@@ -54,7 +54,7 @@ The API supports multiple response formats. Common examples are as follows.
 }
 ```
 
-### Format 2: Format with the `chunks` Field
+#### Format 2: Format with the `chunks` Field
 
 ```json
 {
@@ -65,7 +65,7 @@ The API supports multiple response formats. Common examples are as follows.
 }
 ```
 
-### Format 3: Format with the `data` Field
+#### Format 3: Format with the `data` Field
 
 ```json
 {
@@ -82,7 +82,7 @@ The API supports multiple response formats. Common examples are as follows.
 }
 ```
 
-### Format 4: Format with the `results` Field
+#### Format 4: Format with the `results` Field
 
 ```json
 {
@@ -99,7 +99,7 @@ The API supports multiple response formats. Common examples are as follows.
 }
 ```
 
-### Format 5: Format with the `docs` Field
+#### Format 5: Format with the `docs` Field
 
 ```json
 {
@@ -116,7 +116,7 @@ The API supports multiple response formats. Common examples are as follows.
 }
 ```
 
-### Format 6: Format with the `passages` Field
+#### Format 6: Format with the `passages` Field
 
 ```json
 {
@@ -136,9 +136,9 @@ The API supports multiple response formats. Common examples are as follows.
 - Document IDs can be extracted from the following fields: `id` and `doc_id`.
 - The API also supports returning a list of strings directly or a list of dictionaries containing the preceding fields.
 
-## `ReasoningPath`
+### `ReasoningPath`
 
-### Class Functionality
+#### Class Functionality
 
 **Function Description**
 
@@ -162,9 +162,9 @@ ReasoningPath(original_query, subqueries, subanswers, document_ids, reasoning_st
 | reasoning\_steps    | List\[str]          | Optional          | \[]           | List of reasoning steps. Each subquery corresponds to one reasoning step. |
 | documents           | List\[List\[str]]   | Optional          | \[]           | List of document contents. Each subquery corresponds to multiple document contents. |
 
-## `CoRagAgent`
+### `CoRagAgent`
 
-### Class Functionality
+#### Class Functionality
 
 **Function Description**
 
@@ -174,7 +174,7 @@ The CoRAG agent class generates reasoning paths and final answers. It is the cor
 
 ```python
 from mx_rag.corag.corag_agent import CoRagAgent
-CoRagAgent(base_llm, retrieve_api_url, final_llm, sub_answer_llm)
+CoRagAgent(base_llm, retrieve_api_url, final_llm, sub_answer_llm, retrieve_top_k, client_param)
 ```
 
 **Parameters**
@@ -188,7 +188,7 @@ CoRagAgent(base_llm, retrieve_api_url, final_llm, sub_answer_llm)
 | retrieve\_top\_k   | int          | Optional          | 5             | Number of documents returned by the retrieval API. The default value is 5.                               |
 | client\_param      | ClientParam  | Optional          | ClientParam() | HTTP client parameters used to configure request behavior. See [ClientParam](./universal_api.md#clientparam) for details. |
 
-### Usage Example
+#### Usage Example
 
 ```python
 from mx_rag.corag.corag_agent import CoRagAgent
@@ -227,7 +227,7 @@ final_answer = agent.generate_final_answer(
 print("Final answer:", final_answer)
 ```
 
-### `sample_path`
+#### `sample_path`
 
 **Function Description**
 
@@ -253,7 +253,7 @@ def sample_path(self, query, task_desc, max_path_length)
 | ------------- | ------------------------------------------------ |
 | ReasoningPath | A `ReasoningPath` object that contains the complete reasoning path. |
 
-### `generate_final_answer`
+#### `generate_final_answer`
 
 **Function Description**
 
@@ -278,9 +278,9 @@ def generate_final_answer(self, rag_path, task_description)
 | --------- | ------------------------------ |
 | str       | Text of the generated final answer. |
 
-## `SampleGenerator`
+### `SampleGenerator`
 
-### Class Functionality
+#### Class Functionality
 
 **Function Description**
 
@@ -299,7 +299,7 @@ SampleGenerator(config)
 | -------------- | ---------------- | ----------------- | --------------------------------------------------------------------------- |
 | config         | CoRagBaseConfig  | Required          | Configuration object that contains the LLM instance, API address, and parallel parameters. See [CoRagBaseConfig](#coragbaseconfig) for details. |
 
-### Usage Example
+#### Usage Example
 
 ```python
 from mx_rag.corag.sample_generator import SampleGenerator
@@ -337,7 +337,7 @@ samples = generator.generate(
 print("Number of generated samples:", sum(len(query_samples) for query_samples in samples))
 ```
 
-### `generate`
+#### `generate`
 
 **Function Description**
 
@@ -363,11 +363,11 @@ def generate(self, input_file, output_file, n_samples)
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | List\[List\[Dict\[str, Any]]]   | Processed sample list. Example: `{"type": "subquery_generation", "messages": [{"role": "user", "content": "..."}, {"role": "assistant", "content": "SubQuery: ..."}]}`. |
 
-## Fine Tuning
+### Fine Tuning
 
-### `FineTuneArguments`
+#### `FineTuneArguments`
 
-#### Class Functionality
+##### Class Functionality
 
 **Function Description**
 
@@ -388,9 +388,9 @@ FineTuneArguments(model_name_or_path, train_file, max_len)
 | train\_file            | Optional\[str]  | Optional          | Path to the training data file in JSONL format. The default value is "data/aligned_train.jsonl". |
 | max\_len               | int             | Optional          | Maximum input sequence length after tokenization. The default value is 2048.               |
 
-### `SubqueryFineTuner`
+#### `SubqueryFineTuner`
 
-#### Class Functionality
+##### Class Functionality
 
 **Function Description**
 
@@ -412,7 +412,7 @@ SubqueryFineTuner(finetune_args, train_args)
 
 **Core Method**
 
-#### `train`
+##### `train`
 
 **Function Description**
 
@@ -428,7 +428,7 @@ def train(self)
 
 No return value. After training finishes, the model and tokenizer are saved to the specified directory.
 
-### Usage Example
+#### Usage Example
 
 **Basic Usage Example**
 
@@ -471,9 +471,9 @@ tuner = SubqueryFineTuner(finetune_args, train_args)
 tuner.train()
 ```
 
-## `CoRagEvaluator`
+### `CoRagEvaluator`
 
-### Class Functionality
+#### Class Functionality
 
 **Function Description**
 
@@ -492,7 +492,7 @@ CoRagEvaluator(config)
 | -------------- | ---------------- | ----------------- | --------------------------------------------------------------------------- |
 | config         | CoRagBaseConfig  | Required          | Configuration object that contains the LLM instance, API address, and parallel parameters. See [CoRagBaseConfig](#coragbaseconfig) for details. |
 
-### Usage Example
+#### Usage Example
 
 ```python
 from mx_rag.corag.evaluator import CoRagEvaluator
@@ -532,7 +532,7 @@ eval_results = evaluator.evaluate(
 print("Evaluation summary:", eval_results[0])
 ```
 
-### `evaluate`
+#### `evaluate`
 
 **Function Description**
 

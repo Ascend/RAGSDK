@@ -95,11 +95,11 @@ def add(documents, document_id)
 
 #### delete<a name="ZH-CN_TOPIC_0000002018595269"></a>
 
-**功能描述<a name="section1031631414920"></a>**
+**功能描述<a name="section1031631414920-2"></a>**
 
 删除document\_id对应的所有知识片段。
 
-**函数原型<a name="section1247913102108"></a>**
+**函数原型<a name="section1247913102108-2"></a>**
 
 ```python
 @abstractmethod
@@ -121,11 +121,11 @@ def search(chunk_id) -> MxDocument
 
 #### get\_all\_chunk\_id<a name="ZH-CN_TOPIC_0000002230991353"></a>
 
-**功能描述<a name="section126871434117"></a>**
+**功能描述<a name="section126871434117-2"></a>**
 
 查询所有知识片段对应的ID，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section868519111050"></a>**
+**函数原型<a name="section868519111050-2"></a>**
 
 ```python
 @abstractmethod
@@ -134,11 +134,11 @@ def get_all_chunk_id(self) -> List[int]
 
 #### get\_all\_document\_id<a name="ZH-CN_TOPIC_0000002195791126"></a>
 
-**功能描述<a name="section126871434117"></a>**
+**功能描述<a name="section126871434117-3"></a>**
 
 查询所有文档对应的ID，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section868519111050"></a>**
+**函数原型<a name="section868519111050-3"></a>**
 
 ```python
 @abstractmethod
@@ -147,11 +147,11 @@ def get_all_document_id(self) -> List[int]
 
 #### update<a name="ZH-CN_TOPIC_0000002286901430"></a>
 
-**功能描述<a name="section126871434117"></a>**
+**功能描述<a name="section126871434117-4"></a>**
 
 更新关系数据库的chunk片段。
 
-**函数原型<a name="section868519111050"></a>**
+**函数原型<a name="section868519111050-4"></a>**
 
 ```python
 @abstractmethod
@@ -160,11 +160,11 @@ def update(chunk_ids: List[int], texts: List[str])
 
 #### search\_by\_document\_id<a name="ZH-CN_TOPIC_0000002321460913"></a>
 
-**功能描述<a name="section126871434117"></a>**
+**功能描述<a name="section126871434117-5"></a>**
 
 根据document\_id返回对应的文档片段。
 
-**函数原型<a name="section868519111050"></a>**
+**函数原型<a name="section868519111050-5"></a>**
 
 ```python
 @abstractmethod
@@ -272,23 +272,23 @@ def add(documents, document_id)
 
 #### delete<a name="ZH-CN_TOPIC_0000002209832349"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-2"></a>**
 
 在关系型数据库中删除文档的切片信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def delete(document_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |document_id|int|必选|文档ID，参见数据库模型[DocumentModel类](#documentmodel类)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -296,23 +296,23 @@ def delete(document_id)
 
 #### search<a name="ZH-CN_TOPIC_0000002174665970"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-3"></a>**
 
 在关系型数据库中搜索文档信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def search(chunk_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |chunk_id|int|必选|文档索引，取值范围为大于等于0。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -320,17 +320,17 @@ def search(chunk_id)
 
 #### get\_all\_chunk\_id<a name="ZH-CN_TOPIC_0000002174506270"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-4"></a>**
 
 查询所有知识片段对应的ID，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def get_all_chunk_id()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -338,17 +338,17 @@ def get_all_chunk_id()
 
 #### get\_all\_document\_id<a name="ZH-CN_TOPIC_0000002195631538"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-5"></a>**
 
 查询所有文档对应的ID，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
 def get_all_document_id()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-5"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -356,17 +356,17 @@ def get_all_document_id()
 
 #### full\_text\_search<a name="ZH-CN_TOPIC_0000002265065250"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-6"></a>**
 
 在关系型数据库中搜索文档信息。如果创建OpenGaussDocstore实例时，参数enable\_bm25设置为False，则无法使用此接口，会返回空列表。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-6"></a>**
 
 ```python
 def full_text_search(query, top_k, filter_dict) -> List[MxDocument]
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -374,7 +374,7 @@ def full_text_search(query, top_k, filter_dict) -> List[MxDocument]
 |top_k|int|可选|返回检索到的最匹配的chunk数量，默认值为3，若该参数的值大于实际检索到的有效chunk数量，则只返回有效的chunk，取值范围(0, 10000]|
 |filter_dict|Dict|必选|由检索条件组成的字典，当前只支持对document_id进行过滤，过滤的文档id以列表形式传入，id列表长度不超过1000*1000。例如，需要在document_id为1，2，4这几篇文档中过滤，则传入的字典为{"document_id": [1, 2, 4]}。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-6"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -382,11 +382,11 @@ def full_text_search(query, top_k, filter_dict) -> List[MxDocument]
 
 #### drop<a name="ZH-CN_TOPIC_0000002265008298"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-7"></a>**
 
 删除当前实例管理的数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-7"></a>**
 
 ```python
 def drop()
@@ -394,11 +394,11 @@ def drop()
 
 #### search\_by\_document\_id<a name="ZH-CN_TOPIC_0000002321478693"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-8"></a>**
 
 通过document\_id获取对应文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-8"></a>**
 
 ```python
 def search_by_document_id(document_id: int)
@@ -410,7 +410,7 @@ def search_by_document_id(document_id: int)
 |--|--|--|--|
 |document_id|int|必选|文档索引，取值范围为大于等于0。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-7"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -418,17 +418,17 @@ def search_by_document_id(document_id: int)
 
 #### update<a name="ZH-CN_TOPIC_0000002286919214"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-9"></a>**
 
 更新关系数据库中的文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-9"></a>**
 
 ```python
 def update(chunk_ids: List[int], texts: List[str])
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -439,18 +439,18 @@ def update(chunk_ids: List[int], texts: List[str])
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002160273930"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 提供基于Milvus的知识数据库，主要存储切分后的chunk信息。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.storage.document_store import MilvusDocstore
-MilvusDocstore(client, collection_name, enable_bm25, bm25_k1, bm25_b, auto_flush)
+MilvusDocstore(client, collection_name, enable_bm25, bm25_k1, bm25_b, auto_flush, encrypt_fn, decrypt_fn)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -463,7 +463,7 @@ MilvusDocstore(client, collection_name, enable_bm25, bm25_k1, bm25_b, auto_flush
 |encrypt_fn|Callable[[str], str]|可选| 回调方法，返回值为字符串且长度不超过128*1024*1024，enable_bm25为False时生效，当调用add或update时，使用encrypt_fn方法对文档page_content加密后入库。<br>如果上传的文档涉及银行卡号、身份证号、护照号、口令等个人数据，请配置该参数保证个人数据安全。|
 |decrypt_fn|Callable[[str], str]|可选| 回调方法，返回值为字符串且长度不超过16*1024*1024，enable_bm25为False时生效，调用查询类接口时对使用decrypt_fn对page_content解密后返回。|
 
-**调用示例<a name="section139398168249"></a>**
+**调用示例<a name="section139398168249-2"></a>**
 
 ```python
 import getpass
@@ -493,24 +493,24 @@ chunk_store.search_by_document_id(document_id)
 
 #### add<a name="ZH-CN_TOPIC_0000002160114186"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-10"></a>**
 
 在数据库中保存文档的切片信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-10"></a>**
 
 ```python
 def add(documents, document_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |documents|List[MxDocument]，MxDocument参见[MxDocument](#mxdocument)|必选|文档切片对象列表，不能为空列表，列表长度不能超过1000 * 1000。|
 |document_id|int|必选|文档ID，参见数据库模型[DocumentModel类](#documentmodel类)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-8"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -518,23 +518,23 @@ def add(documents, document_id)
 
 #### delete<a name="ZH-CN_TOPIC_0000002195515009"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-11"></a>**
 
 在数据库中删除文档的切片信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-11"></a>**
 
 ```python
 def delete(document_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-6"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |document_id|int|必选|文档ID，参见数据库模型[DocumentModel类](#documentmodel类)|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-9"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -542,23 +542,23 @@ def delete(document_id)
 
 #### search<a name="ZH-CN_TOPIC_0000002195480669"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-12"></a>**
 
 在数据库中搜索文档信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-12"></a>**
 
 ```python
 def search(chunk_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |chunk_id|int|必选|文档索引，取值范围为大于等于0。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-10"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -566,17 +566,17 @@ def search(chunk_id)
 
 #### get\_all\_chunk\_id<a name="ZH-CN_TOPIC_0000002195492801"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-13"></a>**
 
 在关系型数据库中查询文档片段对应id。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-13"></a>**
 
 ```python
 def get_all_chunk_id()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-11"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -584,17 +584,17 @@ def get_all_chunk_id()
 
 #### get\_all\_document\_id<a name="ZH-CN_TOPIC_0000002230991357"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-14"></a>**
 
 查询所有文档对应的id，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-14"></a>**
 
 ```python
 def get_all_document_id()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-12"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -602,17 +602,17 @@ def get_all_document_id()
 
 #### full\_text\_search<a name="ZH-CN_TOPIC_0000002256361794"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-15"></a>**
 
 在数据库中搜索文本信息，搜索使用BM25稀疏向量检索，如果创建MilvusDocstore实例时，参数enable\_bm25设置为False，则无法使用此接口，会返回空列表。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-15"></a>**
 
 ```python
 def full_text_search(query, top_k, drop_ratio_search, filter_dict)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-8"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -621,7 +621,7 @@ def full_text_search(query, top_k, drop_ratio_search, filter_dict)
 |drop_ratio_search|float|可选|在bm25稀疏向量搜索过程中排除的小向量值的比例。该选项可通过指定忽略查询向量中最小值的比例，对搜索过程进行微调。它有助于平衡搜索精度和性能。drop_ratio_search的值越小，这些小值对最终得分的贡献就越小。通过忽略一些小值，可以提高搜索性能，同时将对精确度的影响降到最低。取值范围[0, 1)，默认为0.2，具体说明请参考<a href="https://milvus.io/docs/zh/index.md?tab=sparse">Milvus稀疏嵌入</a>相关部分|
 |filter_dict|Dict|必选|由检索条件组成的字典，当前只支持对document_id进行过滤，过滤的文档id以列表形式传入，id列表长度不超过1000*1000。例如，需要在document_id为1，2，4这几篇文档中过滤，则传入的字典为{"document_id": [1, 2, 4]}。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-13"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -629,18 +629,18 @@ def full_text_search(query, top_k, drop_ratio_search, filter_dict)
 
 #### client<a name="ZH-CN_TOPIC_0000002293680285"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-16"></a>**
 
 获取实例的milvus代理。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-16"></a>**
 
 ```python
 @property
 def client()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-14"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -648,18 +648,18 @@ def client()
 
 #### collection\_name<a name="ZH-CN_TOPIC_0000002293753349"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-17"></a>**
 
 获取实例的milvus服务collection名字。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-17"></a>**
 
 ```python
 @property
 def collection_name()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-15"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -667,11 +667,11 @@ def collection_name()
 
 #### drop\_collection<a name="ZH-CN_TOPIC_0000002259183232"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-18"></a>**
 
 删除实例的milvus服务collection数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-18"></a>**
 
 ```python
 def drop_collection()
@@ -679,23 +679,23 @@ def drop_collection()
 
 #### search\_by\_document\_id<a name="ZH-CN_TOPIC_0000002287022500"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-19"></a>**
 
 通过document\_id获取对应文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-19"></a>**
 
 ```python
 def search_by_document_id(document_id: int)
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |document_id|int|必选|文档索引，取值范围为大于等于0。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-16"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -703,17 +703,17 @@ def search_by_document_id(document_id: int)
 
 #### update<a name="ZH-CN_TOPIC_0000002321591745"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-20"></a>**
 
 更新关系数据库中的文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-20"></a>**
 
 ```python
 def update(chunk_ids: List[int], texts: List[str])
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -726,21 +726,21 @@ def update(chunk_ids: List[int], texts: List[str])
 
 #### flush<a name="ZH-CN_TOPIC_0000002334293685"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-21"></a>**
 
 刷新未加载的数据到内存，在使用add、delete、update等操作后对数据进行了变更，需要调用此接口更新内存数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-21"></a>**
 
 ```python
 def flush()
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-5"></a>**
 
 无
 
-**返回值说明<a name="section12421614192614"></a>**
+**返回值说明<a name="section12421614192614-2"></a>**
 
 无
 
@@ -748,18 +748,18 @@ def flush()
 
 #### 类功能<a name="ZH-CN_TOPIC_0000001981995376"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 提供sqlite知识数据库，主要存储切分后的chunk信息。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 from mx_rag.storage.document_store import SQLiteDocstore
 SQLiteDocstore(db_path, encrypt_fn, decrypt_fn)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -767,7 +767,7 @@ SQLiteDocstore(db_path, encrypt_fn, decrypt_fn)
 |encrypt_fn|Callable[[str], str]|可选|回调方法，返回值为字符串且长度不超过128*1024*1024，对[ChunkModel类](#chunkmodel类)的chunk内容加密，输出为字符串。add保存时，数据库保存的是chunk字段经过encrypt_fn方法处理后的数据。<br> <br/>须知：如果上传的文档涉及银行卡号、身份证号、护照号、口令等个人数据，请配置该参数保证个人数据安全。|
 |decrypt_fn|Callable[[str], str]|可选|回调方法，返回值为字符串且长度不超过16*1024*1024，对[ChunkModel类](#chunkmodel类)的chunk内容解密，输出为字符串。search返回时，返回的是chunk字段经过decrypt_fn方法处理后的数据。|
 
-**调用示例<a name="section139398168249"></a>**
+**调用示例<a name="section139398168249-3"></a>**
 
 ```python
 from mx_rag.storage.document_store import MxDocument, SQLiteDocstore
@@ -793,24 +793,24 @@ chunk_store.search_by_document_id(document_id)
 
 #### add<a name="ZH-CN_TOPIC_0000002018714881"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-22"></a>**
 
 在关系型数据库中保存文档的切片信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-22"></a>**
 
 ```python
 def add(documents, document_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-9"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |documents|List[MxDocument]，MxDocument参见[MxDocument](#mxdocument)|必选|文档切片对象列表，不能为空列表，列表长度不能超过1000 * 1000。|
 |document_id|int|必选|文档ID，参见数据库模型[DocumentModel类](#documentmodel类)|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-17"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -818,23 +818,23 @@ def add(documents, document_id)
 
 #### delete<a name="ZH-CN_TOPIC_0000001981995368"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-23"></a>**
 
 在关系型数据库中删除文档的切片信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-23"></a>**
 
 ```python
 def delete(document_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-10"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |document_id|int|必选|文档ID，参见数据库模型[DocumentModel类](#documentmodel类)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-18"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -842,23 +842,23 @@ def delete(document_id)
 
 #### search<a name="ZH-CN_TOPIC_0000002018595225"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-24"></a>**
 
 在关系型数据库中搜索文档信息。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-24"></a>**
 
 ```python
 def search(chunk_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-11"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |chunk_id|int|必选|文档索引，取值范围为大于等于0。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-19"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -866,17 +866,17 @@ def search(chunk_id)
 
 #### get\_all\_chunk\_id<a name="ZH-CN_TOPIC_0000002047005589"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-25"></a>**
 
 查询所有知识片段对应的ID，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-25"></a>**
 
 ```python
 def get_all_chunk_id()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-20"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -884,17 +884,17 @@ def get_all_chunk_id()
 
 #### get\_all\_document\_id<a name="ZH-CN_TOPIC_0000002231036849"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-26"></a>**
 
 查询所有文档对应的ID，一个文档切分成多个chunk时，入库时一个document\_id对应多个chunk\_id。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-26"></a>**
 
 ```python
 def get_all_document_id()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-21"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -902,23 +902,23 @@ def get_all_document_id()
 
 #### search\_by\_document\_id<a name="ZH-CN_TOPIC_0000002321478697"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-27"></a>**
 
 通过document\_id获取对应文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-27"></a>**
 
 ```python
 def search_by_document_id(document_id: int)
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-6"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |document_id|int|必选|文档索引，取值范围为大于等于0。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-22"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -926,17 +926,17 @@ def search_by_document_id(document_id: int)
 
 #### update<a name="ZH-CN_TOPIC_0000002286919218"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-28"></a>**
 
 更新关系数据库中的文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-28"></a>**
 
 ```python
 def update(chunk_ids: List[int], texts: List[str])
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -947,11 +947,11 @@ def update(chunk_ids: List[int], texts: List[str])
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002059377330"></a>
 
-**功能描述<a name="section29524313490"></a>**
+**功能描述<a name="section29524313490-2"></a>**
 
 自定义的MxDocument类，用于存放文档加载解析后的数据接口。
 
-**函数原型<a name="section546771414342"></a>**
+**函数原型<a name="section546771414342-2"></a>**
 
 ```python
 from mx_rag.storage.document_store import MxDocument
@@ -961,7 +961,7 @@ class MxDocument(BaseModel):
     document_name: str
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -990,11 +990,11 @@ mx_document = MxDocument(page_content=document.page_content, metadata=document.m
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002020495217"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-4"></a>**
 
 提供向量数据库抽象类。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-4"></a>**
 
 ```python
 from mx_rag.storage.vectorstore import VectorStore
@@ -1003,11 +1003,11 @@ VectorStore(ABC)
 
 #### save\_local<a name="ZH-CN_TOPIC_0000001983815872"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-29"></a>**
 
 保存索引到磁盘。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-29"></a>**
 
 ```python
 def save_local()
@@ -1015,11 +1015,11 @@ def save_local()
 
 #### get\_save\_file<a name="ZH-CN_TOPIC_0000001983975580"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-30"></a>**
 
 返回向量存储的文件路径。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-30"></a>**
 
 ```python
 def get_save_file()
@@ -1027,17 +1027,17 @@ def get_save_file()
 
 #### get\_ntotal<a name="ZH-CN_TOPIC_0000002020335705"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-31"></a>**
 
 返回向量总数。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-31"></a>**
 
 ```python
 def get_ntotal()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-23"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1045,18 +1045,18 @@ def get_ntotal()
 
 #### add<a name="ZH-CN_TOPIC_0000002020495221"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-32"></a>**
 
 向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-32"></a>**
 
 ```python
 @abstractmethod
 def add(ids, embeddings, document_id)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-12"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1066,18 +1066,18 @@ def add(ids, embeddings, document_id)
 
 #### add\_sparse<a name="ZH-CN_TOPIC_0000002183967889"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-33"></a>**
 
 稀疏向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-33"></a>**
 
 ```python
 @abstractmethod
 def add_sparse(ids, sparse_embeddings)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-13"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1086,18 +1086,18 @@ def add_sparse(ids, sparse_embeddings)
 
 #### add\_dense\_and\_sparse<a name="ZH-CN_TOPIC_0000002184046229"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-34"></a>**
 
 稠密向量和稀疏向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-34"></a>**
 
 ```python
 @abstractmethod
 def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-14"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1107,18 +1107,18 @@ def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings)
 
 #### delete<a name="ZH-CN_TOPIC_0000001983815876"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-35"></a>**
 
 通过ID列表删除向量数据库中的数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-35"></a>**
 
 ```python
 @abstractmethod
 def delete(ids)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-15"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1126,18 +1126,18 @@ def delete(ids)
 
 #### search<a name="ZH-CN_TOPIC_0000001983975584"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-36"></a>**
 
 在数据库中检索与传入的向量相似的向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-36"></a>**
 
 ```python
 @abstractmethod
 def search(embeddings, k, filter_dict)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-16"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1147,17 +1147,17 @@ def search(embeddings, k, filter_dict)
 
 #### search\_with\_threshold<a name="ZH-CN_TOPIC_0000002044574261"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-37"></a>**
 
 在数据库中检索与传入的向量相似的向量，并根据阈值进行过滤。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-37"></a>**
 
 ```python
 def search_with_threshold(embeddings, k, threshold, filter_dict)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-17"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1166,7 +1166,7 @@ def search_with_threshold(embeddings, k, threshold, filter_dict)
 |threshold|float|可选|分数阈值，默认为0.1，取值范围[0.0, 1.0]。|
 |filter_dict|Dict|可选|由检索条件组成的字典，当前只支持对document_id进行过滤，过滤的文档id以列表形式传入，id列表长度不超过1000*1000。例如，需要在document_id为1，2，4这几篇文档中过滤，则传入的字典为{"document_id": [1, 2, 4]}。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-24"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1174,23 +1174,23 @@ def search_with_threshold(embeddings, k, threshold, filter_dict)
 
 #### as\_retriever<a name="ZH-CN_TOPIC_0000002008456268"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-38"></a>**
 
 将向量数据库转换为向量检索。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-38"></a>**
 
 ```python
 def as_retriever(**kwargs):
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-18"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |**kwargs|Dict[str, Any]|必选|参见[参数说明](./retrieval.md#类功能)|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-25"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1198,11 +1198,11 @@ def as_retriever(**kwargs):
 
 #### get\_all\_ids<a name="ZH-CN_TOPIC_0000002047006713"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-39"></a>**
 
 获取向量数据所有向量的ID。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-39"></a>**
 
 ```python
 @abstractmethod
@@ -1211,11 +1211,11 @@ def get_all_ids()
 
 #### update<a name="ZH-CN_TOPIC_0000002321571421"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-40"></a>**
 
 更新向量数据库的数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-40"></a>**
 
 ```python
 @abstractmethod
@@ -1231,7 +1231,7 @@ def update(ids: List[int], dense: Optional[np.ndarray] = None,
 |dense|Optional[np.ndarray]|可选|调用embed_documents返回的稠密向量，dense和sparse不能同时为None|
 |sparse|Optional[List[Dict[int, float]]]|可选|调用embed_documents返回的稀疏向量，dense和sparse不能同时为None|
 
-**返回值说明<a name="section12421614192614"></a>**
+**返回值说明<a name="section12421614192614-3"></a>**
 
 无
 
@@ -1239,11 +1239,11 @@ def update(ids: List[int], dense: Optional[np.ndarray] = None,
 
 #### 类功能<a name="ZH-CN_TOPIC_0000001983959262"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-5"></a>**
 
 向量数据库的工厂方法类。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-41"></a>**
 
 ```python
 from mx_rag.storage.vectorstore import VectorStorageFactory
@@ -1257,24 +1257,24 @@ class VectorStorageFactory(ABC):
 
 #### create\_storage<a name="ZH-CN_TOPIC_0000002020478913"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-41"></a>**
 
 类方法，用于创建向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-42"></a>**
 
 ```python
 @classmethod
 def create_storage(cls, **kwargs) -> Optional[VectorStore]
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-19"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |**kwargs|Dict[str, Any]|必选|<li>如果vector_type为npu_faiss_db，则参见[create](#ZH-CN_TOPIC_0000001982155260)。</li><li>如果vector_type为milvus_db，则参见[create](#ZH-CN_TOPIC_0000002009270488)。</li><li>如果vector_type为opengauss_db，则参见[create](#ZH-CN_TOPIC_0000002177266524)。</li>|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-26"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1302,18 +1302,18 @@ def create_storage(cls, **kwargs) -> Optional[VectorStore]
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002212547193"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-6"></a>**
 
 提供基于OpenGauss的向量数据库。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-5"></a>**
 
 ```python
 from mx_rag.storage.vectorstore import OpenGaussDB
 OpenGaussDB(engine, collection_name, search_mode, index_type, metric_type)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-5"></a>**
 
 |参数名|数据类型|可选/必选| 说明                                                                                                                                                                     |
 |--|--|--|------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -1395,18 +1395,18 @@ dense_store.drop_collection()
 
 #### create<a id="ZH-CN_TOPIC_0000002177266524"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-42"></a>**
 
 创建一个OpenGaussDB对象。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-43"></a>**
 
 ```python
 @classmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-20"></a>**
 
 >[!NOTE]
 >
@@ -1423,7 +1423,7 @@ def create(**kwargs)
 |sparse_dim|int|可选|稀疏向量维度，默认为100000。具体请根据稀疏向量模型词库规模进行设置，如bge-m3稀疏模型词库规模为250002。|
 |params|dict|可选|索引类型的额外参数，默认为"None"。为None情况下会设置为空字典。对应add_index方法参数中的params，参考opengauss<a href="https://docs.opengauss.org/zh/docs/latest/docs/SQLReference/%E5%90%91%E9%87%8F%E7%B4%A2%E5%BC%95.html">向量索引介绍</a>。字典校验，字典中字符串长度不能超过1024，字典中包含的可迭代序列长度不能超过1024，字典长度不能超过1024，字典嵌套深度不能超过2层。参数配置多一层类型"sparse"、"dense"用于指示对应是参数是给稠密或稀疏检索使用。配置示例如下：{"dense": {"lists": 200},"sparse": {"m": 16, "ef_construction": 64}}|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-27"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1431,17 +1431,17 @@ def create(**kwargs)
 
 #### create\_collection<a name="ZH-CN_TOPIC_0000002212472785"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-43"></a>**
 
 在向量数据库中创建指定collection并设置索引方式。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-44"></a>**
 
 ```python
 def create_collection(dense_dim, sparse_dim,  params)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-21"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1451,11 +1451,11 @@ def create_collection(dense_dim, sparse_dim,  params)
 
 #### drop\_collection<a name="ZH-CN_TOPIC_0000002177106760"></a>
 
-**函数功能<a name="section5434255810"></a>**
+**函数功能<a name="section5434255810-44"></a>**
 
 向量数据库中删除指定的集合。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-45"></a>**
 
 ```python
 def drop_collection()
@@ -1463,17 +1463,17 @@ def drop_collection()
 
 #### add<a name="ZH-CN_TOPIC_0000002212547197"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-45"></a>**
 
 向量数据库添加文本索引。先将文本块embed得到向量，然后把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-46"></a>**
 
 ```python
 def add(ids: List[int], embeddings: np.ndarray, document_id)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-22"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1486,17 +1486,17 @@ def add(ids: List[int], embeddings: np.ndarray, document_id)
 
 #### add\_sparse<a name="ZH-CN_TOPIC_0000002177266528"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-46"></a>**
 
 向量数据库添加文本索引。先将文本块进行稀疏表示得到稀疏向量，然后把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-47"></a>**
 
 ```python
 def add_sparse(ids, sparse_embeddings, document_id)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-23"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1509,17 +1509,17 @@ def add_sparse(ids, sparse_embeddings, document_id)
 
 #### add\_dense\_and\_sparse<a name="ZH-CN_TOPIC_0000002212472789"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-47"></a>**
 
 向量数据库添加文本索引。先将文本块embedding得到稠密向量和稀疏向量，然后把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-48"></a>**
 
 ```python
 def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings, document_id)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-24"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1535,23 +1535,23 @@ def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings, document_id)
 
 #### delete<a name="ZH-CN_TOPIC_0000002177106764"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-48"></a>**
 
 通过ID列表删除向量数据库中的数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-49"></a>**
 
 ```python
 def delete(ids)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-25"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |ids|List[int]|必选|待删除向量的索引ID列表，ids长度范围[0, 1000万)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-28"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1559,17 +1559,17 @@ def delete(ids)
 
 #### search<a name="ZH-CN_TOPIC_0000002212547201"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-49"></a>**
 
 在数据库中检索与传入的向量相似的向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-50"></a>**
 
 ```python
 def search(embeddings, k, filter_dict)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-26"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1577,7 +1577,7 @@ def search(embeddings, k, filter_dict)
 |k|int|可选|返回的相似向量的个数，取值大于0，默认为“3”，取值范围(0, 10000]。|
 |filter_dict|Dict|可选|由检索条件组成的字典，当前只支持对document_id进行过滤，过滤的文档id以列表形式传入，id列表长度不超过1000*1000。例如，需要在document_id为1，2，4这几篇文档中过滤，则传入的字典为{"document_id": [1, 2, 4]}。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-29"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1585,17 +1585,17 @@ def search(embeddings, k, filter_dict)
 
 #### get\_all\_ids<a name="ZH-CN_TOPIC_0000002177266532"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-50"></a>**
 
 获取向量数据所有向量的ID。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-51"></a>**
 
 ```python
 def get_all_ids() -> List[int]
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-30"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1603,17 +1603,17 @@ def get_all_ids() -> List[int]
 
 #### update<a name="ZH-CN_TOPIC_0000002286937324"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-51"></a>**
 
 根据id更新向量数据库中的向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-52"></a>**
 
 ```python
 def update(ids, dense, sparse)
 ```
 
-**参数说明<a name="section4913105143615"></a>**
+**参数说明<a name="section4913105143615-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1625,18 +1625,18 @@ def update(ids, dense, sparse)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000001981995348"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-7"></a>**
 
 提供基于Milvus的向量数据库。对同一个数据库的collection，add和add\_sparse以及add\_dense\_and\_sparse需独立使用，混用会导致失败。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-6"></a>**
 
 ```python
 from mx_rag.storage.vectorstore import MilvusDB
 MilvusDB(client, collection_name, search_mode, auto_id, index_type, metric_type, auto_flush)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-6"></a>**
 
 |参数名|数据类型|可选/必选| 说明                                                                                                                                                                                             |
 |--|--|--|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -1648,13 +1648,13 @@ MilvusDB(client, collection_name, search_mode, auto_id, index_type, metric_type,
 |metric_type|str|可选| 向量距离计算方式，支持IP，L2，COSINE，默认为L2，该字段在稠密检索和混合检索模式时，针对稠密向量有效。稀疏向量距离计算方式固定为IP，不支持配置。                                                                                                                 |
 |auto_flush|bool|可选| 数据变更时是否自动刷新内存数据，默认为True。                                                                                                                                                                       |
 
-**返回类型<a name="section53998444524"></a>**
+**返回类型<a name="section53998444524-2"></a>**
 
 |数据类型|说明|
 |--|--|
 |MilvusDB|MilvusDB对象。|
 
-**调用示例<a name="section17626179103717"></a>**
+**调用示例<a name="section17626179103717-2"></a>**
 
 ```python
 import getpass
@@ -1680,18 +1680,18 @@ vector_store.drop_collection()
 
 #### create<a id="ZH-CN_TOPIC_0000002009270488"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-52"></a>**
 
 创建一个MilvusDB对象。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-53"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-27"></a>**
 
 >[!NOTE]
 >此方法所有入参均需要通过关键字参数传递
@@ -1708,7 +1708,7 @@ def create(**kwargs)
 |metric_type|str|可选|向量距离计算方式，支持IP，L2，COSINE，默认为"L2"，该字段在稠密检索和混合检索模式时，针对稠密向量有效。稀疏向量距离计算方式固定为IP，不支持配置。|
 |auto_flush|bool|可选|数据变更时是否自动刷新内存数据，默认为"True"。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-31"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1716,17 +1716,17 @@ def create(**kwargs)
 
 #### set\_collection\_name<a name="ZH-CN_TOPIC_0000002018714721"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-53"></a>**
 
 设置collection的名字。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-54"></a>**
 
 ```python
 def set_collection_name(collection_name: str)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-28"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1734,17 +1734,17 @@ def set_collection_name(collection_name: str)
 
 #### create\_collection<a name="ZH-CN_TOPIC_0000001981995392"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-54"></a>**
 
 在向量数据库中创建指定collection并设置索引方式。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-55"></a>**
 
 ```python
 def create_collection(x_dim,  params)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-29"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1753,18 +1753,18 @@ def create_collection(x_dim,  params)
 
 #### search\_mode<a name="ZH-CN_TOPIC_0000002509353579"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-55"></a>**
 
 获取实例的检索模式。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-56"></a>**
 
 ```python
 @property
 def search_mode()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-32"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1772,18 +1772,18 @@ def search_mode()
 
 #### client<a name="ZH-CN_TOPIC_0000002477433606"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-56"></a>**
 
 获取实例的milvus代理。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-57"></a>**
 
 ```python
 @property
 def client()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-33"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1791,18 +1791,18 @@ def client()
 
 #### collection\_name<a name="ZH-CN_TOPIC_0000002477273622"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-57"></a>**
 
 获取实例的milvus服务collection名字。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-58"></a>**
 
 ```python
 @property
 def collection_name()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-34"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1810,11 +1810,11 @@ def collection_name()
 
 #### drop\_collection<a name="ZH-CN_TOPIC_0000002018595405"></a>
 
-**函数功能<a name="section5434255810"></a>**
+**函数功能<a name="section5434255810-58"></a>**
 
 向量数据库中删除指定的集合。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-59"></a>**
 
 ```python
 def drop_collection()
@@ -1822,17 +1822,17 @@ def drop_collection()
 
 #### add<a name="ZH-CN_TOPIC_0000002018595213"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-59"></a>**
 
 向量数据库添加文本索引。先将文本块embed得到向量，然后把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-60"></a>**
 
 ```python
 def add(ids: List[int], embeddings: np.ndarray, document_id, docs, metadatas)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-30"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1847,17 +1847,17 @@ def add(ids: List[int], embeddings: np.ndarray, document_id, docs, metadatas)
 
 #### add\_sparse<a name="ZH-CN_TOPIC_0000002184043725"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-60"></a>**
 
 向量数据库添加文本索引。先将文本块进行稀疏表示得到稀疏向量，然后把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-61"></a>**
 
 ```python
 def add_sparse(ids, sparse_embeddings, document_id, docs, metadatas)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-31"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1872,17 +1872,17 @@ def add_sparse(ids, sparse_embeddings, document_id, docs, metadatas)
 
 #### add\_dense\_and\_sparse<a name="ZH-CN_TOPIC_0000002148646436"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-61"></a>**
 
 向量数据库添加文本索引。先将文本块embed得到稠密向量和稀疏向量，然后把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-62"></a>**
 
 ```python
 def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings, docs, metadatas, **kwargs)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-32"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -1898,23 +1898,23 @@ def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings, docs, metadat
 
 #### delete<a name="ZH-CN_TOPIC_0000001982155156"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-62"></a>**
 
 通过ID列表删除向量数据库中的数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-63"></a>**
 
 ```python
 def delete(ids)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-33"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |ids|List[int]|必选|待删除向量的索引ID列表，ids长度范围[0, 1000万)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-35"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1922,17 +1922,17 @@ def delete(ids)
 
 #### search<a name="ZH-CN_TOPIC_0000002018595285"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-63"></a>**
 
 在数据库中检索与传入的向量相似的向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-64"></a>**
 
 ```python
 def search(embeddings, k, filter_dict,  **kwargs)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-34"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1941,7 +1941,7 @@ def search(embeddings, k, filter_dict,  **kwargs)
 |filter_dict|Dict|可选|由检索条件组成的字典，当前只支持对document_id进行过滤，过滤的文档id以列表形式传入，id列表长度不超过1000*1000。例如，需要在document_id为1，2，4这几篇文档中过滤，则传入的字典为{"document_id": [1, 2, 4]}，filter_dict默认值为None。|
 |kwargs|Dict|可选|关键字参数，可用于指定MilvusClient search方法的关键字参数，其中output_fields可以指定返回的字段。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-36"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1949,17 +1949,17 @@ def search(embeddings, k, filter_dict,  **kwargs)
 
 #### get\_all\_ids<a name="ZH-CN_TOPIC_0000002047006533"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-64"></a>**
 
 获取向量数据所有向量的ID。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-65"></a>**
 
 ```python
 def get_all_ids() -> List[int]
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-37"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1967,17 +1967,17 @@ def get_all_ids() -> List[int]
 
 #### update<a name="ZH-CN_TOPIC_0000002321656781"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-65"></a>**
 
 根据id更新向量数据库中的向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-66"></a>**
 
 ```python
 def update(ids, dense, sparse)
 ```
 
-**参数说明<a name="section4913105143615"></a>**
+**参数说明<a name="section4913105143615-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1985,7 +1985,7 @@ def update(ids, dense, sparse)
 |dense|Optional[np.ndarray]|可选|调用embed_documents返回的稠密向量，dense和sparse不能同时为None|
 |sparse|Optional[List[Dict[int, float]]]|可选|调用embed_documents返回的稀疏向量，dense和sparse不能同时为None|
 
-**返回值说明<a name="section12421614192614"></a>**
+**返回值说明<a name="section12421614192614-4"></a>**
 
 无
 
@@ -2007,7 +2007,7 @@ def has_collection(collection_name: str)
 |--|--|--|--|
 |collection_name|str|必选|collection名字，不能为空，支持的最大长度为1024。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-38"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -2015,21 +2015,21 @@ def has_collection(collection_name: str)
 
 #### flush<a name="ZH-CN_TOPIC_0000002334333857"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-66"></a>**
 
 刷新未加载的数据到内存，在使用add、delete、update等操作后对数据进行了变更，需要调用此接口更新内存数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-67"></a>**
 
 ```python
 def flush()
 ```
 
-**输入参数说明<a name="section1568918322512"></a>**
+**输入参数说明<a name="section1568918322512-8"></a>**
 
 无
 
-**返回值说明<a name="section12421614192614"></a>**
+**返回值说明<a name="section12421614192614-5"></a>**
 
 无
 
@@ -2037,18 +2037,18 @@ def flush()
 
 #### 类功能<a id="ZH-CN_TOPIC_0000002018595453"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-8"></a>**
 
 提供基于FAISS的向量数据库。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-7"></a>**
 
 ```python
 from mx_rag.storage.vectorstore import MindFAISS
 MindFAISS(x_dim, devs, load_local_index, index_type, metric_type, auto_save)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -2083,24 +2083,24 @@ vector_store.update([1], vecs[:1])
 
 #### create<a id="ZH-CN_TOPIC_0000001982155260"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-67"></a>**
 
 创建一个MindFAISS对象。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-68"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-35"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002018595453)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-39"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -2108,11 +2108,11 @@ def create(**kwargs)
 
 #### save\_local<a id="ZH-CN_TOPIC_000000995468"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-68"></a>**
 
 保存索引缓存至磁盘，保存路径为load\_local\_index指定的路径。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-69"></a>**
 
 ```python
 def save_local()
@@ -2120,17 +2120,17 @@ def save_local()
 
 #### get\_save\_file<a name="ZH-CN_TOPIC_0000002020522305"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-69"></a>**
 
 返回索引存储的文件路径。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-70"></a>**
 
 ```python
 def get_save_file()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-40"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -2138,17 +2138,17 @@ def get_save_file()
 
 #### get\_ntotal<a name="ZH-CN_TOPIC_0000001983842960"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-70"></a>**
 
 返回向量数据库中保存的向量总数。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-71"></a>**
 
 ```python
 def get_ntotal() -> int
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-41"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -2156,17 +2156,17 @@ def get_ntotal() -> int
 
 #### add<a name="ZH-CN_TOPIC_0000001982155256"></a>
 
-**函数功能<a name="section5434255810"></a>**
+**函数功能<a name="section5434255810-71"></a>**
 
 把向量存入向量数据库。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-72"></a>**
 
 ```python
 def add(ids, embeddings, document_id)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-36"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -2179,11 +2179,11 @@ def add(ids, embeddings, document_id)
 
 #### add\_sparse<a name="ZH-CN_TOPIC_0000002184099717"></a>
 
-**函数功能<a name="section5434255810"></a>**
+**函数功能<a name="section5434255810-72"></a>**
 
 继承自基类，不支持。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-73"></a>**
 
 ```python
 def add_sparse(ids, sparse_embeddings)
@@ -2191,11 +2191,11 @@ def add_sparse(ids, sparse_embeddings)
 
 #### add\_dense\_and\_sparse<a name="ZH-CN_TOPIC_0000002148818866"></a>
 
-**函数功能<a name="section5434255810"></a>**
+**函数功能<a name="section5434255810-73"></a>**
 
 继承自基类，不支持。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-74"></a>**
 
 ```python
 def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings)
@@ -2203,17 +2203,17 @@ def add_dense_and_sparse(ids, dense_embeddings, sparse_embeddings)
 
 #### delete<a name="ZH-CN_TOPIC_0000002018714893"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-74"></a>**
 
 通过向量的ID列表删除向量数据库中的数据。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-75"></a>**
 
 ```python
 def delete(ids)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-37"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -2221,17 +2221,17 @@ def delete(ids)
 
 #### search<a name="ZH-CN_TOPIC_0000001981995412"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-75"></a>**
 
 在数据库中检索与传入的向量相似的文档。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-76"></a>**
 
 ```python
 def search(embeddings, k, filter_dict)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-38"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -2239,7 +2239,7 @@ def search(embeddings, k, filter_dict)
 |k|int|可选|返回的相似向量的个数，取值大于0，默认为“3”，取值范围为(0, 10000]。|
 |filter_dict|Dict|可选|预留，MindFAISS当前暂不支持过滤检索。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-42"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -2247,17 +2247,17 @@ def search(embeddings, k, filter_dict)
 
 #### get\_all\_ids<a name="ZH-CN_TOPIC_0000002047006297"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-76"></a>**
 
 获取向量数据所有向量的ID。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-77"></a>**
 
 ```python
 def get_all_ids() -> List[int]
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-43"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -2265,17 +2265,17 @@ def get_all_ids() -> List[int]
 
 #### update<a name="ZH-CN_TOPIC_0000002287040604"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-77"></a>**
 
 根据id更新向量数据库中的向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-78"></a>**
 
 ```python
 def update(ids, dense, sparse)
 ```
 
-**参数说明<a name="section4913105143615"></a>**
+**参数说明<a name="section4913105143615-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -2295,7 +2295,7 @@ def update(ids, dense, sparse)
 - 稀疏检索：数据库中向量字段只包含稀疏类型。
 - 混合检索：数据库中存放的字段中同时包含稠密和稀疏两种类型。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-8"></a>**
 
 ```python
 from mx_rag.storage.vectorstore import SearchMode

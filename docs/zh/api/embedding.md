@@ -118,14 +118,14 @@ def create(**kwargs)
 def embed_documents(texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |texts|List[str]|必选|文本列表，列表长度取值[1，1000 \* 1000]，字符串长度范围[1, 128 \* 1024 \* 1024]。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围：[1, 1024]，默认值为32。可配置的值由设备显存决定。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -133,23 +133,23 @@ def embed_documents(texts, batch_size)
 
 ### embed\_query<a name="ZH-CN_TOPIC_0000002419262692"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-2"></a>**
 
 使用模型将用户提供的文本转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def embed_query(text)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |text|str|必选|待向量化的文本，文本长度范围：[1, 128 \* 1024 \* 1024]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -159,21 +159,21 @@ def embed_query(text)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002419102844"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 本地使用transformers启动模型，提供文本至向量的sparse embedding功能。需要使用transformers支持的BertModel类模型权重。类继承实现了langchain\_core.embeddings.Embeddings接口。当前支持的模型：BAAI/bge-m3。
 
 > [!NOTE]
 >配置的模型如果不是safetensors权重格式，请先将模型权重转换为safetensors格式后再使用，防止使用ckpt、bin等不安全的模型权重格式引入安全问题。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.embedding.local import SparseEmbedding
 SparseEmbedding(model_path, dev_id, use_fp16)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -194,24 +194,24 @@ print(embed.embed_query('abc'))
 
 ### create<a name="ZH-CN_TOPIC_0000002452821609"></a>
 
-**功能描述<a name="section118111227123016"></a>**
+**功能描述<a name="section118111227123016-2"></a>**
 
 创建并返回一个SparseEmbedding对象。
 
-**函数原型<a name="section544124513018"></a>**
+**函数原型<a name="section544124513018-2"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002419102844)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -219,24 +219,24 @@ def create(**kwargs)
 
 ### embed\_documents<a name="ZH-CN_TOPIC_0000002419262696"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-3"></a>**
 
 使用模型将用户提供的文本转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def embed_documents(texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |texts|List[str]|必选|文本列表，列表长度取值[1，1000 \* 1000]，字符串长度范围[1, 128 \* 1024 \* 1024]。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围：[1, 1024]，默认值为32。可配置的值由设备显存决定。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-5"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -244,23 +244,23 @@ def embed_documents(texts, batch_size)
 
 ### embed\_query<a name="ZH-CN_TOPIC_0000002452701725"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-4"></a>**
 
 使用模型将用户提供的文本转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def embed_query(text)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-6"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |text|str|必选|待向量化的文本，文本长度范围：[1, 128 \* 1024 \* 1024]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-6"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -270,18 +270,18 @@ def embed_query(text)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002452821613"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 连接TEI服务，提供文本至向量的embedding功能。类继承实现了langchain\_core.embeddings.Embeddings接口。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 from mx_rag.embedding.service import TEIEmbedding
 TEIEmbedding(url, client_param, embed_mode)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -289,7 +289,7 @@ TEIEmbedding(url, client_param, embed_mode)
 |client_param|ClientParam|可选|https客户端配置参数，默认值为ClientParam()，具体描述请参见[ClientParam](./universal_api.md#clientparam)。|
 |embed_mode|str|可选|与TEI服务提供的向量化类型对应，默认为"dense"，值只能为"sparse"或"dense"，"sparse"表示稀疏向量化，"dense"表示稠密向量化，该参数当前已弃用。|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-5"></a>**
 
 TEIEmbedding对象。
 
@@ -308,24 +308,24 @@ print(tei_embed.embed_query('abc'))
 
 ### create<a name="ZH-CN_TOPIC_0000002419262700"></a>
 
-**功能描述<a name="section118111227123016"></a>**
+**功能描述<a name="section118111227123016-3"></a>**
 
 创建并返回一个TEIEmbedding对象。
 
-**函数原型<a name="section544124513018"></a>**
+**函数原型<a name="section544124513018-3"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002452821613)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-7"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -333,24 +333,24 @@ def create(**kwargs)
 
 ### embed\_documents<a name="ZH-CN_TOPIC_0000002452701729"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-6"></a>**
 
 调用TEI服务，将用户提供的文本列表转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
 def embed_documents(texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-8"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |texts|List[str]|必选|文本列表，列表长度取值(0，1000 \* 1000]，字符串长度范围：[1, 128 \* 1024 \* 1024]。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围：[1, 1024]，默认值为32。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-8"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -358,23 +358,23 @@ def embed_documents(texts, batch_size)
 
 ### embed\_query<a name="ZH-CN_TOPIC_0000002419102852"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-7"></a>**
 
 调用TEI服务，将用户提供的文本转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-6"></a>**
 
 ```python
 def embed_query(text)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-9"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |text|str|必选|待向量化文本，长度范围：[1, 128 \* 1024 \* 1024]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-9"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -384,29 +384,29 @@ def embed_query(text)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002419262704"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-4"></a>**
 
 连接CLIP服务，提供文本或图片至向量的embedding功能。类继承实现了langchain\_core.embeddings.Embeddings接口。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-4"></a>**
 
 ```python
 from mx_rag.embedding.service import CLIPEmbedding
 CLIPEmbedding(url, client_param)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-10"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |url|str|必选|CLIP embedding服务地址，url字符串长度不能超过128。|
 |client_param|ClientParam|可选|https客户端配置参数，默认值为ClientParam()，具体描述请参见[ClientParam](./universal_api.md#clientparam)。|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-8"></a>**
 
 CLIPEmbedding对象。
 
-**调用示例<a name="section7248521123815"></a>**
+**调用示例<a name="section7248521123815-2"></a>**
 
 ```python
 from paddle.base import libpaddle
@@ -420,24 +420,24 @@ print(clip_embed.embed_query('abc'))
 
 ### create<a name="ZH-CN_TOPIC_0000002452701733"></a>
 
-**功能描述<a name="section118111227123016"></a>**
+**功能描述<a name="section118111227123016-4"></a>**
 
 创建并返回一个CLIPEmbedding对象。
 
-**函数原型<a name="section544124513018"></a>**
+**函数原型<a name="section544124513018-4"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002419262704)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-10"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -445,24 +445,24 @@ def create(**kwargs)
 
 ### embed\_documents<a name="ZH-CN_TOPIC_0000002419102856"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-9"></a>**
 
 调用CLIP服务，将用户提供的文本列表转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-7"></a>**
 
 ```python
 def embed_documents(texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-11"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |texts|List[str]|必选|文本列表，列表长度取值(0，1000 \* 1000]，字符串长度范围：[1, 128 \* 1024 \* 1024]。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围：[1, 1024]，默认值为32。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-11"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -470,24 +470,24 @@ def embed_documents(texts, batch_size)
 
 ### embed\_images<a name="ZH-CN_TOPIC_0000002452821621"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-10"></a>**
 
 调用CLIP服务，将用户提供的图像列表转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-8"></a>**
 
 ```python
 def embed_images(images, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-12"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |images|List[str]|必选|图片列表，列表长度取值[1，1000]，字符串长度范围：[1, 10 \* 1024 \* 1024]。每个图片为一个使用base64编码后的字符串。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围：[1, 1024]，默认值为32。如果batch_size太大，可能导致服务器返回500错误，此时需要调小batch_size。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-12"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -495,23 +495,23 @@ def embed_images(images, batch_size)
 
 ### embed\_query<a name="ZH-CN_TOPIC_0000002419262708"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-11"></a>**
 
 调用CLIP服务，将用户提供的文本转换至向量。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-9"></a>**
 
 ```python
 def embed_query(text)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-13"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |text|str|必选|待向量化文本，长度范围：[1, 128 \* 1024 \* 1024]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-13"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -521,21 +521,21 @@ def embed_query(text)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002419102860"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-5"></a>**
 
 本地使用cn\_clip启动模型，提供将图片和文本的embedding功能。ImageEmbedding类继承实现了langchain\_core.embeddings.Embeddings接口。
 
 > [!NOTE]
 >cn\_clip采用torch.load加载权重文件，请确保权重文件安全可信，防止加载权重时引入命令注入等安全问题。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-5"></a>**
 
 ```python
 from mx_rag.embedding.local import ImageEmbedding
 ImageEmbedding(model_name, model_path, dev_id)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-14"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -569,24 +569,24 @@ print(embed.embed_images([docs[0].page_content]))
 
 ### create<a name="ZH-CN_TOPIC_0000002452821625"></a>
 
-**功能描述<a name="section118111227123016"></a>**
+**功能描述<a name="section118111227123016-5"></a>**
 
 创建并返回一个ImageEmbedding对象。
 
-**函数原型<a name="section544124513018"></a>**
+**函数原型<a name="section544124513018-5"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002419102860)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-14"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -594,24 +594,24 @@ def create(**kwargs)
 
 ### embed\_documents<a name="ZH-CN_TOPIC_0000002419262712"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-12"></a>**
 
 将文本列表进行向量化。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-10"></a>**
 
 ```python
 def embed_documents(texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-15"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |texts|List[str]|必选|文本列表，列表长度取值[1, 1000*1000]，列表中每个文本长度取值[1, 256]。|
 |batch_size|int|可选|组batch大小，每次会组合batch_size的texts进行embed操作，取值范围：[1, 1024]，默认值为32。可配置的值由设备显存决定。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-15"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -619,23 +619,23 @@ def embed_documents(texts, batch_size)
 
 ### embed\_query<a name="ZH-CN_TOPIC_0000002452701741"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-13"></a>**
 
 将单个文本进行向量化。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-11"></a>**
 
 ```python
 def embed_query(text)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-16"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |text|str|必选|文本长度取值范围为：[1, 256]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-16"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -643,24 +643,24 @@ def embed_query(text)
 
 ### embed\_images<a name="ZH-CN_TOPIC_0000002419102864"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-14"></a>**
 
 将给定的图片进行向量化。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-12"></a>**
 
 ```python
 def embed_images(images, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-17"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |images|Union[List[str], List[Image.Image]]|必选|入参类型为List[str]时，列表中每个元素为图片base64编码后对应的字符串，列表总长度取值范围为[1, 1000],每个元素长度取值范围为[1, 10 \* 1024 \* 1024]；入参类型为List[Image.Image]时，表示输入的数据类型为PIL.Image.Image。|
 |batch_size|int|可选|组batch大小，每次会组合batch_size的images进行embed操作，取值范围：[1, 1024]，默认值为32。可配置的值由设备显存决定。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-17"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -670,11 +670,11 @@ def embed_images(images, batch_size)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002419262716"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-6"></a>**
 
 embedding的工厂方法类，用于生成RAG SDK的embedding。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-6"></a>**
 
 ```python
 from mx_rag.embedding import EmbeddingFactory
@@ -702,25 +702,25 @@ print(img_embed.embed_query("abc"))
 
 ### create\_embedding<a name="ZH-CN_TOPIC_0000002452701745"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-7"></a>**
 
 构造embedding实例。会调用TextEmbedding、ImageEmbedding和TEIEmbedding类的静态方法create创建类实例。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-7"></a>**
 
 ```python
 @classmethod
 def create_embedding(**kwargs):
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-18"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |embedding_type|str|必选|该参数在kwargs中，用于指定生成的embedding类型。通过关键字参数传递。<br>可取值：<li>local_text_embedding</li><li>local_images_embedding</li><li>tei_embedding</li>|
 |**kwargs|Any|可选|除去embedding_type，其余参数为embedding的构造参数。调用对应类的静态方法create返回实例。<li>如果是local_text_embedding，请参见[类功能](#类功能)。</li><li>如果是local_images_embedding，请参见[类功能](#ZH-CN_TOPIC_0000002419102860)。</li><li>如果是tei_embedding，请参见[类功能](#ZH-CN_TOPIC_0000002452821613)。</li>|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-18"></a>**
 
 |数据类型|说明|
 |--|--|

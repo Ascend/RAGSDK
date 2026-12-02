@@ -469,6 +469,48 @@ def upload_files(file_list, loader_mng)
 
 None
 
+### `set_docs`
+
+**Description**
+
+Replaces the current list of documents used to build the knowledge graph.
+
+**Prototype**
+
+```python
+def set_docs(docs)
+```
+
+**Input Parameters**
+
+| Parameter | Data Type | Optional/Required | Description |
+|--|--|--|--|
+| docs | `list[Document]` | Required | Documents to use when building the knowledge graph. The list must contain 1 to 1024 documents. |
+
+**Returns**
+
+None
+
+### `clear_docs`
+
+**Description**
+
+Clears the current list of documents used to build the knowledge graph.
+
+**Prototype**
+
+```python
+def clear_docs()
+```
+
+**Input Parameters**
+
+None
+
+**Returns**
+
+None
+
 ### `build_graph`
 
 **Description**

@@ -1,6 +1,7 @@
 # RAG SDK
 
 - [Introduction](01_introduction.md)
+- [Prerequisites](02_prerequisites.md)
 - [Installation Guide](04_installation_guide.md)
 - [Development Process](05_user_guide.md)
 - [API Reference]()

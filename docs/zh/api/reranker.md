@@ -1,5 +1,3 @@
-# 接口参考——排序
-
 # 排序<a name="ZH-CN_TOPIC_0000002452701713"></a>
 
 ## Reranker<a name="ZH-CN_TOPIC_0000002452821633"></a>
@@ -29,7 +27,7 @@ Reranker对象。
 
 ### rerank<a name="ZH-CN_TOPIC_0000002452701749"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-2"></a>**
 
 抽象函数，子类需实现。方法实现对texts中的列表与query相似性排序，最相似的排序在最前面。
 
@@ -40,7 +38,7 @@ Reranker对象。
 def rerank(query, texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -56,24 +54,24 @@ def rerank(query, texts, batch_size)
 
 ### rerank\_top\_k<a name="ZH-CN_TOPIC_0000002419102872"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-3"></a>**
 
 返回列表中得分最高的topk个对象，得分越高，越相似。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def rerank_top_k(objs, scores)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |objs|List|必选|待排序的对象列表，列表长度取值范围[1, 1000*1000], 列表元素Document中内容page_content长度取值范围[1, 128*1024*1024]。|
 |scores|np.ndarray|必选|待排序对象对应的得分数组，数组支持维度为1，数组长度取值范围[1, 1000*1000]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -83,21 +81,21 @@ def rerank_top_k(objs, scores)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002419262724"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 本地使用transformers启动模型，提供文本相关性计算功能。继承抽象类Reranker。当前支持的模型：bge-reranker-large、bge-reranker-base。
 
 > [!NOTE]
 >配置的模型如果不是safetensors权重格式，请先将模型权重转换为safetensors格式后再使用，防止使用ckpt、bin等不安全的模型权重格式引入安全问题。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.reranker.local import LocalReranker
 LocalReranker(model_path, dev_id, k, use_fp16)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -106,7 +104,7 @@ LocalReranker(model_path, dev_id, k, use_fp16)
 |k|int|可选|精排后返回最相关的k个结果，取值范围：[1, 10000]，默认值为1。|
 |use_fp16|bool|可选|是否将模型转换为半精度，默认值为True。|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-4"></a>**
 
 LocalReranker对象。
 
@@ -151,7 +149,7 @@ def create(**kwargs)
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002419262724)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -159,17 +157,17 @@ def create(**kwargs)
 
 ### rerank<a name="ZH-CN_TOPIC_0000002419102876"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-5"></a>**
 
 计算文本列表与查询问题的相关性得分。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def rerank(query, texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -177,7 +175,7 @@ def rerank(query, texts, batch_size)
 |texts|List[str]|必选|文本列表，列表长度范围[1, 1000 \* 1000]，列表元素文本长度范围[1, 1024 \* 1024]。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围[1, 1024]，默认值为32。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -187,18 +185,18 @@ def rerank(query, texts, batch_size)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002419262728"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 连接TEI服务，提供文本相关性计算功能，继承抽象类Reranker。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 from mx_rag.reranker.service import TEIReranker
 TEIReranker(url,  k, client_param)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-6"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -206,7 +204,7 @@ TEIReranker(url,  k, client_param)
 |k|int|可选|精排后返回最相关的k个结果，取值范围[1, 10000]，默认值为1。|
 |client_param|ClientParam|可选|https客户端配置参数，默认值为ClientParam()，具体描述请参见[ClientParam](./universal_api.md#clientparam)。|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-6"></a>**
 
 TEIReranker对象。
 
@@ -227,24 +225,24 @@ print(res)
 
 ### create<a name="ZH-CN_TOPIC_0000002452701757"></a>
 
-**功能描述<a name="section118111227123016"></a>**
+**功能描述<a name="section118111227123016-2"></a>**
 
 创建并返回一个TEIReranker对象。
 
-**函数原型<a name="section544124513018"></a>**
+**函数原型<a name="section544124513018-2"></a>**
 
 ```python
 @staticmethod
 def create(**kwargs)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |kwargs|dict|必选|关键字参数，参考[类功能](#ZH-CN_TOPIC_0000002419262728)的入参，必选参数必须传入，否则将抛出KeyError。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-5"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -252,17 +250,17 @@ def create(**kwargs)
 
 ### rerank<a name="ZH-CN_TOPIC_0000002419102880"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-7"></a>**
 
 调用TEI服务，计算文本的相关性得分。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def rerank(query, texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -270,7 +268,7 @@ def rerank(query, texts, batch_size)
 |texts|List[str]|必选|文本列表，列表长度取值(0, 1000 \* 1000]，字符串长度范围[1, 1024 \* 1024]。|
 |batch_size|int|可选|组batch的大小，每次会组合batch_size的texts进行embed操作，取值范围[1, 1024]，默认值为32。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-6"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -280,11 +278,11 @@ def rerank(query, texts, batch_size)
 
 ### 类功能<a id="ZH-CN_TOPIC_0000002419262732"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-8"></a>**
 
 reranker的工厂方法类，用于生成RAG SDK的reranker。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
 from mx_rag.reranker import RerankerFactory
@@ -315,18 +313,18 @@ print(tei_scores)
 
 ### create\_reranker<a name="ZH-CN_TOPIC_0000002452701761"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-9"></a>**
 
 构造reranker。调用LocalReranker和TEIReranker的静态方法create返回实例。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-6"></a>**
 
 ```python
 @classmethod
 def create_reranker(cls, **kwargs):
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-8"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -337,18 +335,18 @@ def create_reranker(cls, **kwargs):
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002419408806"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-10"></a>**
 
 提供BM25和稠密向量混合检索结果排序功能，继承抽象类Reranker。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-7"></a>**
 
 ```python
 from mx_rag.reranker.local import MixRetrieveReranker
 MixRetrieveReranker(k, baseline, amplitude, slope, midpoint)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-9"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -362,11 +360,11 @@ MixRetrieveReranker(k, baseline, amplitude, slope, midpoint)
 
 ![](../figures/zh-cn_image_0000002470591530.png)
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-7"></a>**
 
 MixRetrieveReranker对象。
 
-**调用示例<a name="section1911333395714"></a>**
+**调用示例<a name="section1911333395714-2"></a>**
 
 ```python
 from langchain_core.documents import Document
@@ -394,17 +392,17 @@ res = reranker.rerank(query, docs)
 
 ### rerank<a name="ZH-CN_TOPIC_0000002452967713"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-11"></a>**
 
 对混合检索结果进行加权打分并排序，返回最高得分的k个结果。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-8"></a>**
 
 ```python
 def rerank(query, texts, batch_size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-10"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -412,7 +410,7 @@ def rerank(query, texts, batch_size)
 |texts|list[Document]|必选|文本列表，列表长度取值(0, 1000 \* 1000]，字符串长度范围[1, 1024 \* 1024]。|
 |batch_size|int|可选|batch大小，默认为32，该变量暂未使用。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-8"></a>**
 
 |数据类型|说明|
 |--|--|

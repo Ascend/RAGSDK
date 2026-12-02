@@ -24,7 +24,7 @@ RAG SDK编译的开源软件中会存在公开网址和邮箱地址，SDK本身�
 |ATB_LOG_TO_FILE|设置为1时，算子加速日志记录到文件|
 |ATB_LOG_LEVEL|设置算子加速日志等级，可配置为TRACE，DEBUG, INFO，WARN， ERROR， FATAL|
 |ENABLE_BOOST|是否激活向量模型推理加速，设置值为"True"或"False"|
-|DISABLE_RAGS_LOGGING|设置为0时，启用ragas的日志输出，默认不开启。|
+|DISABLE_RAGAS_LOGGING|设置为0时，启用ragas的日志输出，默认不开启。|
 |RAGAS_DO_NOT_TRACK|是否对RAGAS报告上传到远端网站，rag sdk已固定设置为"true"，即表示不上传报告到远端网站。|
 |HF_HUB_OFFLINE|加载权重时是否只支持加载离线文件，rag sdk已固定设置为"1"，即只支持加载离线权重文件。|
 |HF_DATASETS_OFFLINE|是否支持加载hugging face离线数据，rag sdk已固定设置为"1"，即只支持加载离线数据集。|

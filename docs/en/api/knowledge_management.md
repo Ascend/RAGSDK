@@ -307,7 +307,7 @@ This is the entry class for knowledge base management. It provides document mana
 
 ```python
 from mx_rag.knowledge import KnowledgeDB
-KnowledgeDB(knowledge_store, chunk_store, vector_store, knowledge_name, white_paths, max_file_count, user_id, lock)
+KnowledgeDB(knowledge_store, chunk_store, vector_store, knowledge_name, white_paths, user_id, max_file_count, lock)
 ```
 
 **Parameters**
@@ -319,8 +319,8 @@ KnowledgeDB(knowledge_store, chunk_store, vector_store, knowledge_name, white_pa
 |vector_store|VectorStore|Required|Vector database storage object. For the data type, see [VectorStore](./databases.md#vectorstore).|
 |knowledge_name|str|Required|Knowledge base name. Users can customize it according to the knowledge base topic. The length must be in the range [1, 1024].|
 |white_paths|List[str]|Required|Whitelist path list for uploaded documents. The list length must be in the range [1, 1024], and the path length must be in the range [1, 1024]. The path cannot be a symbolic link and cannot contain `..`. Documents can be uploaded only if their paths are in the whitelist.|
-|max_file_count|int|Optional|Maximum number of documents allowed during upload. The value must be in the range [1, 8000]. A value that is too large is not recommended. The default value is 1000.|
 |user_id|str|Required|User ID used to distinguish different knowledge bases. It must match the regular expression `^[a-zA-Z0-9_-]{6,64}$`.|
+|max_file_count|int|Optional|Maximum number of documents allowed during upload. The value must be in the range [1, 8000]. A value that is too large is not recommended. The default value is 1000.|
 |lock|multiprocessing.synchronize.Lock or _thread.LockType|Optional|If the user needs to call this interface from multiple processes or threads, a lock is required. The default value is `None`. Optional values: <li>`None`: no lock is used. In this case, the interface does not support concurrency.</li><li>`multiprocessing.Lock()`: process lock. In this case, the interface supports multi-process calls.</li><li>`threading.Lock()`: thread lock. In this case, the interface supports multi-thread calls.</li>|
 
 > [!NOTE]
@@ -789,7 +789,7 @@ Registers a document splitting function. Up to 1000 splitters are supported.
 **Prototype**
 
 ```python
-def register_splitter(splitter_class, file_types, splitter_param)
+def register_splitter(splitter_class, file_types, splitter_params)
 ```
 
 **Parameters**
@@ -1019,7 +1019,7 @@ PdfLoader(file_path, vlm, lang, enable_ocr)
 |file_path|str|Required|Path of the PDF file. The path length must be in the range [1, 1024]. The document path cannot be a symbolic link and cannot contain `..`. The number of pages must be less than or equal to 1000, and the document size must be less than or equal to 100 MB.|
 |vlm|Img2TextLLM|Optional|Vision model object that can parse image information in the document. For details, see [Img2TextLLM](./llm_client.md#img2textllm).|
 |lang|Lang|Optional|Language type of the PDF document. For the enumeration values, see [Lang](./universal_api.md#lang). The default is Chinese (`Lang.CH`).|
-|enable_ocr|bool|Optional|Whether to call OCR. If the value is `True`, OCR is used for image parsing and table information parsing. The default value is `False`, which means images are not parsed. The pixel width and height of images in the PDF cannot exceed 2048. <br>>[!NOTE] Note  When `enable_ocr` is set to `True`, PaddleOCR downloads files from the network. This interface uses the `pickle` module to load models internally, which may pose a security risk during deserialization of maliciously crafted files. Ensure that the model files come from a trusted source.|
+|enable_ocr|bool|Optional|Whether to call OCR. If the value is `True`, OCR is used for image parsing and table information parsing. The default value is `False`, which means images are not parsed. The pixel width and height of images in the PDF cannot exceed 2048. <br>Note: When `enable_ocr` is set to `True`, PaddleOCR downloads files from the network. This interface uses the `pickle` module to load models internally, which may pose a security risk during deserialization of maliciously crafted files. Ensure that the model files come from a trusted source.|
 
 **Example**
 
@@ -1078,7 +1078,7 @@ class Lang(Enum):
 |file_path|str|Required|Path of the `.pptx` file. The path length must be in the range [1, 1024]. The document path cannot be a symbolic link and cannot contain `..`. The document size must be no more than 100 MB.|
 |vlm|Img2TextLLM|Optional|Vision model object that can parse image information in the document. For details, see [Img2TextLLM](./llm_client.md#img2textllm).|
 |lang|Lang|Optional|Language type to recognize when performing OCR on images. Chinese and English are currently supported (`Lang.CH` / `Lang.EN`). The default value is `Lang.CH`.|
-|enable_ocr|bool|Optional|Whether to call OCR for image parsing. The default value is `False`, which means images are not parsed. OCR does not parse images whose pixel dimensions exceed `4096*4096` or whose width or height is less than 256. <br>>[!NOTE] Note  When `enable_ocr` is set to `True`, PaddleOCR downloads files from the network. This interface uses the `pickle` module to load models internally, which may pose a security risk during deserialization of maliciously crafted files. Ensure that the model files come from a trusted source.|
+|enable_ocr|bool|Optional|Whether to call OCR for image parsing. The default value is `False`, which means images are not parsed. OCR does not parse images whose pixel dimensions exceed `4096*4096` or whose width or height is less than 256. <br>Note: When `enable_ocr` is set to `True`, PaddleOCR downloads files from the network. This interface uses the `pickle` module to load models internally, which may pose a security risk during deserialization of maliciously crafted files. Ensure that the model files come from a trusted source.|
 
 **Example**
 

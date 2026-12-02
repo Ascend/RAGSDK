@@ -55,7 +55,7 @@ for res in llm.chat_streamly("请介绍下北京"):
 def chat(query, sys_messages, role, llm_config)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -72,17 +72,17 @@ def chat(query, sys_messages, role, llm_config)
 
 #### chat\_streamly<a name="ZH-CN_TOPIC_0000002018595177"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-2"></a>**
 
 与LLM服务进行对话，获取LLM模型推理的流式结果。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def chat_streamly(query, sys_messages, role, llm_config)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -91,7 +91,7 @@ def chat_streamly(query, sys_messages, role, llm_config)
 |role|str|可选|推理请求消息角色，长度取值[1, 16]，默认值为user。|
 |llm_config|LLMParameterConfig|可选|调用大模型的参数，描述参见[LLMParameterConfig](#llmparameterconfig)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -103,20 +103,20 @@ def chat_streamly(query, sys_messages, role, llm_config)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000001981995300"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 对接文生图大模型服务，提供大模型交互功能。
 
 当前只支持模型：stable-diffusion-v1-5和stable-diffusion-2-1-base。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.llm import Text2ImgMultiModel
 Text2ImgMultiModel(url, model_name, client_param)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -124,7 +124,7 @@ Text2ImgMultiModel(url, model_name, client_param)
 |model_name|str|可选|SD模型名称。默认值为None。长度取值范围(0,128]。|
 |client_param|ClientParam|可选|https客户端配置参数，默认值为ClientParam()，具体描述请参见[ClientParam](./universal_api.md#clientparam)|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-3"></a>**
 
 Text2ImgMultiModel对象。
 
@@ -141,7 +141,7 @@ print(res)
 
 #### text2img<a name="ZH-CN_TOPIC_0000002018714797"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-4"></a>**
 
 与SD服务交互进行文生图，获取SD模型推理的结果。
 
@@ -156,13 +156,13 @@ print(res)
 }
 ```
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def text2img(prompt, output_format, size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -170,7 +170,7 @@ def text2img(prompt, output_format, size)
 |output_format|str|可选|生成图片的格式。取值类型png、jpeg、jpg和webp，默认值为png。|
 |size|str|可选|图片生成尺寸，表示为"height*width"，具体支持的尺寸由对应的大模型决定，正则匹配格式为: "^\d{1,5}\\\*\d{1,5}$"，默认"512*512"，当前支持的模型生成的图片支持"512 \* 512"。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -180,20 +180,20 @@ def text2img(prompt, output_format, size)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002018714685"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 对接图生图大模型服务，提供大模型交互功能。
 
 当前只支持IP-Adapter搭建的模型：stable-diffusion-v1-5
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 from mx_rag.llm import Img2ImgMultiModel
 Img2ImgMultiModel(url, model_name, client_param)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-6"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -201,7 +201,7 @@ Img2ImgMultiModel(url, model_name, client_param)
 |model_name|str|可选|SD模型名称。默认值为None。长度取值范围[1, 128]。|
 |client_param|ClientParam|可选|https客户端配置参数，默认值为ClientParam()，具体描述请参见[ClientParam](./universal_api.md#clientparam)。|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-5"></a>**
 
 Img2ImgMultiModel对象。
 
@@ -231,7 +231,7 @@ print(res)
 
 #### img2img<a name="ZH-CN_TOPIC_0000001982155128"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-6"></a>**
 
 与大模型服务交互进行图生图，获取模型推理的结果。发送给大模型数据格式如下：
 
@@ -245,13 +245,13 @@ print(res)
 }
 ```
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def img2img(prompt, image_content, size)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -259,7 +259,7 @@ def img2img(prompt, image_content, size)
 |image_content|str|必选|图片数据base64编码后对应的字符串，长度取值范围：(0, 10 \* 1024 \* 1024]。|
 |size|str|可选|图片生成尺寸，表示为"height\*width"，具体支持的尺寸由对应的大模型决定，正则匹配格式为: "^\d{1,5}\\\*\d{1,5}$"，默认"512 \* 512"。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -271,22 +271,22 @@ def img2img(prompt, image_content, size)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002006157752"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-4"></a>**
 
 对接语言大模型参数类，每个参数具体有效值会根据不同模型配置有差别。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-4"></a>**
 
 ```python
 from mx_rag.llm import LLMParameterConfig
 LLMParameterConfig(max_tokens, presence_penalty, frequency_penalty, temperature, top_p, seed, stream)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-8"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
-|max_tokens|int|可选|允许推理生成的最大token个数，取值范围[1，100000]，默认值为512。由kwargs传递获取。|
+|max_tokens|int|可选|允许推理生成的最大token个数，取值范围[1，100000]，默认值为512。由kwargs传递获取。若使用 MindIE 服务，实际生成 token 数还受服务端 `maxIterTimes` 和 `maxSeqLen` 扣除输入 token 数后的剩余长度限制。参见[MindIE 服务化配置](https://www.hiascend.com/document/detail/zh/mindie/230/mindiellm/llmdev/mindie_service0285.html)。|
 |presence_penalty|float, int|可选|影响模型如何根据到目前为止是否出现在文本中来惩罚新token。正值将通过惩罚已经使用的词，增加模型谈论新主题的可能性。取值范围：[-2.0, 2.0]，默认值为0.0。|
 |frequency_penalty|float, int|可选|影响模型如何根据文本中词汇（token）的现有频率惩罚新词汇（token）。正值将通过惩罚已经频繁使用的词来降低模型一行中重复用词的可能性。取值范围：[-2.0, 2.0]，默认值为0.0。|
 |seed|int|可选|用于指定推理过程的随机种子，相同的seed值可以确保推理结果的可重现性，不同的seed值会提升推理结果的随机性。取值范围[0, 2 ** 31 - 1]，不传递该参数，系统会产生一个随机seed值，默认值为None。|
@@ -317,11 +317,11 @@ for res in llm.chat_streamly("请介绍下北京"):
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002411762796"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-5"></a>**
 
 建立客户端对接视觉大模型服务，提供大模型交互功能，当前只支持兼容OpenAI接口/openai/v1/chat/completions。该类继承实现了langchain.llms.base.LLM。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-5"></a>**
 
 ```python
 from mx_rag.llm import Img2TextLLM
@@ -329,7 +329,7 @@ from mx_rag.llm import Img2TextLLM
 Img2TextLLM(base_url, prompt, model_name, llm_config, client_param)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-9"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -362,7 +362,7 @@ description in chinese with two levels of granularity:
   as appropriate, answer in chinese'''
 ```
 
-**调用示例<a name="section1743812130014"></a>**
+**调用示例<a name="section1743812130014-2"></a>**
 
 ```python
 from mx_rag.llm import Img2TextLLM, LLMParameterConfig
@@ -389,17 +389,17 @@ print(res)
 
 #### chat<a name="ZH-CN_TOPIC_0000002445521929"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-7"></a>**
 
 与VLM服务进行交互，获取VLM模型的推理结果。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
-def chat(image_url, prompt, sys_messages, role, llm_config)
+def chat(image_url, sys_messages, role, llm_config)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-10"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -408,7 +408,7 @@ def chat(image_url, prompt, sys_messages, role, llm_config)
 |role|str|可选|推理请求消息角色，长度取值[1, 16]，默认值为user。|
 |llm_config|LLMParameterConfig|可选|调用大模型的参数，描述参见[LLMParameterConfig](#llmparameterconfig)。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-5"></a>**
 
 |数据类型|说明|
 |--|--|
