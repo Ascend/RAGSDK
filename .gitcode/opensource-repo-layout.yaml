@@ -1,0 +1,21 @@
+project: Ascend/RAGSDK
+directories:
+- path: ./docs/
+  type: docs
+- path: ./example/
+  type: examples
+- path: ./tests/
+  type: test
+- path: ./docker/
+  type: packaging
+files:
+- path: ./.gitcode/PULL_REQUEST_TEMPLATE.md
+  type: docs
+- path: ./CONTRIBUTING.md
+  type: docs
+- path: ./LICENSE.md
+  type: docs
+- path: ./README.md
+  type: docs
+- path: ./README_en.md
+  type: docs
