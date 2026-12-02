@@ -13,7 +13,8 @@ Embeds the query, then uses an approximate search algorithm to retrieve the top 
 ```python
 from mx_rag.retrievers import Retriever
 # Pass all parameters as keyword arguments
-Retriever(vector_store, document_store, embed_func, k, score_threshold)
+Retriever(vector_store=vector_store, document_store=document_store, embed_func=embed_func,
+          k=k, score_threshold=score_threshold, filter_dict=filter_dict)
 ```
 
 **Dependencies**
@@ -138,7 +139,7 @@ MultiQueryRetriever(llm, prompt, parser, llm_config)
 |Parameter Name|Data Type|Optional/Required|Description|
 |--|--|--|--|
 |llm|`Text2TextLLM`|Required|LLM object instance. For the exact type, see [Text2TextLLM](./llm_client.md#text2textllm).|
-|prompt|`langchain_core.prompts.PromptTemplate`|Optional|The default value is as follows. The `question` string is fixed and cannot be changed. It indicates the input question. `prompt.input_variables` must include `question`. The length of `prompt.template` must be in the range `(0, 1 * 1024 * 1024]`, and it defines the prompt. The actual query sent to the LLM is `prompt` concatenated with `question`. The valid value of the actual query depends on the MindIE configuration. See the description of `maxSeqLen` in the "Core Concepts and Configuration > Configuration Parameter Description (Service)" section of the *MindIE LLM Development Guide*. Ensure that the language of `prompt` and `question` is the same, or explicitly specify the response language of the LLM. Otherwise, response quality may be affected.<br>```PromptTemplate(    input_variables=["question"],    template="""You are an artificial intelligence language model assistant. Your task is to rewrite the user's original question from different angles and generate three questions.    Start numbering from 1 and answer in Chinese. Separate each question with a newline. The following is a rewriting example:    Example original question:    Can you tell me something about Einstein?    Example rewritten questions:    1. What were Einstein's life story and major scientific achievements?    2. What important contributions did Einstein make to relativity and other areas of physics?    3. What was Einstein's personal life like, and how did he influence society?    Question to rewrite: {question}""")```|
+|prompt|`langchain_core.prompts.PromptTemplate`|Optional|The default value is as follows. The `question` string is fixed and cannot be changed. It indicates the input question. `prompt.input_variables` must include `question`. The length of `prompt.template` must be in the range `(0, 1 * 1024 * 1024]`, and it defines the prompt. The actual query sent to the LLM is `prompt` concatenated with `question`. When using a MindIE service, the input token count of the final request is subject to the server's `maxInputTokenLen` and `maxSeqLen` settings. See the [MindIE serving configuration](https://www.hiascend.com/doc_center/source/en/mindie/230/LLMframe/llmdev/mindie_service0285.html). Ensure that the language of `prompt` and `question` is the same, or explicitly specify the response language of the LLM. Otherwise, response quality may be affected.<br>```PromptTemplate(    input_variables=["question"],    template="""You are an artificial intelligence language model assistant. Your task is to rewrite the user's original question from different angles and generate three questions.    Start numbering from 1 and answer in Chinese. Separate each question with a newline. The following is a rewriting example:    Example original question:    Can you tell me something about Einstein?    Example rewritten questions:    1. What were Einstein's life story and major scientific achievements?    2. What important contributions did Einstein make to relativity and other areas of physics?    3. What was Einstein's personal life like, and how did he influence society?    Question to rewrite: {question}""")```|
 |parser|`langchain_core.output_parsers.BaseOutputParser`|Optional|The implementation class of the output parser that processes the LLM response. The default value is `DefaultOutputParser`. It inherits from `langchain_core.output_parsers.BaseOutputParser` and splits multiple questions in the LLM response by numeric labels.|
 |llm_config|`LLMParameterConfig`|Optional|The parameters for calling the LLM. The default value for `temperature` is `0.5`, and the default value for `top_p` is `0.95`. For the other parameter descriptions, see [LLMParameterConfig](./llm_client.md#llmparameterconfig).|
 
@@ -190,8 +191,44 @@ BMRetriever(docs, llm, k, llm_config, prompt, preprocess_func)
 |llm|`Text2TextLLM`|Required|LLM object instance. For the exact type, see [Text2TextLLM](./llm_client.md#text2textllm).|
 |k|`int`|Optional|The number of top `k` results returned by retrieval. The valid range is `[1, 10000]`, and the default value is `1`.|
 |llm_config|`LLMParameterConfig`|Optional|The parameters for calling the LLM. The default values here are `temperature=0.5` and `top_p=0.95`. For the other parameter descriptions, see [LLMParameterConfig](./llm_client.md#llmparameterconfig).|
-|prompt|`langchain_core.prompts.PromptTemplate`|Optional|The default value is as follows. The `question` string is fixed and cannot be changed. It indicates the input question. `prompt.input_variables` must include `question`. The length of `prompt.template` must be in the range `(0, 1 * 1024 * 1024]`, and it defines the prompt. The actual query sent to the LLM is `prompt` concatenated with `question`. The valid value of the actual query depends on the MindIE configuration. See the description of `maxSeqLen` in the "Core Concepts and Configuration > Configuration Parameter Description (Service)" section of the *MindIE LLM Development Guide*. Ensure that the language of `prompt` and `question` is the same, or explicitly specify the response language of the LLM. Otherwise, response quality may be affected.<br>```PromptTemplate(```<br>```input_variables=["question"],<br>template="""Extract keywords from the question. Use no more than 10 keywords. Split the keywords into individual verbs, nouns, or adjectives whenever possible.<br>Do not use long phrases. The goal is to better match semantically related materials that are phrased differently. Extract keywords according to the provided reference material. Separate keywords with commas, for example {{keyword 1, keyword 2}}.```<br>```Question: How do I install CANN?```<br>```Keywords: CANN, install, installation```<br>```Question: How do I build a MindStudio container image?```<br>```Keywords: MindStudio, container image, Docker build```<br>```Question: {question}<br>Keywords:<br>"""```)|
+|prompt|`langchain_core.prompts.PromptTemplate`|Optional|The default value is as follows. The `question` string is fixed and cannot be changed. It indicates the input question. `prompt.input_variables` must include `question`. The length of `prompt.template` must be in the range `(0, 1 * 1024 * 1024]`, and it defines the prompt. The actual query sent to the LLM is `prompt` concatenated with `question`. When using a MindIE service, the input token count of the final request is subject to the server's `maxInputTokenLen` and `maxSeqLen` settings. See the [MindIE serving configuration](https://www.hiascend.com/doc_center/source/en/mindie/230/LLMframe/llmdev/mindie_service0285.html). Ensure that the language of `prompt` and `question` is the same, or explicitly specify the response language of the LLM. Otherwise, response quality may be affected.|
 |preprocess_func|`Callable[[str], List[str]]`|Optional|Preprocessing before BM25 retrieval. It splits the text string returned by the LLM to obtain the keyword list. By default, it splits the string on commas.|
+
+**Default keyword prompt (Chinese)**
+
+```python
+PromptTemplate(
+    input_variables=["question"],
+    template="""根据问题提取关键词，不超过10个。关键词尽量切分为动词、名词、或形容词等单独的词，
+不要长词组（目的是更好的匹配检索到语义相关但表述不同的相关资料）。请根据给定参考资料提取关键词，关键词之间使用逗号分隔，比如{{关键词1, 关键词2}}
+Question: CANN如何安装？
+Keywords: CANN, 安装, install
+
+Question: RAGSDK 容器镜像怎么制作
+Keywords: RAGSDK, 容器镜像, Docker build
+
+Question: {question}
+Keywords:
+""",
+)
+```
+
+**English prompt example**
+
+```python
+PromptTemplate(
+    input_variables=["question"],
+    template="""Extract keywords from the question. Use no more than 10 keywords. Split the keywords into individual verbs, nouns, or adjectives whenever possible.
+Do not use long phrases. The goal is to better match semantically related materials that are phrased differently. Extract keywords according to the provided reference material. Separate keywords with commas, for example {{keyword 1, keyword 2}}.
+Question: How do I install CANN?
+Keywords: CANN, install, installation
+Question: How do I build a MindStudio container image?
+Keywords: MindStudio, container image, Docker build
+Question: {question}
+Keywords:
+""",
+)
+```
 
 **Example**
 
@@ -224,7 +261,7 @@ Uses BM25 to perform top `k` retrieval on the input query. This class inherits f
 
 ```python
 from mx_rag.retrievers.full_text_retriever import FullTextRetriever
-FullTextRetriever(document_store, k)
+FullTextRetriever(document_store=document_store, k=k, filter_dict=filter_dict)
 ```
 
 **Parameters**

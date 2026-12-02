@@ -444,7 +444,7 @@ print(result)
 
 ### upload\_files<a name="ZH-CN_TOPIC_0000002306396444"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-2"></a>**
 
 调用此函数上传创建知识图谱所需要的文档列表。
 
@@ -454,7 +454,7 @@ print(result)
 def upload_files(file_list, loader_mng)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -465,61 +465,61 @@ def upload_files(file_list, loader_mng)
 
 无
 
-### set\_docs<a name="ZH-CN_TOPIC_0000002306396444"></a>
+### set\_docs<a name="graphrag-set-docs"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-3"></a>**
 
 设置待抽取知识图谱的文档列表。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def set_docs(docs)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-3"></a>**
 
 | 参数名  | 数据类型           | 是否必选 | 说明                            |
 |------|----------------|------|-------------------------------|
 | docs | list[Document] | 是    | 待构建知识图谱的文档列表，文档个数限制[1, 1024]。 |
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 无
 
-### clear\_docs<a name="ZH-CN_TOPIC_0000002306396444"></a>
+### clear\_docs<a name="graphrag-clear-docs"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-4"></a>**
 
 清除已设置的待抽取知识图谱的文档列表。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def clear_docs()
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-4"></a>**
 
 无
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-3"></a>**
 
 无
 
 ### build\_graph<a name="ZH-CN_TOPIC_0000002340395437"></a>
 
-**功能<a name="section53998444524"></a>**
+**功能<a name="section53998444524-5"></a>**
 
 调用此函数创建文本节点索引以及生成对应文本的知识图谱。初始化GraphRAGPipeline时配置`document_store`后，本函数还会将全部图节点字符串转换为MxDocument，并通过OpenGaussDocstore或MilvusDocstore的`add`接口写入BM25文本索引；重复构建同名图时会替换该图已有的节点文本记录。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def build_graph(lang, **kwargs)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-5"></a>**
 
 | 参数名    | 数据类型 | 是否必选 | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 |--------|------|------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -547,24 +547,24 @@ def build_graph(lang, **kwargs)
 
 ### retrieve\_graph<a name="ZH-CN_TOPIC_0000002340515629"></a>
 
-**功能<a name="section53998444524"></a>**
+**功能<a name="section53998444524-6"></a>**
 
 调用该接口检索返回相关文档片段。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
 def retrieve_graph(question, **kwargs)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-6"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |question|str|是|用户问题，字符串长度范围[1, 1000*1000]|
 |kwargs|dict|否|扩展参数列表：<li>use_text：布尔类型，默认为True，表示在检索子图时仅使用文本类型的节点包含的文本构建上下文。</li><li>retrieval_mode：字符串类型，默认为"vector"，表示图节点召回方式。取值支持"vector"、"text"、"hybrid"，分别表示仅使用向量检索、仅使用GraphRAGPipeline初始化时传入的document_store进行BM25文本检索、融合向量与BM25文本检索结果。使用"text"或"hybrid"时必须配置document_store。"hybrid"模式会独立执行向量检索和文本检索：任一路径无结果或发生异常时返回另一路径的结果，仅在两路均有结果时执行融合。</li><li>batch_size：整数类型，默认为4，表示在对节点向量化时的批次大小，其范围为[1, 1024]。</li><li>similarity_tail_threshold：向量相似阈值，默认为0.0，低于该值将被过滤，其范围为[0.0, 1.0]。</li><li>retrieval_top_k：整数类型，默认为40，根据实体从节点向量数据库检索相似节点时的topk，其范围为[1, 1000]。</li><li>reranker_top_k：reranker需要的topk，默认为20，其范围为[1， 1000]。</li><li>subgraph_depth：整数类型，默认为2，图检索最大探索的深度，其取值范围为[1, 5]。</li>|
 
-**返回值说明<a name="section14945144616426"></a>**
+**返回值说明<a name="section14945144616426-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -572,23 +572,23 @@ def retrieve_graph(question, **kwargs)
 
 ### as\_retriever<a name="ZH-CN_TOPIC_0000002306396448"></a>
 
-**功能<a name="section53998444524"></a>**
+**功能<a name="section53998444524-7"></a>**
 
 返回检索器。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-6"></a>**
 
 ```python
 def as_retriever(**kwargs)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-7"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |kwargs|dict|否|扩展参数列表：<li>use_text：布尔类型，默认为True，表示在检索子图时仅使用文本类型的节点包含的文本构建上下文。</li><li>retrieval_mode：字符串类型，默认为"vector"，表示图节点召回方式。取值支持"vector"、"text"、"hybrid"，分别表示仅使用向量检索、仅使用GraphRAGPipeline初始化时传入的document_store进行BM25文本检索、融合向量与BM25文本检索结果。使用"text"或"hybrid"时必须配置document_store。"hybrid"模式会独立执行向量检索和文本检索：任一路径无结果或发生异常时返回另一路径的结果，仅在两路均有结果时执行融合。</li><li>batch_size：整数类型，默认为4，表示在对节点向量化时的批次大小，其范围为[1, 1024]。</li><li>similarity_tail_threshold：向量相似阈值，默认为0.0，低于该值将被过滤，其范围为[0.0, 1.0]。</li><li>retrieval_top_k：整数类型，默认为40，根据实体从节点向量数据库检索相似节点时的topk，其范围为[1, 1000]。</li><li>reranker_top_k：reranker需要的topk，默认为20，其范围为[1， 1000]。</li><li>subgraph_depth：整数类型，默认为2，图检索最大探索的深度，其取值范围为[1, 5]。</li>|
 
-**返回值说明<a name="section14945144616426"></a>**
+**返回值说明<a name="section14945144616426-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -598,11 +598,11 @@ def as_retriever(**kwargs)
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002370116525"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 用于对知识图谱的质量进行评估。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.graphrag import GraphEvaluator
@@ -610,18 +610,18 @@ from mx_rag.graphrag import GraphEvaluator
 GraphEvaluator(llm, llm_config)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-8"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |llm|Text2TextLLM|必选|大模型接口实例对象。|
 |llm_config|LLMParameterConfig|必选|描述参见[LLMParameterConfig](./llm_client.md#llmparameterconfig)。|
 
-**返回值说明<a name="section53998444524"></a>**
+**返回值说明<a name="section53998444524-8"></a>**
 
 GraphEvaluator对象。
 
-**调用示例<a name="section8509453104117"></a>**
+**调用示例<a name="section8509453104117-2"></a>**
 
 ```python
 import json
@@ -645,22 +645,22 @@ with open(relations_path, "r", encoding="utf-8") as f:
 
 ### evaluate<a name="ZH-CN_TOPIC_0000002370036373"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-9"></a>**
 
 评估大语言模型抽取的三元组关系。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-7"></a>**
 
 ```python
 def evaluate(relations)
 ```
 
-**输入参数说明<a name="section1054013414143"></a>**
+**输入参数说明<a name="section1054013414143-9"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
 |relations|list[dict]|是|知识图谱关系列表，每个元素为一个字典，必须包括如下键：raw_text，键值entity_relations、event_entity_relations、event_relations可选。列表长度范围[1, 50000]，嵌套深度最高为5，文本长度限制4096。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 无。函数会打印输出三组精度、召回以及F1得分，分别对应实体，事件中的实体以及事件的抽取情况。输出的得分越高，抽取的质量越好。

@@ -174,7 +174,7 @@ CoRAG智能体类，负责生成推理路径和最终答案，是CoRAG框架的�
 
 ```python
 from mx_rag.corag.corag_agent import CoRagAgent
-CoRagAgent(base_llm, retrieve_api_url, final_llm, sub_answer_llm)
+CoRagAgent(base_llm, retrieve_api_url, final_llm, sub_answer_llm, retrieve_top_k, client_param)
 ```
 
 **参数说明**

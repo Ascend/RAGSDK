@@ -50,7 +50,7 @@ from mx_rag.compress.rerank_compressor import RerankCompressor
 class RerankCompressor(reranker, splitter)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -82,17 +82,17 @@ print(res)
 
 ### compress\_texts<a name="ZH-CN_TOPIC_0000002284690566"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-2"></a>**
 
 根据指令（question）、长文本（context）以及压缩率（compress\_rate）压缩文本。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def compress_texts(context, question, compress_rate, context_reorder);
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -101,7 +101,7 @@ def compress_texts(context, question, compress_rate, context_reorder);
 |compress_rate|float|可选|压缩率，默认为0.6，取值范围：(0, 1)|
 |context_reorder|bool|可选|是否根据得分重排，默认为False，若为True，计算完相关性之后，将根据压缩率优先保留相关性低的文本切片。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -111,18 +111,18 @@ def compress_texts(context, question, compress_rate, context_reorder);
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002319298729"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-3"></a>**
 
 通过聚类模型将嵌入后的文本进行聚类，将其划分为多个语义簇。随后，计算context的切片与question（总结长文本的指令）的余弦相似度。根据设定的压缩率，在每个簇内删除相似度较低的切片，从而保留与指令最相关的信息，实现长文本的压缩式总结。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 from mx_rag.compress.cluster_compressor import ClusterCompressor
 class ClusterCompressor(cluster_func, embed, splitter, dev_id):
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -131,7 +131,7 @@ class ClusterCompressor(cluster_func, embed, splitter, dev_id):
 |splitter|TextSplitter|可选|文档切分对象，只能为继承自langchain_text_splitters.base的TextSplitter的子类。默认为langchain_text_splitters的RecursiveCharacterTextSplitter(chunk_size=100, chunk_overlap=0, separators=["。", "！", "？", "\n", "，", "；", " ", ""])|
 |dev_id|int|可选|NPU id，通过**npu-smi info**查询可用ID，取值范围[0, 63]，默认为卡0。|
 
-**调用示例<a name="section11818153884917"></a>**
+**调用示例<a name="section11818153884917-3"></a>**
 
 ```python
 from langchain_text_splitters import RecursiveCharacterTextSplitter
@@ -163,17 +163,17 @@ print(res)
 
 ### compress\_texts<a name="ZH-CN_TOPIC_0000002284793852"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-4"></a>**
 
 根据提供的指令（question）、长文本（context）和压缩率（compress\_rate）压缩文本。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def compress_texts(context, question, compress_rate);
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -181,7 +181,7 @@ def compress_texts(context, question, compress_rate);
 |question|str|必选|总结长文本的指令，用于计算与context文本切片的相关性。长度范围：[1, 1000*1000]|
 |compress_rate|float|可选|压缩率，默认值为0.6，取值范围：(0, 1)|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 |数据类型|说明|
 |--|--|

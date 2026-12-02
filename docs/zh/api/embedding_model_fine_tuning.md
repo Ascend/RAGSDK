@@ -152,17 +152,17 @@ train_data_generator.generate_train_data(split_doc_list, config)
 
 ### generate\_origin\_document<a name="ZH-CN_TOPIC_0000002452821653"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-2"></a>**
 
 对用户提供的原始文本集进行解析并切分处理，用于后续的微调合成数据生成。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def generate_origin_document(document_path: str, loader_mng: LoaderMng, filter_func: Callable[[List[str]], List[str]])
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -178,17 +178,17 @@ def generate_origin_document(document_path: str, loader_mng: LoaderMng, filter_f
 
 ### generate\_train\_data<a name="ZH-CN_TOPIC_0000002419262740"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-3"></a>**
 
 对文本列表中的每个文本生成一定数量的问题，再经过多轮筛选及数据重写扩充等手段提高微调数据质量，最终输出用于微调embedding模型的数据集。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def generate_train_data(split_doc_list: list[str], data_process_config: DataProcessConfig, batch_size: int)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-3"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -200,18 +200,18 @@ def generate_train_data(split_doc_list: list[str], data_process_config: DataProc
 
 ### 类功能<a name="ZH-CN_TOPIC_0000002419102892"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-4"></a>**
 
 辅助用户生成模型评估数据集的类，给用户提供原始文档数据集，基于文本生成评估数据集。用户需对生成的评估集进行人工筛选，挑选出符合该领域特征的问答对，才能较好的评估模型在该领域的精度。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 from mx_rag.tools.finetune.generator.eval_data_generator import EvalDataGenerator
 EvalDataGenerator(llm: Text2TextLLM, dataset_path: str, encrypt_fn, decrypt_fn)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -220,7 +220,7 @@ EvalDataGenerator(llm: Text2TextLLM, dataset_path: str, encrypt_fn, decrypt_fn)
 |encrypt_fn|Callable[[str], str]|可选|回调函数，返回值为字符串且长度不超过128*1024*1024，对生成的Q-D对进行加密存储，默认为None，即不加密处理。<br>如果上传的文档涉及银行卡号、身份证号、护照号、口令等个人数据，请配置该参数保证个人数据安全。|
 |decrypt_fn|Callable[[str], str]|可选|回调函数，返回值为字符串且长度不超过128*1024*1024，对已存储的Q-D对进行解密处理，默认为None。|
 
-**调用示例<a name="section175571825169"></a>**
+**调用示例<a name="section175571825169-2"></a>**
 
 ```python
 from paddle.base import libpaddle
@@ -289,17 +289,17 @@ def generate_origin_document(document_path: str, loader_mng: LoaderMng, filter_f
 
 ### generate\_evaluate\_data<a name="ZH-CN_TOPIC_0000002419262744"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-5"></a>**
 
 对文本列表中的每个文本生成一定数量的问题，最终生成该领域的初步评估数据集，用于下一步的人工筛选。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
 def generate_evaluate_data(split_doc_list: list[str], generate_qd_prompt: str , question_number: int, batch_size: int)
 ```
 
-**输入参数说明<a name="section19434210583"></a>**
+**输入参数说明<a name="section19434210583-5"></a>**
 
 |参数名|数据类型|是否必选|说明|
 |--|--|--|--|
@@ -339,7 +339,7 @@ GENERATE_QD_PROMPT = """阅读文章，生成一个相关的问题，例如：
 {'cosine_accuracy@1', 'cosine_accuracy@3', 'cosine_accuracy@5', 'cosine_accuracy@10', 'cosine_precision@1', 'cosine_precision@3', 'cosine_precision@5', 'cosine_precision@10', 'cosine_recall@1', 'cosine_recall@3', 'cosine_recall@5', 'cosine_recall@10', 'cosine_ndcg@10', 'cosine_mrr@10', 'cosine_map@100', 'dot_accuracy@1', 'dot_accuracy@3', 'dot_accuracy@5', 'dot_accuracy@10', 'dot_precision@1', 'dot_precision@3', 'dot_precision@5', 'dot_precision@10', 'dot_recall@1', 'dot_recall@3', 'dot_recall@5', 'dot_recall@10', 'dot_ndcg@10', 'dot_mrr@10', 'dot_map@100'}
 ```
 
-**调用示例<a name="section175571825169"></a>**
+**调用示例<a name="section175571825169-3"></a>**
 
 ```python
 import torch
@@ -377,7 +377,7 @@ print(result)
 
 主要基于sentence-transformers框架提供的SentenceTransformerTrainer，通过前述微调合成数据自动生成方法生成的数据集对embedding模型进行微调，相关微调训练参数及超参按照实际进行调整。
 
-**调用示例<a name="section175571825169"></a>**
+**调用示例<a name="section175571825169-4"></a>**
 
 ```python
 import torch

@@ -40,7 +40,7 @@ llm = Text2TextLLM(base_url="https://{ip}:{port}/v1/chat/completions",
                    )
 res = llm.chat("请介绍下北京")
 print(res)
-for res in llm.chat_streamly("请介绍下北京"):    
+for res in llm.chat_streamly("请介绍下北京"):
     print(res)
 ```
 
@@ -55,7 +55,7 @@ for res in llm.chat_streamly("请介绍下北京"):
 - EN：设定工作语言为英文。
 - CH：设定工作语言为中文。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 from mx_rag.utils import Lang

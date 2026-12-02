@@ -24,7 +24,7 @@ For the public network addresses and email addresses, see [RAG SDK 7.3.0 Public 
 |ATB_LOG_TO_FILE|When set to `1`, records operator acceleration logs to a file.|
 |ATB_LOG_LEVEL|Sets the operator acceleration log level. You can set it to `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, or `FATAL`.|
 |ENABLE_BOOST|Whether to enable vector model inference acceleration. Set this value to `"True"` or `"False"`.|
-|DISABLE_RAGS_LOGGING|When set to `0`, enables `ragas` log output. Disabled by default.|
+|DISABLE_RAGAS_LOGGING|When set to `0`, enables `ragas` log output. Disabled by default.|
 |RAGAS_DO_NOT_TRACK|Whether to upload RAGAS reports to a remote website. RAG SDK fixes this value to `"true"`, which means reports are not uploaded to a remote website.|
 |HF_HUB_OFFLINE|Whether to load only offline files when loading weights. RAG SDK fixes this value to `"1"`, which means only offline weight files are loaded.|
 |HF_DATASETS_OFFLINE|Whether to support loading offline Hugging Face data. RAG SDK fixes this value to `"1"`, which means only offline datasets are loaded.|

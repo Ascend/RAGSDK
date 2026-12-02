@@ -28,7 +28,7 @@ For details about installing the Ascend NPU driver and CANN software, including 
 </tr>
 <tr>
 <td>Index SDK Retrieval Package</td>
-<td>Ascend-mindxsdk-mxindex_<em id="i13839185810816"><a name="i13839185810816"></a><a name="i13839185810816"></a>&lt;version&gt;</em>_linux-<em id="i21954331981"><a name="i21954331981"></a><a name="i21954331981"></a>&lt;arch&gt;</em>.run</td>
+<td>Ascend-mindxsdk-mxindex_<em id="i13839185810816"><a name="i13839185810816"></a>&lt;version&gt;</em>_linux-<em id="i21954331981"><a name="i21954331981"></a>&lt;arch&gt;</em>.run</td>
 <td>26.1.0</td>
 <td><a href="https://www.hiascend.com/zh/developer/download/community/result?module=sdk+cann">Download Link</a></td>
 </tr>
@@ -169,13 +169,13 @@ RAG SDK provides three installation methods: offline installation (run package /
    pip3 install -r <installation_path>/mxRag/requirements.txt
    ```
 
-10. Verify whether the RAG SDK dependency packages were installed successfully:
+10. Check whether the RAG SDK package is installed:
 
     ```bash
-    pip3 list | grep mxRag
+    python3 -m pip show mx-rag
     ```
 
-    If packages related to `mxRag` are found, the installation is successful.
+    If the command displays the package information for `mx_rag`, the package is installed.
 
     > [!NOTE]
     > An error may occur when installing RAG SDK:
@@ -228,7 +228,7 @@ RAG SDK provides three installation methods: offline installation (run package /
 2. Verify whether RAG SDK is installed successfully:
 
     ```bash
-    python3 -c "import mxRag; print('RAG SDK import: OK')"
+    python3 -c "import mx_rag; print('RAG SDK import: OK')"
     ```
 
 ### Offline Installation: Wheel Package Installation
@@ -288,7 +288,7 @@ RAG SDK provides three installation methods: offline installation (run package /
 1. Verify that the RAG SDK Python package can be imported successfully:
 
     ```bash
-    python3 -c "import mxRag; print('RAG SDK import: OK')"
+    python3 -c "import mx_rag; print('RAG SDK import: OK')"
     ```
 
 2. Verify that the environment variables are set correctly:
@@ -320,48 +320,46 @@ If you need to upgrade the current version of RAG SDK to the latest version, upl
 1. Use the <b>--upgrade</b> command to upgrade.
 
     ```bash
-    bash Ascend-mindxsdk-mxrag_<version>_linux-<arch>.run --upgrade --install-path=<installation_path> --platform=<npu_type>
+    bash Ascend-mindxsdk-mxrag_<version>_linux-<arch>.run --upgrade --install-path=<installation_path>
     ```
 
-    `<version>` is the version number, `<arch>` is the operating system architecture, and `<npu_type>` is the chip type.
+    `<version>` is the version number, and `<arch>` is the operating system architecture.
 
     **Table 1** Parameter Names and Descriptions
 
     <a name="table17754104316374"></a>
-    <table><thead align="left"><tr id="row575494393716"><th class="cellrowborder" valign="top" width="35.18%" id="mcps1.2.3.1.1"><p id="p1875474393717"><a name="p1875474393717"></a><a name="p1875474393717"></a>Parameter Name</p>
+    <table><thead align="left"><tr id="row575494393716"><th class="cellrowborder" valign="top" width="35.18%" id="mcps1.2.3.1.1"><p id="p1875474393717"><a name="p1875474393717"></a>Parameter Name</p>
     </th>
-    <th class="cellrowborder" valign="top" width="64.82%" id="mcps1.2.3.1.2"><p id="p375584303712"><a name="p375584303712"></a><a name="p375584303712"></a>Parameter Description</p>
+    <th class="cellrowborder" valign="top" width="64.82%" id="mcps1.2.3.1.2"><p id="p375584303712"><a name="p375584303712"></a>Parameter Description</p>
     </th>
     </tr>
     </thead>
-    <tbody><tr id="row1975564333719"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p37557431375"><a name="p37557431375"></a><a name="p37557431375"></a>--upgrade</p>
+    <tbody><tr id="row1975564333719"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p37557431375"><a name="p37557431375"></a>--upgrade</p>
     </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p77551431377"><a name="p77551431377"></a><a name="p77551431377"></a>Package upgrade command. It upgrades <span id="ph1656424955418"><a name="ph1656424955418"></a><a name="ph1656424955418"></a>RAG SDK</span> to the version included in the installation package.</p>
-    </td>
-    </tr>
-    <tr id="row167552043133716"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3755943183713"><a name="p3755943183713"></a><a name="p3755943183713"></a>--platform</p>
-    </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p0755943163719"><a name="p0755943163719"></a><a name="p0755943163719"></a>Corresponds to the <span id="ph075594383717"><a name="ph075594383717"></a><a name="ph075594383717"></a>Ascend AI processor</span> type.</p>
-    <p id="p1399417513288"><a name="p1399417513288"></a><a name="p1399417513288"></a>Run the npu-smi info command on the server where the Ascend AI processor is installed to query this value. Remove the last digit from the displayed "Name" value to obtain the value of --platform.</p>
-    <p id="p145658372256"><a name="p145658372256"></a><a name="p145658372256"></a>If the server is an <span id="ph12325145818223"><a name="ph12325145818223"></a><a name="ph12325145818223"></a>Atlas 800I A3 SuperPoD server</span>, the value is A3.</p>
-    <p id="p_new002"><a name="p_new002"></a><a name="p_new002"></a><b>Note: The --platform parameter is deprecated in the current version and does not need to be configured.</b></p>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p77551431377"><a name="p77551431377"></a>Package upgrade command. It upgrades <span id="ph1656424955418"><a name="ph1656424955418"></a>RAG SDK</span> to the version included in the installation package.</p>
     </td>
     </tr>
-    <tr id="row15756174312379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p12756114363719"><a name="p12756114363719"></a><a name="p12756114363719"></a>--install-path</p>
+    <tr id="row167552043133716"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3755943183713"><a name="p3755943183713"></a>--platform</p>
     </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p19756943133712"><a name="p19756943133712"></a><a name="p19756943133712"></a>(Optional) Custom root directory for package installation. If not set, the directory where the current command is executed is used by default. The configured path must start with "/" or "~". Valid characters are "a-zA-Z0-9_/-".</p>
-    <p id="p14756174303720"><a name="p14756174303720"></a><a name="p14756174303720"></a>If you use a custom installation directory, you are advised to specify this parameter during the upgrade.</p>
-    <p id="p1637441211"><a name="p1637441211"></a><a name="p1637441211"></a>Ensure that <span id="ph431844192119"><a name="ph431844192119"></a><a name="ph431844192119"></a>RAG SDK</span> is already installed in the specified path.</p>
-    </td>
-    </tr>
-    <tr id="row97569438379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p1975694363720"><a name="p1975694363720"></a><a name="p1975694363720"></a>--quiet</p>
-    </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p1075634353718"><a name="p1075634353718"></a><a name="p1075634353718"></a>Performs a silent operation.</p>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p0755943163719"><a name="p0755943163719"></a>Corresponds to the <span id="ph075594383717"><a name="ph075594383717"></a>Ascend AI processor</span> type.</p>
+    <p id="p_new002"><a name="p_new002"></a><b>Deprecated option retained for compatibility with older commands. Omit it when installing or upgrading.</b></p>
     </td>
     </tr>
-    <tr id="row38771538191618"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3380154113280"><a name="p3380154113280"></a><a name="p3380154113280"></a>--whitelist</p>
+    <tr id="row15756174312379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p12756114363719"><a name="p12756114363719"></a>--install-path</p>
     </td>
-    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p4380141182816"><a name="p4380141182816"></a><a name="p4380141182816"></a>Optional parameter that installs whitelist features. The value can be operator or whl. When installing multiple features, separate them with commas.</p>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p19756943133712"><a name="p19756943133712"></a>(Optional) Custom root directory for package installation. If not set, the directory where the current command is executed is used by default. The configured path must start with "/" or "~". Valid characters are "a-zA-Z0-9_/-".</p>
+    <p id="p14756174303720"><a name="p14756174303720"></a>If you use a custom installation directory, you are advised to specify this parameter during the upgrade.</p>
+    <p id="p1637441211"><a name="p1637441211"></a>Ensure that <span id="ph431844192119"><a name="ph431844192119"></a>RAG SDK</span> is already installed in the specified path.</p>
+    </td>
+    </tr>
+    <tr id="row97569438379"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p1975694363720"><a name="p1975694363720"></a>--quiet</p>
+    </td>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p1075634353718"><a name="p1075634353718"></a>Performs a silent operation.</p>
+    </td>
+    </tr>
+    <tr id="row38771538191618"><td class="cellrowborder" valign="top" width="35.18%" headers="mcps1.2.3.1.1 "><p id="p3380154113280"><a name="p3380154113280"></a>--whitelist</p>
+    </td>
+    <td class="cellrowborder" valign="top" width="64.82%" headers="mcps1.2.3.1.2 "><p id="p4380141182816"><a name="p4380141182816"></a>Optional parameter that installs whitelist features. The value can be operator or whl. When installing multiple features, separate them with commas.</p>
     </td>
     </tr>
     </tbody>

@@ -153,19 +153,19 @@ export LD_LIBRARY_PATH=/opt/OpenBLAS/lib:$LD_LIBRARY_PATH
 
 ### 编译安装ascendfaiss报Python错误<a name="ZH-CN_TOPIC_0000002439453562"></a>
 
-**问题现象<a name="section428442235616"></a>**
+**问题现象<a name="section428442235616-2"></a>**
 
 编译安装ascendfaiss，出现如下报错信息。
 
 ![](figures/zh-cn_image_0000002472943017.png)
 
-**问题原因<a name="section243812295615"></a>**
+**问题原因<a name="section243812295615-2"></a>**
 
 源码编译安装Python时，未配置<b>--enable-shared</b>参数进行编译。
 
 **--enable-shared**：保留之前生成的共享库。
 
-**解决方案<a name="section18586112214564"></a>**
+**解决方案<a name="section18586112214564-2"></a>**
 
 重新编译安装Python，编译参数示例如下。
 
@@ -177,17 +177,17 @@ export LD_LIBRARY_PATH=/opt/OpenBLAS/lib:$LD_LIBRARY_PATH
 
 ### cannot allocate memory in static TLS block<a name="ZH-CN_TOPIC_0000001982155048"></a>
 
-**问题现象<a name="section238219259714"></a>**
+**问题现象<a name="section238219259714-2"></a>**
 
 import报错示例：ImportError: xxxxx cannot allocate memory in static TLS block
 
 ![](figures/zh-cn_image_0000002400152005.png)
 
-**问题原因<a name="section147095251275"></a>**
+**问题原因<a name="section147095251275-2"></a>**
 
 不同组件引用so时冲突报错。
 
-**解决方案<a name="section19641271973"></a>**
+**解决方案<a name="section19641271973-2"></a>**
 
 1. 在运行的demo或者示例代码第一行加入以下内容：
 
@@ -203,17 +203,17 @@ import报错示例：ImportError: xxxxx cannot allocate memory in static TLS blo
 
 ### 运行时报错：std::bad\_alloc<a name="ZH-CN_TOPIC_0000001981995388"></a>
 
-**问题现象<a name="section238219259714"></a>**
+**问题现象<a name="section238219259714-3"></a>**
 
 Python导包时出现以下报错：
 
 ![](figures/zh-cn_image_0000002013770348.png)
 
-**问题原因<a name="section147095251275"></a>**
+**问题原因<a name="section147095251275-3"></a>**
 
 不同组件引用libgomp时冲突报错。
 
-**解决方案<a name="section19641271973"></a>**
+**解决方案<a name="section19641271973-3"></a>**
 
 在运行的Demo或者示例代码第一行加入以下内容：
 
@@ -223,15 +223,15 @@ from paddle.base import libpaddle
 
 ### 运行时报错：corrupted size vs. prev\_size或者Segmentation fault<a name="ZH-CN_TOPIC_0000002023064214"></a>
 
-**问题现象<a name="section238219259714"></a>**
+**问题现象<a name="section238219259714-4"></a>**
 
 运行完成最后报错：corrupted size vs. prev\_size或者Segmentation fault。
 
-**问题原因<a name="section147095251275"></a>**
+**问题原因<a name="section147095251275-4"></a>**
 
 可能是由于用户的业务进程中，有别的组件使用了acl资源并调用aclFinalize进行释放，从而导致acl资源重复释放。
 
-**解决方案<a name="section19641271973"></a>**
+**解决方案<a name="section19641271973-4"></a>**
 
 - 方案一
 

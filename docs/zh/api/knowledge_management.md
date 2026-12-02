@@ -53,11 +53,11 @@ print(knowledge_store.delete_doc_info("name", "1.txt", user_id))
 
 #### add\_knowledge<a name="ZH-CN_TOPIC_0000002218885156"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-2"></a>**
 
 添加知识库，用户角色role只能为管理员admin。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-2"></a>**
 
 ```python
 def add_knowledge(knowledge_name, user_id, role)
@@ -104,17 +104,17 @@ def check_knowledge_exist(knowledge_name, user_id)
 
 #### add\_usr\_id\_to\_knowledge<a name="ZH-CN_TOPIC_0000002253685057"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-3"></a>**
 
 向指定知识库中添加用户，用户角色可以为管理员'admin'或仅有查询权限的成员'member'
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-3"></a>**
 
 ```python
 def add_usr_id_to_knowledge(knowledge_name, user_id, role)
 ```
 
-**参数说明<a name="section15391350195516"></a>**
+**参数说明<a name="section15391350195516-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -128,13 +128,13 @@ def add_usr_id_to_knowledge(knowledge_name, user_id, role)
 
 删除knowledge知识库中的用户，删除knowledge\_table表中的记录，参见[KnowledgeModel类](./databases.md#knowledgemodel类)。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-4"></a>**
 
 ```python
 def delete_usr_id_from_knowledge(knowledge_name, user_id, role, force=False)
 ```
 
-**参数说明<a name="section15391350195516"></a>**
+**参数说明<a name="section15391350195516-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -145,23 +145,23 @@ def delete_usr_id_from_knowledge(knowledge_name, user_id, role, force=False)
 
 #### get\_all\_knowledge\_info<a name="ZH-CN_TOPIC_0000002124527517"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-4"></a>**
 
 根据user\_id查询knowledge信息。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-5"></a>**
 
 ```python
 def get_all_knowledge_info(user_id)
 ```
 
-**参数说明<a name="section15391350195516"></a>**
+**参数说明<a name="section15391350195516-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |user_id|str|必选|用户ID，区分不同知识库，需要满足正则表达式^[a-zA-Z0-9_-]{6,64}$。|
 
-**返回值说明<a name="section14529112165813"></a>**
+**返回值说明<a name="section14529112165813-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -169,23 +169,23 @@ def get_all_knowledge_info(user_id)
 
 #### get\_all\_usr\_role\_by\_knowledge<a name="ZH-CN_TOPIC_0000002253844937"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-5"></a>**
 
 根据知识库名称knowledge\_name，查询该知识库下所有的用户id及用户角色。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-6"></a>**
 
 ```python
 def get_all_usr_role_by_knowledge(knowledge_name)
 ```
 
-**参数说明<a name="section15391350195516"></a>**
+**参数说明<a name="section15391350195516-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |knowledge_name|str|必选|知识库名称，长度取值范围为[1, 1024]。|
 
-**返回值说明<a name="section14529112165813"></a>**
+**返回值说明<a name="section14529112165813-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -193,17 +193,17 @@ def get_all_usr_role_by_knowledge(knowledge_name)
 
 #### add\_doc\_info<a name="ZH-CN_TOPIC_0000002018595217"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-6"></a>**
 
 向知识库中添加一条文档名记录，仅知识库管理员有权限操作。add前请检查db文件大小，不能超过100GB。添加文档记录时，需保证剩余磁盘分区空间大于200MB。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-7"></a>**
 
 ```python
 def add_doc_info(knowledge_name, doc_name, file_path, user_id)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -220,17 +220,17 @@ def add_doc_info(knowledge_name, doc_name, file_path, user_id)
 
 #### delete\_doc\_info<a name="ZH-CN_TOPIC_0000001981995340"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-7"></a>**
 
 向知识库中删除一条文档名记录，仅user\_id为知识库管理员有权限操作。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-8"></a>**
 
 ```python
 def delete_doc_info(knowledge_name, doc_name, user_id)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -238,7 +238,7 @@ def delete_doc_info(knowledge_name, doc_name, user_id)
 |doc_name|str|必选|文档名称，长度取值范围为[1, 1024]。|
 |user_id|str|必选|用户id，区分不同知识库，需要满足正则表达式^[a-zA-Z0-9_-]{6,64}$。|
 
-**返回值说明<a name="section8995173984218"></a>**
+**返回值说明<a name="section8995173984218-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -246,17 +246,17 @@ def delete_doc_info(knowledge_name, doc_name, user_id)
 
 #### check\_document\_exist<a name="ZH-CN_TOPIC_0000002018714725"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-8"></a>**
 
 获取知识库中的文档记录是否存在。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-9"></a>**
 
 ```python
 def check_document_exist(knowledge_name, doc_name, user_id)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -264,7 +264,7 @@ def check_document_exist(knowledge_name, doc_name, user_id)
 |doc_name|str|必选|文档名称，长度取值范围为[1, 1024]。|
 |user_id|str|必选|用户ID，区分不同知识库，需要满足正则表达式^[a-zA-Z0-9_-]{6,64}$。|
 
-**返回值说明<a name="section8995173984218"></a>**
+**返回值说明<a name="section8995173984218-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -272,24 +272,24 @@ def check_document_exist(knowledge_name, doc_name, user_id)
 
 #### get\_all\_documents<a name="ZH-CN_TOPIC_0000001981995464"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-9"></a>**
 
 获取知识库中所有文档记录。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-10"></a>**
 
 ```python
 def get_all_documents(knowledge_name, user_id)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |knowledge_name|str|必选|知识库名称，长度取值范围为[1, 1024]。|
 |user_id|str|必选|用户id，区分不同知识库，需要满足正则表达式^[a-zA-Z0-9_-]{6,64}$。|
 
-**返回值说明<a name="section8995173984218"></a>**
+**返回值说明<a name="section8995173984218-4"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -299,7 +299,7 @@ def get_all_documents(knowledge_name, user_id)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000001982155200"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-10"></a>**
 
 知识库管理的入口类，提供文档管理的功能。包括添加文档、删除文档，获取知识库中所有文档等功能。
 
@@ -307,10 +307,10 @@ def get_all_documents(knowledge_name, user_id)
 
 ```python
 from mx_rag.knowledge import KnowledgeDB
-KnowledgeDB(knowledge_store, chunk_store, vector_store, knowledge_name, white_paths, max_file_count, user_id, lock)
+KnowledgeDB(knowledge_store, chunk_store, vector_store, knowledge_name, white_paths, user_id, max_file_count, lock)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-6"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -319,8 +319,8 @@ KnowledgeDB(knowledge_store, chunk_store, vector_store, knowledge_name, white_pa
 |vector_store|VectorStore|必选|向量数据库存储对象。数据类型请参见[VectorStore](./databases.md#vectorstore)。|
 |knowledge_name|str|必选|知识库名称，用户可根据知识库主题自定义，长度取值范围：[1, 1024]。|
 |white_paths|List[str]|必选|上传文档的白名单路径列表。列表长度取值范围：[1, 1024]，路径长度取值范围：[1, 1024]，路径不能为软链接且不允许存在".."。<br>上传的文档路径需要在白名单路径下才能上传成功。|
-|max_file_count|int|可选|上传文档时，允许的最大处理数量，取值范围：[1, 8000]，不建议设置过大，默认值为1000。|
 |user_id|str|必选|用户ID，区分不同知识库，需要满足正则表达式^[a-zA-Z0-9_-]{6,64}$。|
+|max_file_count|int|可选|上传文档时，允许的最大处理数量，取值范围：[1, 8000]，不建议设置过大，默认值为1000。|
 |lock|multiprocessing.synchronize.Lock或_thread.LockType|可选|如果用户需要多进程或者多线程调用此接口需要申请锁。默认值为None。可选值：<li>None：表示不使用锁，此时该接口不支持并发。</li><li>multiprocessing.Lock()：表示进程锁，此时该接口支持多进程调用。</li><li>threading.Lock()：表示线程锁。此时该接口支持多线程调用。</li>|
 
 > [!NOTE]
@@ -387,17 +387,17 @@ def add_file(file, texts, embed_func, metadatas)
 
 #### delete\_file<a name="ZH-CN_TOPIC_0000001981995624"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-2"></a>**
 
 在知识库中删除上传的文档，仅知识库管理员有权限操作。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-2"></a>**
 
 ```python
 def delete_file(doc_name)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -405,11 +405,11 @@ def delete_file(doc_name)
 
 #### get\_all\_documents<a name="ZH-CN_TOPIC_0000001981995420"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-3"></a>**
 
 获取已上传的所有文档的名称。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-3"></a>**
 
 ```python
 def get_all_documents()
@@ -423,23 +423,23 @@ def get_all_documents()
 
 #### check\_document\_exist<a name="ZH-CN_TOPIC_0000002018714825"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-4"></a>**
 
 检查文档是否已经添加到知识库中，调用了KnowledgeStore.check\_document\_exist。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-4"></a>**
 
 ```python
 def check_document_exist(doc_name)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |doc_name|str|必选|文档名称，长度取值范围为[1, 1024]。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -457,7 +457,7 @@ KnowledgeDB绑定了关系数据库、向量数据库以及user\_id和knowledge\
 def delete_all()
 ```
 
-**参数说明<a name="section67420206523"></a>**
+**参数说明<a name="section67420206523-2"></a>**
 
 无
 
@@ -465,11 +465,11 @@ def delete_all()
 
 #### upload\_files<a name="ZH-CN_TOPIC_0000002018595361"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-5"></a>**
 
 上传文档，将文档保存在知识库中，仅知识库管理员有权限操作。如果文档重复，可选择强制覆盖。文档数据将明文存储，请注意安全风险。当上传的文档数量超过知识库的max\_file\_count最大限制时会失败，如果某个文档添加失败会抛出异常。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-5"></a>**
 
 ```python
 from mx_rag.knowledge import upload_files
@@ -480,7 +480,7 @@ def upload_files(knowledge, files, loader_mng, embed_func, force)
 
 ![](../figures/upload_files.png)
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-4"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -490,7 +490,7 @@ def upload_files(knowledge, files, loader_mng, embed_func, force)
 |embed_func|Callable[[List[str]], List[List[float]]]或者dict|必选|嵌入函数，把文件信息转换为向量。直接传入回调方法默认按稠密处理，即{'dense': Callable, 'sparse': None}传入字典格式为{'dense': x, 'sparse': y}，x和y分别为稠密和稀疏向量的回调函数，xy不能同时为None。支持同时入库稠密和稀疏向量。|
 |force|bool|可选|是否强制覆盖旧数据，如果选择否，文档重复会抛出异常。默认为False。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -547,11 +547,11 @@ delete_files(knowledge_db, ["test.docx"])
 
 #### upload\_dir<a name="ZH-CN_TOPIC_0000001982155264"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-6"></a>**
 
 将指定目录下的文档保存在知识库中，仅知识库管理员有权限操作。如果文档重复，可选择强制覆盖。文档数据明文存储，请注意安全风险。只遍历当前目录下的文件，不递归查找子目录文件，目录中未注册加载器的文件类型会跳过，当上传的文档数量超过知识库的max\_file\_count最大限制时会退出，如果某个文档添加失败会抛出异常。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-6"></a>**
 
 ```python
 from mx_rag.knowledge import upload_dir, FilesLoadInfo
@@ -559,11 +559,11 @@ FilesLoadInfo(knowledge, dir_path, loader_mng, embed_func, force, load_image)
 def upload_dir(params: FilesLoadInfo):
 ```
 
-**内部工作流程<a name="section19463105494212"></a>**
+**内部工作流程<a name="section19463105494212-2"></a>**
 
 ![](../figures/upload_dir.png)
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-5"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -584,13 +584,13 @@ def upload_dir(params: FilesLoadInfo):
 > [!NOTE]
 >当支持文档类型的解析时，对应的embed\_func嵌入函数应该支持对应文档类型；当支持图片类型的解析时，对应的embed\_func嵌入函数也应该支持图片类型，否则会出现错误。
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-4"></a>**
 
 |数据类型|说明|
 |--|--|
 |List[str]|添加到知识库中失败的文件列表，包括不支持的文档类型文件和上传失败的文件。|
 
-**调用示例<a name="section175571825169"></a>**
+**调用示例<a name="section175571825169-2"></a>**
 
 ```python
 from mx_rag.embedding.local import TextEmbedding
@@ -641,25 +641,25 @@ delete_files(knowledge_db, ["test.docx"])
 
 #### delete\_files<a name="ZH-CN_TOPIC_0000002018714805"></a>
 
-**功能描述<a name="section5434255810"></a>**
+**功能描述<a name="section5434255810-7"></a>**
 
 将知识库中指定的文档删除，如果知识库中不存在该文档则会跳过，文档列表为空会报错，仅知识库管理员有权限操作。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-7"></a>**
 
 ```python
 from mx_rag.knowledge import delete_files
 def delete_files(knowledge, doc_names)
 ```
 
-**参数说明<a name="section19434210583"></a>**
+**参数说明<a name="section19434210583-6"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
 |knowledge|KnowledgeDB|必选|知识库对象，数据类型参见[KnowledgeDB](#knowledgedb)。|
 |doc_names|List[str]|必选|文档名列表，列表长度不能超过KnowledgeDB.max_file_count。|
 
-**调用示例<a name="section175571825169"></a>**
+**调用示例<a name="section175571825169-3"></a>**
 
 ```python
 from mx_rag.embedding.local import TextEmbedding
@@ -789,7 +789,7 @@ def register_loader(loader_class, file_types, loader_params)
 **函数原型<a name="section117561235698"></a>**
 
 ```python
-def register_splitter(splitter_class, file_types, splitter_param)
+def register_splitter(splitter_class, file_types, splitter_params)
 ```
 
 **参数说明<a name="section2060384020916"></a>**
@@ -826,7 +826,7 @@ def get_loader(file_suffix)
 
 #### get\_splitter<a name="ZH-CN_TOPIC_0000001983250110"></a>
 
-**功能描述<a name="section198410241691"></a>**
+**功能描述<a name="section198410241691-2"></a>**
 
 获取文档切分函数。
 
@@ -850,17 +850,17 @@ def get_splitter(file_suffix)
 
 #### unregister\_loader<a name="ZH-CN_TOPIC_0000002029049120"></a>
 
-**功能描述<a name="section198410241691"></a>**
+**功能描述<a name="section198410241691-3"></a>**
 
 卸载文档解析函数。
 
-**函数原型<a name="section116371616191010"></a>**
+**函数原型<a name="section116371616191010-2"></a>**
 
 ```python
 def unregister_loader(loader_class, file_suffix)
 ```
 
-**参数说明<a name="section1131118200109"></a>**
+**参数说明<a name="section1131118200109-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -869,17 +869,17 @@ def unregister_loader(loader_class, file_suffix)
 
 #### unregister\_splitter<a name="ZH-CN_TOPIC_0000002065288593"></a>
 
-**功能描述<a name="section198410241691"></a>**
+**功能描述<a name="section198410241691-4"></a>**
 
 卸载文档切分函数。
 
-**函数原型<a name="section116371616191010"></a>**
+**函数原型<a name="section116371616191010-3"></a>**
 
 ```python
 def unregister_splitter(splitter_class, file_suffix)
 ```
 
-**参数说明<a name="section1131118200109"></a>**
+**参数说明<a name="section1131118200109-3"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -890,18 +890,18 @@ def unregister_splitter(splitter_class, file_suffix)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002018714773"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-11"></a>**
 
 继承实现langchain\_core.document\_loaders.base.BaseLoader类和[mx\_rag.document.loader.BaseLoader类](#baseloader)，解析.docx文档，不支持.doc后缀文件。支持文本内容解析，传入视觉大模型对象可支持图片识别，不支持版面识别。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-11"></a>**
 
 ```python
 from mx_rag.document.loader import DocxLoader
 DocxLoader(file_path, vlm)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-7"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -931,13 +931,13 @@ print(list(docs))
 
 执行文件加载，解析文档中的文字，返回langchain中Document对象迭代器。不能为一个ZIP bomb文件（具体要求参考[BaseLoader](#baseloader)）。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-8"></a>**
 
 ```python
 def lazy_load()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-5"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1045,7 +1045,7 @@ print(list(docs))
 def lazy_load()
 ```
 
-**返回值说明<a name="section86342134010"></a>**
+**返回值说明<a name="section86342134010-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1055,11 +1055,11 @@ def lazy_load()
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002018714885"></a>
 
-**功能描述<a name="section69409519339"></a>**
+**功能描述<a name="section69409519339-2"></a>**
 
 继承实现langchain\_core.document\_loaders.base.BaseLoader类和[mx\_rag.document.loader.BaseLoader类](#baseloader)，只支持.pptx格式文档解析功能，可解析文档中的图片内的文字信息和文档中的表格内的文字信息（最多支持单个100\*50大小的表格），传入视觉大模型对象可支持图片解析。PowerPointLoader进行初始化时需要联网下载OCR模型，需保持网络通畅。使用第三方PaddleOCR，识别精确度依赖第三方OCR模型。
 
-**函数原型<a name="section11275646349"></a>**
+**函数原型<a name="section11275646349-2"></a>**
 
 ```python
 from mx_rag.document.loader import PowerPointLoader
@@ -1071,7 +1071,7 @@ class Lang(Enum):
     CH: str = 'ch'
 ```
 
-**参数说明<a name="section181571112163413"></a>**
+**参数说明<a name="section181571112163413-2"></a>**
 
 |参数名|类型|可选/必选|说明|
 |--|--|--|--|
@@ -1091,17 +1091,17 @@ print(list(docs))
 
 #### lazy\_load<a name="ZH-CN_TOPIC_0000001981995428"></a>
 
-**功能描述<a name="section7701541173917"></a>**
+**功能描述<a name="section7701541173917-2"></a>**
 
 加载并解析pptx文件，返回langchain中Document对象迭代器。不能为一个ZIP bomb文件（具体要求参考BaseLoader）
 
-**函数原型<a name="section19107115214394"></a>**
+**函数原型<a name="section19107115214394-2"></a>**
 
 ```python
 def lazy_load()
 ```
 
-**返回值说明<a name="section86342134010"></a>**
+**返回值说明<a name="section86342134010-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1109,20 +1109,20 @@ def lazy_load()
 
 ### BaseLoader<a name="ZH-CN_TOPIC_0000001981995352"></a>
 
-**类功能<a name="section69409519339"></a>**
+**类功能<a name="section69409519339-3"></a>**
 
 文档加载Loader基类。针对.xlsx、.docx、.pptx等文件，进行ZIP bomb文件校验，校验标准为：解压后的文件大小不超过500MB，解压后的文件个数不大于5120个，同时需确保解压后的磁盘空间大于200MB。
 
 加载文本文件时，待解析的文档需UTF-8格式编码，否则可能解析失败。
 
-**函数原型<a name="section11275646349"></a>**
+**函数原型<a name="section11275646349-3"></a>**
 
 ```python
 from mx_rag.document.loader import BaseLoader
 BaseLoader(file_path)
 ```
 
-**参数说明<a name="section181571112163413"></a>**
+**参数说明<a name="section181571112163413-3"></a>**
 
 |参数名|类型|可选/必选|说明|
 |--|--|--|--|
@@ -1132,18 +1132,18 @@ BaseLoader(file_path)
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002019944493"></a>
 
-**功能描述<a name="section69409519339"></a>**
+**功能描述<a name="section69409519339-4"></a>**
 
 继承实现langchain\_core.document\_loaders.base.BaseLoader，执行图片类型文档解析功能，当前只支持jpg和png两种图片格式，图像像素要小于4096\*4096。
 
-**函数原型<a name="section11275646349"></a>**
+**函数原型<a name="section11275646349-4"></a>**
 
 ```python
 from mx_rag.document.loader import ImageLoader
 ImageLoader(file_path)
 ```
 
-**参数说明<a name="section181571112163413"></a>**
+**参数说明<a name="section181571112163413-4"></a>**
 
 |参数名|类型|可选/必选|说明|
 |--|--|--|--|
@@ -1160,17 +1160,17 @@ print(list(docs))
 
 #### lazy\_load<a name="ZH-CN_TOPIC_0000002019824973"></a>
 
-**功能描述<a name="section7701541173917"></a>**
+**功能描述<a name="section7701541173917-3"></a>**
 
 加载并解析图片文件。
 
-**函数原型<a name="section19107115214394"></a>**
+**函数原型<a name="section19107115214394-3"></a>**
 
 ```python
 def lazy_load()
 ```
 
-**返回值说明<a name="section86342134010"></a>**
+**返回值说明<a name="section86342134010-4"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1180,18 +1180,18 @@ def lazy_load()
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002479507318"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-12"></a>**
 
 继承实现langchain\_core.document\_loaders.base.BaseLoader类和[mx\_rag.document.loader.BaseLoader类](#baseloader)，执行Markdown解析功能，支持.md，.markdown格式的文件（文件大小不能超过100MB），可解析文档中的图片信息和文档中的表格信息，其中图片路径应位于markdown文件同目录或子目录，传入视觉大模型对象可支持图片解析总结。MarkdownLoader首次使用时需要联网下载NLTK分词模型，出于安全考虑，默认不自动下载，如果报错可自行下载NLTK分词模型文件至nltk.data.path变量指定的路径下。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-12"></a>**
 
 ```python
 from mx_rag.document.loader import MarkdownLoader
 MarkdownLoader(file_path, vlm, process_images_separately)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-8"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1199,7 +1199,7 @@ MarkdownLoader(file_path, vlm, process_images_separately)
 |vlm|Img2TextLLM|可选|视觉大模型对象，可解析文档中的图片信息生成图片总结，具体可参见[Img2TextLLM](./llm_client.md#img2textllm)|
 |process_images_separately|bool|可选|图片信息是否单独解析，若值为True，会将图片信息单独解析生成一个Document对象，默认为False，即将图片信息与其他Markdown内容合并解析生成一个Document对象。|
 
-**调用示例<a name="section1611210845612"></a>**
+**调用示例<a name="section1611210845612-2"></a>**
 
 ```python
 from mx_rag.document.loader import MarkdownLoader
@@ -1218,7 +1218,7 @@ print(list(docs))
 
 #### lazy\_load<a name="ZH-CN_TOPIC_0000002511547205"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-2"></a>**
 
 实现langchain基类的lazy\_load方法，加载并解析Markdown文件。
 
@@ -1227,13 +1227,13 @@ print(list(docs))
 - 如果Markdown文档中存在图片，且vlm参数存在，则会调用vlm模型生成图片总结（仅支持本地图片）。
 - 如果Markdown文档中存在表格，会按行改写为KV键值对的形式，以第一行表头的值作为键，以其他行的值作为值，键值之间以':'作为分隔符，列之间以','作为分隔符，行之间以';'作为分隔符，最后以'。'收尾。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-9"></a>**
 
 ```python
 def lazy_load()
 ```
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-6"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -1245,18 +1245,18 @@ def lazy_load()
 
 #### 类功能<a name="ZH-CN_TOPIC_0000002479667312"></a>
 
-**功能描述<a name="section957011509130"></a>**
+**功能描述<a name="section957011509130-13"></a>**
 
 继承实现langchain\_text\_splitters.character.RecursiveCharacterTextSplitter类和langchain\_text\_splitters.markdown.MarkdownHeaderTextSplitter类，执行Markdown文件切分功能，一次切分的字符串长度不能超过100MB。
 
-**函数原型<a name="section12411139493"></a>**
+**函数原型<a name="section12411139493-13"></a>**
 
 ```python
 from mx_rag.document.splitter import MarkdownTextSplitter
 MarkdownTextSplitter(chunk_size, chunk_overlap, header_level, **kwargs)
 ```
 
-**参数说明<a name="section1054013414143"></a>**
+**参数说明<a name="section1054013414143-9"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -1265,7 +1265,7 @@ MarkdownTextSplitter(chunk_size, chunk_overlap, header_level, **kwargs)
 |header_level|int|可选|标题解析深度，介于0和6之间，默认为3。|
 |**kwargs|Dict[str, Any]|可选|关键字参数，用于提供给langchain父类RecursiveCharacterTextSplitter的额外参数|
 
-**调用示例<a name="section1611210845612"></a>**
+**调用示例<a name="section1611210845612-3"></a>**
 
 ```python
 from mx_rag.document.loader import MarkdownLoader
@@ -1289,7 +1289,7 @@ for doc in docs:
 
 #### split\_text<a name="ZH-CN_TOPIC_0000002511627227"></a>
 
-**功能描述<a name="section53998444524"></a>**
+**功能描述<a name="section53998444524-3"></a>**
 
 实现langchain基类的split\_text方法，对传入的字符串text进行分块。
 
@@ -1300,7 +1300,7 @@ for doc in docs:
 
 注：拼接标题之后的块长度可能会大于chunk\_size。
 
-**函数原型<a name="section18789201331417"></a>**
+**函数原型<a name="section18789201331417-10"></a>**
 
 ```python
 def split_text(text)
@@ -1312,7 +1312,7 @@ def split_text(text)
 |--|--|--|--|
 |text|str|必选|待切分的字符串，text长度不超过100MB。|
 
-**返回值说明<a name="section11818153884917"></a>**
+**返回值说明<a name="section11818153884917-7"></a>**
 
 |数据类型|说明|
 |--|--|

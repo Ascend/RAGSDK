@@ -10,15 +10,16 @@ RAG SDK is a knowledge retrieval-augmented development kit for large language mo
 
 | Folder | Document | Document Name | Description | Link |
 |--------|----------|---------------|-------------|------|
-| - | Introduction | introduction.md | Introduces the background, definition, and product value of RAG SDK. | [Introduction](01_introduction.md) |
-| - | Installation and Deployment | installation_guide.md | Describes the installation methods and maintenance of RAG SDK. | [Installation and Deployment](04_installation_guide.md) |
-| - | Quick Start | quick_start.md | Provides examples for getting started with RAG SDK. | [Quick Start](./03_quickstart.md) |
-| - | Development Process | user_guide.md | Describes how to use RAG SDK. | [Development Process](05_user_guide.md) |
+| - | Introduction | 01_introduction.md | Introduces the background, definition, and product value of RAG SDK. | [Introduction](01_introduction.md) |
+| - | Prerequisites | 02_prerequisites.md | Covers the basic concepts, hardware, and software knowledge needed to use RAG SDK. | [Prerequisites](02_prerequisites.md) |
+| - | Installation and Deployment | 04_installation_guide.md | Describes the installation methods and maintenance of RAG SDK. | [Installation and Deployment](04_installation_guide.md) |
+| - | Quick Start | 03_quickstart.md | Provides examples for getting started with RAG SDK. | [Quick Start](./03_quickstart.md) |
+| - | Development Process | 05_user_guide.md | Describes how to use RAG SDK. | [Development Process](05_user_guide.md) |
 | api | API | - | Describes the RAG SDK APIs. | [API Reference](./api/) |
-| - | Common Operations | common_operations.md | Describes common operations involved in using RAG SDK. | [Common Operations](06_common_operations.md) |
-| - | Security Hardening | security_hardening.md | Describes operating system security hardening, firewall configuration, and other related topics for RAG SDK. | [Security Hardening](07_security_hardening.md) |
-| - | FAQ | faq.md | Provides answers to frequently asked questions about RAG SDK. | [FAQ](08_faq.md) |
-| - | Appendix | appendix.md | Describes the error codes and fault types supported by RAG SDK. | [Appendix](09_appendix.md) |
+| - | Common Operations | 06_common_operations.md | Describes common operations involved in using RAG SDK. | [Common Operations](06_common_operations.md) |
+| - | Security Hardening | 07_security_hardening.md | Describes operating system security hardening, firewall configuration, and other related topics for RAG SDK. | [Security Hardening](07_security_hardening.md) |
+| - | FAQ | 08_faq.md | Provides answers to frequently asked questions about RAG SDK. | [FAQ](08_faq.md) |
+| - | Appendix | 09_appendix.md | Lists the public network addresses used by the software, environment variables, user information, and revision history. | [Appendix](09_appendix.md) |
 | - | Release Notes | release_notes.md | Provides a brief description of the updates in this release. | [Release Notes](./release_notes.md) |
 | - | RAG SDK User Guide TOC | _menu_ragsdk.md | Provides the overall table of contents for the RAG SDK User Guide. | [TOC](./_menu_ragsdk.md) |
 | - | Disclaimer | disclaimer.md | Provides the disclaimer. | [Disclaimer](./disclaimer.md) |

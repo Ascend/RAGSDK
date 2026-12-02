@@ -6,7 +6,7 @@ RAG SDK安装包为run格式，RAG SDK的安装、卸载日志记录\~/log/mxRag
 
 RAG SDK运行日志模块使用的loguru，默认输出在控制台，如果需要请配置重定向文件。
 
-为防止日志注入安全问题（如特殊字符 \`\\n\`、\`\\b\` 被转义），需要配置环境变量 \`LOGURU\_FORMAT\`，配置示例如下，主要是在message中使用\{message!r\}，确保特殊字符被安全处理，其他参数根据用户偏好设置。
+为防止日志注入安全问题（如特殊字符 `\n`、`\b` 被转义），需要配置环境变量 `LOGURU_FORMAT`。以下示例在 `message` 中使用 `{message!r}`，确保特殊字符被安全处理。其他参数可根据需要设置。
 
 ```bash
 export LOGURU_FORMAT='<green>{time:YYYY-MM-DD HH:mm:ss.SSS}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message!r}</level>'

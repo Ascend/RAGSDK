@@ -63,7 +63,7 @@ Similarity cache是语义相似匹配的cache，存储结构是sqlite + 向量�
 from gptcache.config import Config
 from mx_rag.cache import CacheConfig
 # 继承自Config
-CacheConfig(cache_size, eviction_policy, auto_flush, data_save_folder, min_free_space, similarity_threshold, disable_report, lock)
+CacheConfig(cache_size, eviction_policy, data_save_folder, min_free_space, auto_flush, similarity_threshold, disable_report, lock)
 ```
 
 **输入参数说明<a name="section680452314333"></a>**
@@ -72,9 +72,9 @@ CacheConfig(cache_size, eviction_policy, auto_flush, data_save_folder, min_free_
 |--|--|--|--|
 |cache_size|int|必选|缓存大小，配置缓存条目数。<br>cache_size不能小于等于0。<br>取值范围(0, 100000]|
 |eviction_policy|EvictPolicy|可选|缓存老化策略。<br>默认值为LRU，具体可参考[EvictPolicy](#evictpolicy)。|
-|auto_flush|int|可选|数据落盘频度，即缓存多少条条目之后，进行一次落盘操作。<br>默认值：20<br>取值范围(0, cache_size]|
 |data_save_folder|str|可选|缓存落盘路径，路径长度不能超过1024，不能为软链接和相对路径。<li>目录下的各文件大小不能超过100GB、深度不超过64，且文件总个数不超过512。</li><li>运行用户的属组，以及非运行用户不能有该目录下文件的写权限。</li><li>目录下的文件以及文件的上一级目录的属组必须是运行用户。</li><br>默认值为当前用户家目录+"/Ascend/mxRag/cache_save_folder"，若不存在需要用户创建。存放路径不能在路径列表中：["/etc", "/usr/bin", "/usr/lib", "/usr/lib64", "/sys/", "/dev/", "/sbin", "/tmp"]。|
 |min_free_space|int|可选|用于检查落盘路径的可用空间，单位字节，默认值为1GB。<br>取值范围[20MB, 100GB]|
+|auto_flush|int|可选|数据落盘频度，即缓存多少条条目之后，进行一次落盘操作。<br>默认值：20<br>取值范围(0, cache_size]|
 |similarity_threshold|float|可选|相似度计算阈值<br>默认值：0.8<br>取值范围[0.0, 1.0]|
 |disable_report|bool|可选|是否需要支持维测数据功能<br>默认值：False<br>取值范围：True表示不支持；False表示支持。|
 |lock|multiprocessing.synchronize.Lock, _thread.LockType|可选|CacheConfig不支持多线程或者多进程进行处理，如果用户需要多进程或者多线程调用此接口需要申请锁。默认值为None。<br>可选值：<br>None：表示不使用锁，此时该接口不支持并发。<br>multiprocessing.Lock()：表示进程锁，此时该接口支持多进程调用。<br>threading.Lock()：表示线程锁。此时该接口支持多线程调用。|
@@ -107,7 +107,7 @@ mxrag_l1_cache = MxRAGCache("memory_cache", cache_config)
 
 用于配置similarity cache的配置数据结构。
 
-**函数原型<a name="section339074703020"></a>**
+**函数原型<a name="section339074703020-2"></a>**
 
 ```python
 from mx_rag.cache import SimilarityCacheConfig
@@ -243,11 +243,11 @@ similarity_cache = MxRAGCache("similarity_cache", similarity_config)
 
 #### 类功能<a id="ZH-CN_TOPIC_0000002020225309"></a>
 
-**功能描述<a name="section14130756172810"></a>**
+**功能描述<a name="section14130756172810-2"></a>**
 
 用于配置缓存的替换策略。
 
-**函数原型<a name="section339074703020"></a>**
+**函数原型<a name="section339074703020-3"></a>**
 
 ```python
 from mx_rag.cache import EvictPolicy
@@ -378,13 +378,13 @@ def clear()
 
 #### flush<a name="ZH-CN_TOPIC_0000002020088177"></a>
 
-**功能描述<a name="section292317486370"></a>**
+**功能描述<a name="section292317486370-2"></a>**
 
 该函数主要是将用户的缓存数据强制从内存中刷新至磁盘空间，刷新地址为[类功能](#ZH-CN_TOPIC_0000002020105781)中的配置参数“data\_save\_folder”。
 
 必须在初始化之后进行调用。
 
-**函数原型<a name="section725633832220"></a>**
+**函数原型<a name="section725633832220-2"></a>**
 
 ```python
 def flush()
@@ -428,7 +428,7 @@ def join(next_cache)
 
 #### search<a name="ZH-CN_TOPIC_0000002020207693"></a>
 
-**功能描述<a name="section292317486370"></a>**
+**功能描述<a name="section292317486370-3"></a>**
 
 该函数主要负责根据用户的问题找到对应的答案，必须在初始化之后进行调用。
 
@@ -444,7 +444,7 @@ def search(query)
 |--|--|--|--|
 |query|str|必选|用户的问题，字符串长度范围(0, 128\*1024\*1024]。|
 
-**返回值说明<a name="section1756123482917"></a>**
+**返回值说明<a name="section1756123482917-2"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -475,7 +475,7 @@ def set_cache_limit(cache_limit: int)
 
 设置是否开启日志记录。
 
-**函数原型<a name="section18524162011160"></a>**
+**函数原型<a name="section18524162011160-2"></a>**
 
 ```python
 @classmethod
@@ -490,17 +490,17 @@ def set_verbose(verbose: bool)
 
 #### update<a name="ZH-CN_TOPIC_0000001983688028"></a>
 
-**功能描述<a name="section292317486370"></a>**
+**功能描述<a name="section292317486370-4"></a>**
 
 该函数主要负责将用户问题和答案进行存储，必须在初始化之后调用，否则会抛出异常。
 
-**函数原型<a name="section8743103910378"></a>**
+**函数原型<a name="section8743103910378-2"></a>**
 
 ```python
 def update(query, answer)
 ```
 
-**输入参数说明<a name="section685215278388"></a>**
+**输入参数说明<a name="section685215278388-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -653,17 +653,17 @@ print(f"cache answer {res}")
 
 #### query<a name="ZH-CN_TOPIC_0000001983691808"></a>
 
-**功能描述<a name="section3010217492"></a>**
+**功能描述<a name="section3010217492-2"></a>**
 
 提供给用户查询缓存的接口，当缓存无法查询时，会访问大模型。
 
-**函数原型<a name="section072452410494"></a>**
+**函数原型<a name="section072452410494-2"></a>**
 
 ```python
-def query(text, *args, **kwargs) -> Union[Dict, Iterator[Dict]]
+def query(text, llm_config, *args, **kwargs) -> Union[Dict, Iterator[Dict]]
 ```
 
-**输入参数说明<a name="section11487481490"></a>**
+**输入参数说明<a name="section11487481490-2"></a>**
 
 |参数名|数据类型|可选/必选|说明|
 |--|--|--|--|
@@ -757,7 +757,7 @@ def generate_qa(llm_config)
 |--|--|--|--|
 |llm_config|LLMParameterConfig|可选|调用大模型的参数，此处修改默认值temperature为0.5，top_p为0.95，其余参数说明请参见[LLMParameterConfig](./llm_client.md#llmparameterconfig)。|
 
-**返回值说明<a name="section1756123482917"></a>**
+**返回值说明<a name="section1756123482917-3"></a>**
 
 |数据类型|说明|
 |--|--|
@@ -784,7 +784,7 @@ QAGenerationConfig(titles, contents, tokenizer, llm, max_tokens, qas_num)
 |contents|List[str]|必选|正文列表，标题和正文列表一一对应。列表长度范围[1, 10000]，字符串长度范围[1, 1048576]。|
 |tokenizer|transformers.PreTrainedTokenizerBase|必选|tokenizer实例，通过AutoTokenizer.from_pretrained加载。加载外部模型有安全风险，local_files_only设置为True。|
 |llm|Text2TextLLM|必选|大模型对象实例，具体类型请参见[Text2TextLLM](./llm_client.md#text2textllm)。|
-|max_tokens|int|可选|用于截断正文的最大token大小，超出部分丢弃，取值范围[500, 100000]，默认值为1000。|
+|max_tokens|int|可选|用于截断正文的最大token大小，超出部分丢弃，取值范围[500, 100000]，默认值为1000。若使用 MindIE 服务，正文、标题和提示词组成的最终请求仍受服务端输入长度限制。参见[MindIE 服务化配置](https://www.hiascend.com/document/detail/zh/mindie/230/mindiellm/llmdev/mindie_service0285.html)。|
 |qas_num|int|可选|生成QA对数量，取值范围[1, 10]，默认值为5。|
 
 **调用示例<a name="section7976512121919"></a>**
