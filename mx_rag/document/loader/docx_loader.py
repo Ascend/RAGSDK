@@ -22,7 +22,7 @@ from langchain_community.document_loaders.base import BaseLoader
 from mx_rag.document.loader.base_loader import BaseLoader as mxBaseLoader
 from mx_rag.llm import Img2TextLLM
 from mx_rag.utils.file_check import SecFileCheck
-from mx_rag.utils.common import validate_params, BOOL_TYPE_CHECK_TIP
+from mx_rag.utils.common import validate_params
 
 
 class DocxLoader(BaseLoader, mxBaseLoader):
@@ -45,13 +45,14 @@ class DocxLoader(BaseLoader, mxBaseLoader):
     def lazy_load(self) -> Iterator[Document]:
         """Load documents."""
         self._is_document_valid()
-        all_text, img_base64_list, image_summaries = [], [], []
+        all_text = []
         doc = docx.Document(self.file_path)
         for element in doc.element.body:
             if element.tag.endswith("tbl"):
                 table_text = self._handle_table(doc.tables[self.table_index])
                 self.table_index += 1
-                all_text.append(table_text)
+                if table_text:
+                    all_text.append(table_text)
             elif element.tag.endswith("p"):
                 if "pic:pic" in str(element.xml):
                     logger.debug("pic:pic set to empty str")
@@ -61,10 +62,9 @@ class DocxLoader(BaseLoader, mxBaseLoader):
                 para_text = paragraph.text
                 all_text.append(para_text)
 
-        one_text = "\n\n".join([t for t in all_text])
-        one_text and (
+        one_text = "\n\n".join(all_text)
+        if one_text:
             yield Document(page_content=one_text, metadata={"source": os.path.basename(self.file_path), "type": "text"})
-        )
 
         if self.vlm:
             for rel in doc.part.rels.values():
@@ -72,7 +72,7 @@ class DocxLoader(BaseLoader, mxBaseLoader):
                     image_part = rel.target_part
                     image_data = image_part.blob
                     img_base64, image_summary = self._interpret_image(image_data, self.vlm)
-                    img_base64 and image_summary and (
+                    if img_base64 and image_summary:
                         yield Document(
                             page_content=image_summary,
                             metadata={
@@ -81,13 +81,14 @@ class DocxLoader(BaseLoader, mxBaseLoader):
                                 "type": "image",
                             },
                         )
-                    )
 
     def _handle_table(self, element):
         """docx.oxml.table.CT_Tbl"""
 
         logger.info(f"handle docx table {self.table_index}")
         rows = list(element.rows)
+        if not rows:
+            return ""
         headers = [cell.text for cell in rows[0].cells]
         data = [[cell.text.replace("\n", " ") for cell in row.cells] for row in rows[1:]]
         if not data:
@@ -102,7 +103,7 @@ class DocxLoader(BaseLoader, mxBaseLoader):
         if not self.file_path.endswith(DocxLoader.EXTENSION):
             raise TypeError(f"type '{Path(self.file_path).suffix}' is not support")
         if self._is_zip_bomb():
-            raise ValueError(f"file is a risk of zip bombs")
+            raise ValueError("file is a risk of zip bombs")
         doc = docx.Document(self.file_path)
         word_count = 0
         for paragraph in doc.paragraphs:

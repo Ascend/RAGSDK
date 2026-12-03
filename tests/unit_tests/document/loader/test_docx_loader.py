@@ -11,6 +11,7 @@
 # See the Mulan PSL v2 for more details.
 
 import os
+import tempfile
 import unittest
 
 from docx import Document
@@ -27,6 +28,31 @@ class DocxLoaderTestCase(unittest.TestCase):
         loader = DocxLoader(os.path.join(self.data_dir, "demo.docx"))
         d = loader.load()
         self.assertEqual(1, len(d))
+
+    def test_empty_table_does_not_drop_other_content(self):
+        document = Document()
+        document.add_paragraph("before")
+        empty_table = document.add_table(rows=1, cols=2)
+        empty_table._tbl.remove(empty_table.rows[0]._tr)
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Name"
+        table.cell(0, 1).text = "Value"
+        table.cell(1, 0).text = "alpha"
+        table.cell(1, 1).text = "1"
+        document.add_paragraph("after")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            test_file = os.path.join(temp_dir, "empty_table.docx")
+            document.save(test_file)
+            result = DocxLoader(test_file).load()
+
+        self.assertEqual(1, len(result))
+        content = result[0].page_content
+        table_text = "Name: alpha，Value: 1。"
+        for expected in ("before", table_text, "after"):
+            self.assertIn(expected, content)
+        self.assertLess(content.index("before"), content.index(table_text))
+        self.assertLess(content.index(table_text), content.index("after"))
 
     def test_load_with_image(self):
         loader = DocxLoader(os.path.join(self.data_dir, "demo.docx"))
