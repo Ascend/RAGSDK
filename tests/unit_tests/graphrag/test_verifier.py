@@ -22,6 +22,7 @@ import numpy as np
 
 from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
 from mx_rag.graphrag.multimodal.verifier import CaptionVerifier
+from mx_rag.utils.common import GB
 
 
 def _make_config(**overrides):
@@ -42,6 +43,14 @@ class TestCaptionVerifierInit(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def _patch_model_checks(self):
+        sec_patcher = patch("mx_rag.graphrag.multimodal.verifier.SecDirCheck")
+        safe_patcher = patch("mx_rag.graphrag.multimodal.verifier.safetensors_check")
+        sec_mock, safe_mock = sec_patcher.start(), safe_patcher.start()
+        self.addCleanup(sec_patcher.stop)
+        self.addCleanup(safe_patcher.stop)
+        return sec_mock, safe_mock
+
     def test_service_mode_creates_openai_embed(self):
         with patch("mx_rag.graphrag.multimodal.verifier.OpenAIEmbedding") as mock_emb:
             verifier = CaptionVerifier(_make_config(emb_server_url="http://emb/v1"))
@@ -55,12 +64,20 @@ class TestCaptionVerifierInit(unittest.TestCase):
         self.assertIsNone(verifier._model)
 
     def test_local_mode_load_model_import_error_raises_runtime(self):
+        self._patch_model_checks()
         # Setting sys.modules[name] = None forces ImportError on `from transformers import ...`.
         with patch.dict(sys.modules, {"transformers": None, "torch": None}):
             with self.assertRaises(RuntimeError):
                 CaptionVerifier(_make_config(emb_server_url=None, emb_model_path="/data/emb"))
 
+    def test_local_mode_load_model_security_check_fail_raises_runtime(self):
+        sec_mock, _ = self._patch_model_checks()
+        sec_mock.side_effect = ValueError("insecure model dir")
+        with self.assertRaises(RuntimeError):
+            CaptionVerifier(_make_config(emb_server_url=None, emb_model_path="/data/emb"))
+
     def test_local_mode_load_model_success(self):
+        sec_mock, safe_mock = self._patch_model_checks()
         fake_torch = types.ModuleType("torch")
         fake_torch.float16 = "fp16"
         fake_model = MagicMock()
@@ -71,6 +88,9 @@ class TestCaptionVerifierInit(unittest.TestCase):
             verifier = CaptionVerifier(_make_config(emb_server_url=None, emb_model_path="/data/emb"))
         self.assertIs(verifier._model, fake_model)
         fake_model.to.assert_called_once_with("npu:0")
+        sec_mock.assert_called_once_with("/data/emb", 10 * GB)
+        sec_mock.return_value.check.assert_called_once_with()
+        safe_mock.assert_called_once_with("/data/emb")
 
 
 class TestCaptionVerifierVerify(unittest.TestCase):
