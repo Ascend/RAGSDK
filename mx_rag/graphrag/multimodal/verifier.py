@@ -19,6 +19,8 @@ from tqdm import tqdm
 
 from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
 from mx_rag.graphrag.multimodal.openai_embedding import OpenAIEmbedding
+from mx_rag.utils.common import GB
+from mx_rag.utils.file_check import SecDirCheck, safetensors_check
 
 
 class CaptionVerifier:
@@ -39,11 +41,16 @@ class CaptionVerifier:
 
     def _load_model(self, model_path: str):
         try:
+            SecDirCheck(model_path, 10 * GB).check()
+            safetensors_check(model_path)
+
             from transformers import AutoModel
             import torch
 
             logger.info("Loading embedding model from {} on device {}", model_path, self._device)
-            self._model = AutoModel.from_pretrained(model_path, trust_remote_code=True, torch_dtype=torch.float16)
+            self._model = AutoModel.from_pretrained(
+                model_path, trust_remote_code=True, torch_dtype=torch.float16, local_files_only=True
+            )
             self._model.to(self._device)
             logger.info("Embedding model loaded successfully")
         except ImportError as e:
