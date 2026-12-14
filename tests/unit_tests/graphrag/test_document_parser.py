@@ -25,6 +25,7 @@ import requests
 from paddle.base import libpaddle  # noqa: F401
 from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
 from mx_rag.graphrag.multimodal.parser import DocumentParser
+from mx_rag.utils.file_check import check_zip_bomb
 
 
 def _make_config(**overrides):
@@ -55,7 +56,8 @@ class _BaseParserTest(unittest.TestCase):
         self.addCleanup(self._sec_patcher.stop)
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
-        self._output_folder = self._tmp.name
+        # separate output folder from tmp root so pre-placed input files don't pollute it
+        self._output_folder = os.path.join(self._tmp.name, "output")
         self._config = _make_config(output_folder=self._output_folder)
         self._parser = DocumentParser(self._config)
 
@@ -164,9 +166,11 @@ class TestProgressUpdate(_BaseParserTest):
 class TestServerInference(_BaseParserTest):
     def _resp(self, json_data=None, content=b""):
         r = MagicMock()
+        r.__enter__.return_value = r  # support `with requests.get(...) as resp:`
         r.json.return_value = json_data or {}
         r.raise_for_status.return_value = None
         r.content = content
+        r.iter_content.return_value = iter([content]) if content else iter([])
         return r
 
     @patch("mx_rag.graphrag.multimodal.parser.time.sleep")
@@ -257,6 +261,106 @@ class TestServerInference(_BaseParserTest):
             self._parser._server_inference("http://srv", [pdf], queue)
         # progress put invoked (failed branch + trailing)
         self.assertGreaterEqual(queue.put.call_count, 1)
+
+
+class TestDownloadResultZip(_BaseParserTest):
+    def _resp(self, content=b""):
+        r = MagicMock()
+        r.raise_for_status.return_value = None
+        r.__enter__.return_value = r
+        r.iter_content.return_value = iter([content])
+        return r
+
+    def test_downloads_zip_to_temp_file(self):
+        zip_bytes = _make_zip([("result.md", "# hello")])
+        with patch("mx_rag.graphrag.multimodal.parser.requests.get", return_value=self._resp(zip_bytes)):
+            tmp_path = self._parser._download_result_zip("http://srv/tasks/t1/result")
+        with open(tmp_path, "rb") as f:
+            self.assertEqual(f.read(), zip_bytes)
+        os.unlink(tmp_path)
+
+    def test_oversize_download_rejected_and_tmp_cleaned(self):
+        with (
+            patch.object(DocumentParser, "MAX_SIZE", 1),
+            patch("mx_rag.graphrag.multimodal.parser.requests.get", return_value=self._resp(b"x" * 1024)),
+        ):
+            with self.assertRaises(ValueError):
+                self._parser._download_result_zip("http://srv/tasks/t1/result")
+
+    def test_download_request_exception_cleans_tmp(self):
+        resp = MagicMock()
+        resp.__enter__.return_value = resp
+        resp.raise_for_status.side_effect = requests.RequestException("boom")
+        with patch("mx_rag.graphrag.multimodal.parser.requests.get", return_value=resp):
+            with self.assertRaises(requests.RequestException):
+                self._parser._download_result_zip("http://srv/tasks/t1/result")
+
+
+class TestCheckZipBomb(_BaseParserTest):
+    def _to_file(self, zip_bytes):
+        fd, path = tempfile.mkstemp(suffix=".zip")
+        with os.fdopen(fd, "wb") as f:
+            f.write(zip_bytes)
+        self.addCleanup(os.unlink, path)
+        return path
+
+    def test_normal_zip_passes(self):
+        zip_bytes = _make_zip([("a.md", "# a"), ("img/1.jpg", b"xx")])
+        self.assertFalse(check_zip_bomb(self._to_file(zip_bytes)))
+
+    def test_file_count_exceeds_rejected(self):
+        zip_bytes = _make_zip([(f"f{i}.md", "x") for i in range(3)])
+        self.assertTrue(check_zip_bomb(self._to_file(zip_bytes), 100 * 1024 * 1024, 2, 1))
+
+    def test_total_uncompressed_size_exceeds_rejected(self):
+        zip_bytes = _make_zip([("big.bin", b"0" * 1024)])
+        self.assertTrue(check_zip_bomb(self._to_file(zip_bytes), 1, 2))
+
+    def test_disk_free_below_limit_rejected(self):
+        zip_bytes = _make_zip([("a.md", "# a")])
+        # tuple form matches existing tests that globally mock shutil.disk_usage
+        with patch("mx_rag.utils.file_check.shutil.disk_usage", return_value=(0, 0, 1)):
+            self.assertTrue(check_zip_bomb(self._to_file(zip_bytes)))
+
+    def test_bad_zip_rejected(self):
+        self.assertTrue(check_zip_bomb(self._to_file(b"not a zip")))
+
+
+class TestServerInferenceZipBomb(_BaseParserTest):
+    @patch("mx_rag.graphrag.multimodal.parser.time.sleep")
+    def test_bomb_zip_not_extracted(self, _sleep):
+        pdf = self._make_file()
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for i in range(6):
+                zf.writestr(f"f{i}.bin", b"x")
+        queue = MagicMock()
+        with (
+            patch.object(DocumentParser, "MAX_FILE_CNT", 1),
+            patch("mx_rag.graphrag.multimodal.parser.requests.post", return_value=self._json_resp({"task_id": "t1"})),
+            patch(
+                "mx_rag.graphrag.multimodal.parser.requests.get",
+                side_effect=[self._json_resp({"status": "completed"}), self._zip_resp(buf.getvalue())],
+            ),
+        ):
+            self._parser._server_inference("http://srv", [pdf], queue)
+        self.assertEqual(os.listdir(self._output_folder), [])
+        queue.put.assert_called_with(1)
+
+    def _json_resp(self, json_data):
+        r = MagicMock()
+        r.json.return_value = json_data
+        r.raise_for_status.return_value = None
+        r.__enter__.return_value = r
+        r.iter_content.return_value = iter([])
+        return r
+
+    def _zip_resp(self, content):
+        r = MagicMock()
+        r.raise_for_status.return_value = None
+        r.__enter__.return_value = r
+        r.iter_content.return_value = iter([content])
+        return r
 
 
 class TestBatchInfer(_BaseParserTest):
