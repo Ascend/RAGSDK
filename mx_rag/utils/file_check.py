@@ -12,6 +12,7 @@
 
 import os
 import shutil
+import zipfile
 from pathlib import Path
 from loguru import logger
 
@@ -96,7 +97,8 @@ class SecDirCheck:
 class FileCheck:
     MAX_PATH_LENGTH = 1024
     DEFAULT_MAX_FILE_NAME_LEN = 255
-    BLACKLIST_PATH = ["/etc/", "/usr/bin/", "/usr/lib/", "/usr/lib64/", "/sys/", "/dev/", "/sbin", "/tmp"]
+    # nosec B108 - "/tmp" is a blacklist entry to reject, not a temp directory usage
+    BLACKLIST_PATH = ["/etc/", "/usr/bin/", "/usr/lib/", "/usr/lib64/", "/sys/", "/dev/", "/sbin", "/tmp"]  # nosec B108
 
     @staticmethod
     def check_file_size(file_path: str, max_file_size: int):
@@ -131,7 +133,7 @@ class FileCheck:
             raise FileCheckError(f"Input path '{path}' is not valid str")
 
         if len(path) == 0:
-            raise FileCheckError(f"Input path is ''")
+            raise FileCheckError("Input path is ''")
 
         if len(path) > FileCheck.MAX_PATH_LENGTH:
             raise FileCheckError(f"Input path '{path[: FileCheck.MAX_PATH_LENGTH]}...' length over limit")
@@ -166,7 +168,10 @@ class FileCheck:
     def check_file_owner(file_path: str):
         if len(file_path) > FileCheck.MAX_PATH_LENGTH:
             raise FileCheckError(f"Input path '{file_path[: FileCheck.MAX_PATH_LENGTH]}...' length over limit")
-        current_user_uid = os.getuid()
+        if not hasattr(os, "getuid"):
+            logger.warning("Skip owner check: os.getuid is not available on this platform")
+            return
+        current_user_uid = os.getuid()  # pylint: disable=no-member
 
         def check_owner(path: str, path_type: str):
             """辅助函数，用于检查一个文件或目录的属主。"""
@@ -232,3 +237,52 @@ def safetensors_check(mode_path):
     safertensors = any(path.glob('*.safetensors'))
     if not safertensors:
         logger.warning('The current model does not contain model files in satensors format.')
+
+
+def check_zip_bomb(zip_path, max_size=100 * 1024 * 1024, multi_size=5, max_file_cnt=1024, target_dir=None):
+    """
+    功能描述:
+        检查zip文件是否存在zip bomb风险，存在风险或文件不可读时返回True
+
+    parameters:
+        zip_path: zip文件路径
+        max_size: 基准大小上限
+        multi_size: 上限倍数，文件个数/解压总大小上限为对应基准值乘以该倍数
+        max_file_cnt: 基准文件个数上限
+        target_dir: 计算磁盘剩余空间的目标目录，缺省为当前工作目录
+    """
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zip_ref:
+            # 检查点1：检查文件个数，文件个数大于预期值时判定为zip bomb
+            file_count = len(zip_ref.infolist())
+            if file_count >= max_file_cnt * multi_size:
+                logger.error(
+                    f'zip file ({zip_path}) contains {file_count} files, exceed '
+                    f'the limit of {max_file_cnt * multi_size}'
+                )
+                return True
+            # 检查点2：检查第一层解压文件总大小，总大小超过设定的上限值判定为zip bomb
+            total_uncompressed_size = sum(zinfo.file_size for zinfo in zip_ref.infolist())
+            if total_uncompressed_size > max_size * multi_size:
+                logger.error(
+                    f"zip file '{zip_path}' uncompressed size is {total_uncompressed_size} bytes"
+                    f" exceeds the limit of {max_size * multi_size} bytes, potential ZIP bomb"
+                )
+                return True
+
+            # 检查点3：检查磁盘剩余空间，磁盘剩余空间-解压总大小<基准大小2倍时判定为zip bomb
+            _, _, remain_size = shutil.disk_usage(target_dir or os.getcwd())
+            if remain_size - total_uncompressed_size < max_size * 2:
+                logger.error(
+                    f'zip file ({zip_path}) uncompressed size is {total_uncompressed_size} bytes'
+                    f' only {remain_size} bytes of disk space available'
+                )
+                return True
+
+        return False
+    except zipfile.BadZipFile as e:
+        logger.error(f"The provided path '{zip_path}' is not a valid zip file or is corrupted: {e}")
+        return True
+    except Exception as e:
+        logger.error(f"Unexpected error occurred while checking zip bomb: {e}")
+        return True

@@ -25,9 +25,15 @@ from tqdm import tqdm
 
 from paddle.base import libpaddle  # noqa: F401
 from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
+from mx_rag.utils.file_check import check_zip_bomb
 
 
 class DocumentParser:
+    MAX_SIZE = 100 * 1024 * 1024
+    MULTI_SIZE = 5
+    MAX_FILE_CNT = 1024
+    DOWNLOAD_CHUNK_SIZE = 1024 * 1024
+
     def __init__(self, config: MultimodalConfig):
         self._config = config
         self._batch_size = config.batch_size
@@ -152,22 +158,13 @@ class DocumentParser:
                     continue
 
                 # Step 3: download result ZIP from GET /tasks/{task_id}/result
-                resp = requests.get(
-                    f"{base_url}/tasks/{task_id}/result",
-                    timeout=self._config.timeout,
-                )
-                resp.raise_for_status()
+                tmp_path = self._download_result_zip(f"{base_url}/tasks/{task_id}/result")
 
-                # Step 4: extract ZIP to output folder
-                with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
-                    tmp.write(resp.content)
-                    tmp_path = tmp.name
+                # Step 4: check zip bomb and extract ZIP to output folder
                 try:
+                    if check_zip_bomb(tmp_path, self.MAX_SIZE, self.MULTI_SIZE, self.MAX_FILE_CNT, self._output_folder):
+                        raise ValueError(f"zip bomb detected in result zip for task {task_id}")
                     with zipfile.ZipFile(tmp_path, "r") as zf:
-                        for member in zf.namelist():
-                            member_path = os.path.realpath(os.path.join(self._output_folder, member))
-                            if not member_path.startswith(os.path.realpath(self._output_folder)):
-                                raise ValueError(f"Zip entry '{member}' attempts path traversal")
                         zf.extractall(self._output_folder)
                 finally:
                     os.unlink(tmp_path)
@@ -179,6 +176,28 @@ class DocumentParser:
                 logger.error("Unexpected error for {} (task_id={}): {}", input_file, task_id, e)
 
             progress_queue.put(1)
+
+    def _download_result_zip(self, url: str) -> str:
+        """Stream-download the task result ZIP to a temp file, with a size limit."""
+        tmp_path = None
+        try:
+            with requests.get(url, timeout=self._config.timeout, stream=True) as resp:
+                resp.raise_for_status()
+                with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+                    tmp_path = tmp.name
+                    downloaded_size = 0
+                    for chunk in resp.iter_content(chunk_size=self.DOWNLOAD_CHUNK_SIZE):
+                        downloaded_size += len(chunk)
+                        if downloaded_size > self.MAX_SIZE * self.MULTI_SIZE:
+                            raise ValueError(
+                                f"Downloaded result zip exceeds the limit of {self.MAX_SIZE * self.MULTI_SIZE} bytes"
+                            )
+                        tmp.write(chunk)
+            return tmp_path
+        except Exception:
+            if tmp_path and os.path.exists(tmp_path):
+                os.unlink(tmp_path)
+            raise
 
     def _batch_infer(self, inputs: List[str]):
         partitioned_data = self._partition_data(inputs)
