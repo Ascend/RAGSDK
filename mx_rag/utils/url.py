@@ -18,6 +18,7 @@ See the Mulan PSL v2 for more details.
 -------------------------------------------------------------------------
 """
 
+import json
 import os
 import stat
 from typing import Dict, Iterator
@@ -36,23 +37,63 @@ from .crl_checker import CRLChecker, CRLCheckError
 
 HTTP_SUCCESS = 200
 MAX_CERT_FILE_SIZE = MB
+ERROR_RESPONSE_BODY_LIMIT = 500
 MIN_PASSWORD_LENGTH = 8
 PASSWORD_REQUIREMENT = 2
 
 
 class Result:
-    def __init__(self, success: bool, data):
+    def __init__(self, success: bool, data, error: str = ""):
         self.success = success
         self.data = data
+        # 失败原因（状态码与服务端错误摘要），供上层生成可操作的错误提示。
+        self.error = error
+
+
+def _decode_error_body(body) -> str:
+    if isinstance(body, bytes):
+        return body.decode("utf-8", "replace")
+    return str(body)
+
+
+def _extract_error_message(body_text: str) -> str:
+    """从上游错误响应中提取可安全回传的错误摘要。
+
+    只接受 JSON 中常见的 error.message / error.detail / message / detail 字段；
+    HTML、堆栈、内网地址等原始内容仅写服务端日志，不进入 Result.error。
+    """
+    try:
+        payload = json.loads(body_text)
+    except (TypeError, ValueError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+
+    candidates = []
+    error = payload.get("error")
+    if isinstance(error, dict):
+        candidates.extend((error.get("message"), error.get("detail")))
+    elif isinstance(error, str):
+        candidates.append(error)
+    candidates.extend((payload.get("message"), payload.get("detail")))
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()[:ERROR_RESPONSE_BODY_LIMIT]
+    return ""
 
 
 def is_url_valid(url, use_http) -> bool:
+    """校验 URL 协议与客户端模式是否匹配。
+
+    use_http=True（简单模式）允许 http/https；https 仍使用默认 TLS 上下文校验证书。
+    use_http=False（加固模式，要求 ca_file）仅允许 https。
+    """
     if url.startswith("http:") and not use_http:
         return False
     check_key = "url"
-    if use_http and HttpUrlChecker(check_key).check({check_key: url}):
+    if HttpsUrlChecker(check_key).check({check_key: url}):
         return True
-    elif not use_http and HttpsUrlChecker(check_key).check({check_key: url}):
+    if use_http and HttpUrlChecker(check_key).check({check_key: url}):
         return True
     return False
 
@@ -129,49 +170,67 @@ class RequestUtils:
             logger.error("request failed")
             return Result(False, "")
 
+        # 普通 JSON 响应也可能使用分块传输而不带 Content-Length。
+        # 该头存在时先预检；读取时统一多取一个字节，避免超长响应被静默截断。
+        body_consumed = False
         try:
-            content_length = int(response.headers.get("Content-Length"))
-        except ValueError as e:
-            logger.error(f"Invalid Content-Length header in response: {e}")
-            return Result(False, "")
-        except Exception as e:
-            logger.error(f"get content length failed, find exception: {e}")
-            return Result(False, "")
+            content_length = response.headers.get("Content-Length")
+            if content_length is not None:
+                try:
+                    content_length = int(content_length)
+                except ValueError as e:
+                    logger.error(f"Invalid Content-Length header in response: {e}")
+                    return Result(False, "")
+                if content_length > self.response_limit_size:
+                    logger.error("content length exceed limit")
+                    return Result(False, "")
 
-        if content_length > self.response_limit_size:
-            logger.error("content length exceed limit")
-            return Result(False, "")
+            if response.status == HTTP_SUCCESS:
+                try:
+                    response_data = response.read(amt=self.response_limit_size + 1)
+                except urllib3.exceptions.TimeoutError as e:
+                    logger.error(f"Timeout error while reading response: {e}")
+                    return Result(False, "")
+                except urllib3.exceptions.HTTPError as e:
+                    logger.error(f"HTTP error while reading response: {e}")
+                    return Result(False, "")
+                except Exception as e:
+                    logger.error(f"An unexpected error occurred while reading response: {e}")
+                    return Result(False, "")
 
-        if response.status == HTTP_SUCCESS:
-            try:
-                response_data = response.read(amt=self.response_limit_size)
-            except urllib3.exceptions.TimeoutError as e:
-                logger.error(f"Timeout error while reading response: {e}")
-                return Result(False, "")
-            except urllib3.exceptions.HTTPError as e:
-                logger.error(f"HTTP error while reading response: {e}")
-                return Result(False, "")
-            except Exception as e:
-                logger.error(f"An unexpected error occurred while reading response: {e}")
-                return Result(False, "")
+                if len(response_data) > self.response_limit_size:
+                    logger.error("content length exceed limit")
+                    return Result(False, "")
+                # read 返回值小于请求字节数说明已到响应末尾，可安全复用连接。
+                body_consumed = len(response_data) < self.response_limit_size + 1
+                return Result(True, response_data)
 
-            return Result(True, response_data)
-        else:
             logger.error(f"request failed with status code {response.status}")
-            # 诊断增强：记录错误响应体（前 500 字符），便于定位服务端拒绝原因
-            # （如 vLLM 的 400 会返回具体错误 message）。仅增加日志，不影响返回契约。
+            detail = ""
             try:
-                err_body = response.read(amt=min(self.response_limit_size, 500))
+                read_limit = min(self.response_limit_size, ERROR_RESPONSE_BODY_LIMIT)
+                err_body = response.read(amt=read_limit)
                 if err_body:
-                    logger.error(f"error response body: {err_body[:500]}")
+                    raw_text = _decode_error_body(err_body)
+                    # 原始响应体只写服务端日志，回传调用方前仅保留白名单字段。
+                    logger.error(f"error response body: {raw_text[:ERROR_RESPONSE_BODY_LIMIT]}")
+                    detail = _extract_error_message(raw_text[:ERROR_RESPONSE_BODY_LIMIT])
+                    body_consumed = len(err_body) < read_limit
             except Exception:
                 pass
-            finally:
-                try:
+            message = f"HTTP {response.status}"
+            if detail:
+                message = f"{message}: {detail}"
+            return Result(False, "", message)
+        finally:
+            try:
+                if body_consumed:
                     response.release_conn()
-                except Exception:
-                    pass
-            return Result(False, "")
+                else:
+                    # 未读尽的响应不能放回连接池，否则残留数据会污染后续请求。
+                    response.close()
+            except Exception:
+                pass
 
     def post_streamly(self, url: str, body: str, headers: Dict, chunk_size: int = 1024):
         if not is_url_valid(url, self.use_http):
