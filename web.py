@@ -1762,6 +1762,20 @@ def request(method: str, path: str, **kwargs) -> Optional[requests.Response]:
     return None
 
 
+def _response_error_detail(resp: requests.Response) -> str:
+    """提取后端错误响应中的可读原因，避免只展示 HTTP 状态码与通用文案。"""
+    try:
+        data = resp.json()
+    except ValueError:
+        return resp.text[:500].strip() or f"HTTP {resp.status_code}"
+    if isinstance(data, dict):
+        for key in ("detail", "error", "message"):
+            value = data.get(key)
+            if value:
+                return str(value)[:500]
+    return resp.text[:500].strip() or f"HTTP {resp.status_code}"
+
+
 def _do_test_connection(endpoint: str, payload: dict, render: bool = True):
     """「测试后端连接」按钮统一处理：调用后端测试接口并展示结果。
 
@@ -4303,7 +4317,7 @@ with tab_upload:
                     if check_resp is None:
                         st.error("文件重复性检查失败，请检查后端是否启动、接口路径是否正确或网络是否可达。")
                     elif check_resp.status_code >= 300:
-                        st.error(f"文件重复性检查失败 (HTTP {check_resp.status_code})：{check_resp.text[:500]}")
+                        st.error(f"文件重复性检查失败 (HTTP {check_resp.status_code})：{_response_error_detail(check_resp)}")
                     else:
                         try:
                             check_data = check_resp.json()

@@ -13,6 +13,7 @@ from fastapi import APIRouter, File, Form, UploadFile
 from loguru import logger
 from starlette.responses import FileResponse, JSONResponse
 
+from ..constants import DEFAULT_USER_ID
 from ..media_index import MediaIndex, MediaIndexError
 from ..media_store import MediaAssetStore, MediaStoreError
 from ..resources import get_knowledge_store
@@ -38,7 +39,6 @@ from ..visual_retrieval import (
 
 router = APIRouter()
 _QUERY_UPLOAD_CHUNK = 1024 * 1024
-_USER_ID = "knowledge_demo"
 
 
 def _error(status_code: int, message: str) -> JSONResponse:
@@ -48,7 +48,7 @@ def _error(status_code: int, message: str) -> JSONResponse:
 def _knowledge_exists(knowledge_name: str) -> bool:
     if not isinstance(knowledge_name, str) or not knowledge_name or len(knowledge_name) > 1024:
         return False
-    return get_knowledge_store().check_knowledge_exist(knowledge_name, _USER_ID)
+    return get_knowledge_store().check_knowledge_exist(knowledge_name, DEFAULT_USER_ID)
 
 
 async def _save_query_upload(upload: UploadFile, directory: str | Path) -> Path:

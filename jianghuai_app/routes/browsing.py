@@ -10,6 +10,7 @@ from starlette.responses import JSONResponse
 
 from mx_rag.utils.common import read_graph_file
 
+from ..constants import DEFAULT_USER_ID
 from ..pipelines import get_pipeline
 from ..resources import get_chunk_store, get_knowledge_db, get_knowledge_store
 from ..subgraphs import (
@@ -67,7 +68,7 @@ async def list_files(param: ListFileParam):
 async def list_knowledge_bases():
     """列出当前用户的所有知识图谱数据库。"""
     ks = get_knowledge_store()
-    user_id = "knowledge_demo"
+    user_id = DEFAULT_USER_ID
     kb_list = ks.get_all_knowledge_info(user_id)
     result = []
     for kb in kb_list:

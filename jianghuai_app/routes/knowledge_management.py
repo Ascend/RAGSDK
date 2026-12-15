@@ -7,6 +7,7 @@ from loguru import logger
 from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
+from ..constants import DEFAULT_USER_ID
 from ..pipelines import get_pipeline, remove_pipeline_cache
 from ..media_lifecycle import drop_visual_knowledge
 from ..resources import (
@@ -33,7 +34,7 @@ async def create_knowledge_base(param: CreateKBParam):
     """创建知识图谱数据库，初始化独立存储与 pipeline。"""
     logger.info(f"create knowledge base: {param.knowledge_name}")
     ks = get_knowledge_store()
-    user_id = "knowledge_demo"
+    user_id = DEFAULT_USER_ID
     if not param.knowledge_name.isidentifier():
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
@@ -62,7 +63,7 @@ async def delete_knowledge_base(knowledge_name: str):
     """删除知识图谱数据库：清理图谱、向量、元数据。"""
     logger.info(f"delete knowledge base: {knowledge_name}")
     ks = get_knowledge_store()
-    user_id = "knowledge_demo"
+    user_id = DEFAULT_USER_ID
     if not ks.check_knowledge_exist(knowledge_name, user_id):
         return JSONResponse(
             status_code=HTTPStatus.NOT_FOUND,
