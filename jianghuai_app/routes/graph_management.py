@@ -14,6 +14,7 @@ from mx_rag.graphrag.graphs.networkx_graph import NetworkxGraph
 from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file
 
+from ..constants import DEFAULT_USER_ID
 from ..pipelines import get_pipeline
 from ..resources import get_knowledge_db, get_knowledge_store
 from ..subgraphs import (
@@ -150,9 +151,9 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                 # 注册文档记录
                 try:
                     ks = get_knowledge_store()
-                    if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+                    if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, DEFAULT_USER_ID):
                         ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
-                                        merged_subgraph_path, "knowledge_demo")
+                                        merged_subgraph_path, DEFAULT_USER_ID)
                         logger.info(f"registered {param.merged_graph_name} document in target knowledge base")
                 except Exception as e:
                     logger.warning(f"failed to register merged_graph document: {e}")
@@ -232,9 +233,9 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
         try:
             ks = get_knowledge_store()
-            if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, "knowledge_demo"):
+            if not ks.check_document_exist(param.target_knowledge_name, param.merged_graph_name, DEFAULT_USER_ID):
                 ks.add_doc_info(param.target_knowledge_name, param.merged_graph_name,
-                                merged_subgraph_path, "knowledge_demo")
+                                merged_subgraph_path, DEFAULT_USER_ID)
         except Exception as e:
             logger.warning(f"failed to register merged_graph document: {e}")
         target_pipeline._setup_graph()

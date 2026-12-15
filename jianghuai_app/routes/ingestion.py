@@ -24,8 +24,9 @@ from ..ingest import (
     _progress_finish,
     _progress_init,
 )
+from ..constants import DEFAULT_USER_ID
 from ..ingestion_service import _ingest_file
-from ..resources import get_knowledge_db
+from ..resources import get_knowledge_store
 from ..upload_utils import (
     IMAGE_EXTENSIONS,
     MD_INGEST_EXTENSIONS,
@@ -66,7 +67,15 @@ async def check_files_exist(param: CheckFilesExistParam):
     logger.info(f"[/check_files_exist] 收到请求: knowledge_name={param.knowledge_name}, "
                 f"file_count={len(param.files)}, "
                 f"files={[(f.filename, f.size) for f in param.files]}")
-    knowledge_db = get_knowledge_db(param.knowledge_name)
+    # 重复性判定只依赖 SQLite 元数据，走 KnowledgeStore 轻量路径：
+    # 不构造向量库/Embedding 客户端，未配置服务时也能完成预检，避免误报 500。
+    knowledge_store = get_knowledge_store()
+    if not knowledge_store.check_knowledge_exist(param.knowledge_name, DEFAULT_USER_ID):
+        logger.warning(f"[/check_files_exist] 知识库不存在: {param.knowledge_name}")
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={"error": f"知识库 '{param.knowledge_name}' 不存在，请先创建"},
+        )
     upload_dir_abs = os.path.abspath(upload_file_dir)
     logger.info(f"[/check_files_exist] upload_file_dir={upload_file_dir}, "
                 f"upload_dir_abs={upload_dir_abs}, "
@@ -97,7 +106,10 @@ async def check_files_exist(param: CheckFilesExistParam):
                 ingest_candidates = [md_candidate]
         else:
             ingest_candidates = [filename]
-        db_exists = any(knowledge_db.check_document_exist(c) for c in ingest_candidates)
+        db_exists = any(
+            knowledge_store.check_document_exist(param.knowledge_name, c, DEFAULT_USER_ID)
+            for c in ingest_candidates
+        )
 
         # 「相同文件」最终判定：以知识库入库记录为准（磁盘同名文件不视为重复）
         is_duplicate = db_exists

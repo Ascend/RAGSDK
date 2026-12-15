@@ -10,6 +10,7 @@ from mx_rag.knowledge import KnowledgeDB, KnowledgeStore
 from mx_rag.storage.document_store import MilvusDocstore
 from mx_rag.storage.vectorstore import MilvusDB, OpenGaussDB
 
+from .constants import DEFAULT_USER_ID
 from .model_clients import get_embedding_dim
 from .runtime import WORK_DIR, _get_milvus_url, _get_opengauss_config
 
@@ -95,7 +96,7 @@ def get_knowledge_db(knowledge_name: str):
     chunk_store = get_chunk_store(knowledge_name)
     vector_store = get_chunk_vector_store(knowledge_name)
     knowledge_store = KnowledgeStore(db_path=os.path.join(WORK_DIR,"knowledge_store_sql.db"))
-    knowledge_store.add_knowledge(knowledge_name, user_id="knowledge_demo")
+    knowledge_store.add_knowledge(knowledge_name, user_id=DEFAULT_USER_ID)
 
     # 初始化知识库管理
     knowledge_db = KnowledgeDB(
@@ -104,7 +105,7 @@ def get_knowledge_db(knowledge_name: str):
         vector_store=vector_store,
         knowledge_name=knowledge_name,
         white_paths=["/home"],
-        user_id="knowledge_demo",
+        user_id=DEFAULT_USER_ID,
     )
 
     return knowledge_db
