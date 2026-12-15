@@ -262,7 +262,7 @@ def normalize_service_url(raw: str, default_path: str = "") -> str:
       - 未带 http(s):// 前缀时自动补 http://（如 "10.0.0.10:2025"）
       - 去除尾部斜杠
       - 仅 host:port（无路径部分）时追加 default_path（如 /v1/chat/completions）；
-        已含完整路径的输入原样保留（兼容存量完整 URL 配置）
+        已含路径的输入原样保留（兼容存量完整 URL 及自定义 /v1 端点配置）
 
     Examples:
       normalize_service_url("10.0.0.10:2025", "/v1/chat/completions")

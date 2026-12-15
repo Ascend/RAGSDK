@@ -127,6 +127,20 @@ class TestTEIEmbedding(unittest.TestCase):
             except Exception as e:
                 self.assertEqual(f"{e}", "tei get response failed")
 
+    def test_request_failed_reports_http_detail(self):
+        class FailedResult:
+            success = False
+            data = ""
+            error = 'HTTP 401: {"error":{"message":"Invalid API-key provided."}}'
+
+        with patch('mx_rag.utils.url.RequestUtils.post', mock.Mock(return_value=FailedResult())):
+            embed = TEIEmbedding(url='https://example.com/v1/embeddings',
+                                 client_param=ClientParam(use_http=True), model_name='m')
+            with self.assertRaises(Exception) as ctx:
+                embed.embed_documents(texts=['abc'])
+            self.assertIn("HTTP 401", str(ctx.exception))
+            self.assertIn("Invalid API-key", str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

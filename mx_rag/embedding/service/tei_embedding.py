@@ -147,7 +147,10 @@ class TEIEmbedding(Embeddings):
             resp = self.client.post(self.url, json.dumps(request_body), headers=self.headers)
 
             if not resp.success:
-                raise TEIEmbeddingError("tei get response failed")
+                detail = getattr(resp, "error", "") or ""
+                raise TEIEmbeddingError(
+                    "tei get response failed" + (f": {detail}" if detail else "")
+                )
 
             try:
                 resp_data = json.loads(resp.data)
