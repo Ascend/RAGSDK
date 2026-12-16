@@ -40,7 +40,7 @@ from mx_rag.graphrag.utils.json_util import (
     fix_event_relation_json_string,
     normalize_json_string,
 )
-from mx_rag.llm import Text2TextLLM
+from mx_rag.llm import LLMResponseTruncatedError, Text2TextLLM
 from mx_rag.generic_table_extraction import extract_generic_table
 from mx_rag.joint_extraction_structured import (
     build_prompt as build_structured_joint_prompt,
@@ -220,6 +220,7 @@ class LLMRelationExtractor:
             "extraction_task_count": 0,
             "primary_llm_requests": 0,
             "primary_llm_empty_responses": 0,
+            "primary_llm_truncated_responses": 0,
             "primary_llm_retry_requests": 0,
             "outer_retry_attempts": 0,
             "llm_request_seconds_sum": 0.0,
@@ -266,18 +267,28 @@ class LLMRelationExtractor:
     def _call_llm_with_retry(
             self, prompt: str, max_retries: int = 3, llm: Optional[Text2TextLLM] = None,
             response_format: Optional[dict] = None,
-    ) -> str:
-        """Call LLM with retry logic. If `llm` is not specified, pick one from the pool in round-robin order."""
+    ) -> Optional[str]:
+        """Call LLM with retry logic. If `llm` is not specified, pick one from the pool in round-robin order.
+
+        Return None for non-retryable truncation, and an empty string for other failed requests.
+        """
         target_llm = llm if llm is not None else self._get_next_llm()
         for attempt in range(1, max_retries + 1):
             request_started = time.perf_counter()
+            truncated = False
             try:
                 if response_format is None:
-                    response = target_llm.chat(prompt)
+                    response = target_llm.chat(prompt, raise_on_truncation=True)
                 else:
-                    response = target_llm.chat(prompt, response_format=response_format)
+                    response = target_llm.chat(prompt, response_format=response_format,
+                                               raise_on_truncation=True)
+            except LLMResponseTruncatedError as exc:
+                # 同一 max_tokens 配置下重试不会改变结果，向调用方返回明确的终止状态
+                logger.warning("LLM response truncated: {}", exc)
+                response = ""
+                truncated = True
             except Exception as exc:
-                logger.warning("LLM request failed: {}", type(exc).__name__)
+                logger.warning("LLM request failed: {}: {}", type(exc).__name__, exc)
                 response = ""
             finally:
                 elapsed = time.perf_counter() - request_started
@@ -286,6 +297,10 @@ class LLMRelationExtractor:
                     self.metrics["llm_request_seconds_sum"] += elapsed
                     if attempt > 1:
                         self.metrics["primary_llm_retry_requests"] += 1
+            if truncated:
+                with self._metrics_lock:
+                    self.metrics["primary_llm_truncated_responses"] += 1
+                return None
             if response != "":
                 return response
             with self._metrics_lock:
@@ -297,6 +312,8 @@ class LLMRelationExtractor:
 
     def extract_and_repair_info(self, llm: Text2TextLLM, prompt: str, key: str):
         llm_response = self._call_llm_with_retry(prompt, llm=llm)
+        if llm_response is None:
+            return None, []
         if llm_response == "":
             return llm_response, []
 
@@ -315,12 +332,15 @@ class LLMRelationExtractor:
                 with self._metrics_lock:
                     self.metrics["outer_retry_attempts"] += 1
             llm_response, relations = self.extract_and_repair_info(llm, prompt, key)
+            if llm_response is None:
+                logger.warning("LLM response truncated, skip outer extraction retries")
+                return None, []
             if llm_response != "" and len(relations) == 1:
                 return llm_response, relations[0]
             logger.warning(f"Failed to extract and modify info, retry {attempt}")
 
         logger.warning(f'extract and modify info failed after {max_retries} attempts.')
-        return None
+        return None, []
 
     def _joint_prompt(self, text: str) -> str:
         return build_structured_joint_prompt(text, chinese=self.language == Lang.CH)
@@ -348,10 +368,12 @@ class LLMRelationExtractor:
     def _extract_legacy_document(self, doc: Document) -> Optional[dict]:
         outputs = {}
         for key in self.user_prompts:
-            result = self.extract_info_retry(self.user_prompts[key] + doc.page_content, key)
-            if result is None:
+            llm_response, relations = self.extract_info_retry(
+                self.user_prompts[key] + doc.page_content, key,
+            )
+            if llm_response is None:
                 return None
-            outputs[key] = result
+            outputs[key] = (llm_response, relations)
         return {
             "raw_text": doc.page_content, "file_id": doc.metadata["source"],
             "entity_relations": outputs["entity_relation"][1],
@@ -377,6 +399,12 @@ class LLMRelationExtractor:
             max_retries=1,
             response_format=self._joint_response_format(),
         )
+        if response is None:
+            # 截断不能通过换 Prompt 或重试恢复，不再降级到 legacy 产生更多无效调用。
+            with self._metrics_lock:
+                self._joint_completed_count += 1
+                self._joint_failure_count += 1
+            return None
         data, reason = self._parse_joint_response_with_reason(response)
         with self._metrics_lock:
             self._joint_completed_count += 1
@@ -537,12 +565,12 @@ class LLMRelationExtractor:
             failed_indices = set()
             for future in tqdm(as_completed(futures), total=len(futures), desc="Processing"):
                 i, key = futures[future]
-                result = future.result()
-                if result is None:
+                llm_response, relations = future.result()
+                if llm_response is None:
                     outputs[key][i] = ("", [])
                     failed_indices.add(i)
                 else:
-                    outputs[key][i] = result
+                    outputs[key][i] = (llm_response, relations)
                 completed_counts[i] += 1
                 if (on_document_complete is not None
                         and completed_counts[i] == len(keys) and i not in failed_indices):

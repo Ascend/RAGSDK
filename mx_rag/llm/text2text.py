@@ -35,6 +35,10 @@ from mx_rag.llm.llm_parameter import LLMParameterConfig
 from mx_rag.utils.url import RequestUtils
 
 
+class LLMResponseTruncatedError(RuntimeError):
+    """LLM 输出达到 max_tokens 上限，返回内容不完整。"""
+
+
 def _check_sys_messages(sys_messages) -> bool:
     if sys_messages is None:
         return True
@@ -77,7 +81,8 @@ class Text2TextLLM(LLM):
              sys_messages: Optional[List[dict]] = None,
              role: str = "user",
              llm_config: Optional[LLMParameterConfig] = None,
-             response_format: Optional[dict] = None):
+             response_format: Optional[dict] = None,
+             raise_on_truncation: bool = False):
         ans = ""
         if sys_messages is None:
             sys_messages = []
@@ -103,7 +108,17 @@ class Text2TextLLM(LLM):
 
             ans = safe_get(data, ["choices", 0, "message", "content"], "")
             if safe_get(data, ["choices", 0, "finish_reason"], "") == "length":
-                logger.info("for the content length reason, it stopped.")
+                # 结构化抽取依赖完整 JSON，必须显式失败；普通问答保留已生成的部分内容，
+                # 不再用 "......" 伪装成完整回答。
+                message = (
+                    f"LLM 输出被 max_tokens={llm_config.max_tokens} 截断"
+                    f"（已返回 {len(ans)} 字符），内容不完整；"
+                    "请增大 max_tokens（推理模型需为 reasoning 预留额度）后重试"
+                )
+                logger.warning(message)
+                if raise_on_truncation:
+                    raise LLMResponseTruncatedError(message)
+                # 默认路径保留既有尾部标记，调用方仍可识别返回内容被截断。
                 ans += "......"
         else:
             logger.error("get response failed, please check the server log for details")
@@ -121,7 +136,8 @@ class Text2TextLLM(LLM):
     def chat_streamly(self, query: str,
                       sys_messages: Optional[List[dict]] = None,
                       role: str = "user",
-                      llm_config: Optional[LLMParameterConfig] = None):
+                      llm_config: Optional[LLMParameterConfig] = None,
+                      raise_on_truncation: bool = False):
         if sys_messages is None:
             sys_messages = []
 
@@ -152,7 +168,14 @@ class Text2TextLLM(LLM):
             if finish_reason == "stop":
                 break
             elif finish_reason == "length":
-                logger.info("for the content length reason, it stopped.")
+                message = (
+                    f"LLM 输出被 max_tokens={llm_config.max_tokens} 截断"
+                    f"（已返回 {len(ans)} 字符），内容不完整；"
+                    "请增大 max_tokens（推理模型需为 reasoning 预留额度）后重试"
+                )
+                logger.warning(message)
+                if raise_on_truncation:
+                    raise LLMResponseTruncatedError(message)
                 ans += "......"
                 yield ans
                 break

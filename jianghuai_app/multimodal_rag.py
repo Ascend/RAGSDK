@@ -436,7 +436,15 @@ def _rerank_sources(query: str, source_items: list, top_k: int,
     for item in source_items:
         by_content.setdefault(item["content"], item)
     contents = list(by_content)
-    ranked = _rerank_contexts(query, contents, top_k, score_threshold, mode, reranker=get_reranker())
+    try:
+        reranker = get_reranker()
+    except ValueError as exc:
+        # Reranker 是可选增强能力：未配置时降级为按召回顺序截取，避免整个检索接口 500
+        logger.warning(
+            f"[{mode}] {exc}；跳过重排，按召回顺序保留最多 {top_k} 个片段（score=0.0，未评分）"
+        )
+        return [{**item, "score": 0.0} for item in list(by_content.values())[:top_k]]
+    ranked = _rerank_contexts(query, contents, top_k, score_threshold, mode, reranker=reranker)
     if not ranked and source_items:
         logger.warning(
             f"[{mode}] reranker filtered all {len(source_items)} sources; "

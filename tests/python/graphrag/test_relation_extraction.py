@@ -31,6 +31,7 @@ from mx_rag.graphrag.relation_extraction import (
     generate_relations_en,
     LLMRelationExtractor
 )
+from mx_rag.llm import LLMResponseTruncatedError
 from mx_rag.utils.common import Lang
 
 def mock_return_input(x, *args):
@@ -155,6 +156,49 @@ class TestLLMRelationExtractor(unittest.TestCase):
     def setUp(self):
         self.mock_llm = Mock()
         self.mock_llm.model_name = "test_model"
+
+    def test_truncation_skips_inner_and_outer_retries(self):
+        self.mock_llm.chat.side_effect = LLMResponseTruncatedError("max_tokens reached")
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=False,
+        )
+
+        result = extractor.extract_info_retry("prompt", "entity_relation")
+
+        self.assertEqual(result, (None, []))
+        self.assertEqual(self.mock_llm.chat.call_count, 1)
+        self.assertEqual(extractor.metrics["primary_llm_truncated_responses"], 1)
+        self.assertEqual(extractor.metrics["outer_retry_attempts"], 0)
+
+    def test_legacy_query_truncation_marks_document_failed(self):
+        self.mock_llm.chat.side_effect = LLMResponseTruncatedError("max_tokens reached")
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=False,
+        )
+        docs = [Document(page_content="张三加入团队。", metadata={"source": "one.pdf"})]
+
+        results, failed = extractor.query(docs)
+
+        self.assertEqual(results, [])
+        self.assertEqual(failed, docs)
+        self.assertEqual(self.mock_llm.chat.call_count, 3)
+        self.assertEqual(extractor.metrics["primary_llm_truncated_responses"], 3)
+        self.assertEqual(extractor.metrics["outer_retry_attempts"], 0)
+
+    def test_joint_truncation_does_not_fall_back_to_legacy(self):
+        self.mock_llm.chat.side_effect = LLMResponseTruncatedError("max_tokens reached")
+        extractor = LLMRelationExtractor(
+            self.mock_llm, "<pad>", Lang.CH, max_workers=1, joint_extraction=True,
+        )
+        docs = [Document(page_content="张三加入团队。", metadata={"source": "one.pdf"})]
+
+        results, failed = extractor.query(docs)
+
+        self.assertEqual(results, [])
+        self.assertEqual(failed, docs)
+        self.assertEqual(self.mock_llm.chat.call_count, 1)
+        self.assertEqual(extractor.metrics["primary_llm_truncated_responses"], 1)
+        self.assertEqual(extractor.metrics["outer_retry_attempts"], 0)
 
     def test_joint_query_uses_one_call_and_preserves_output_schema(self):
         self.mock_llm.chat.return_value = json.dumps({
