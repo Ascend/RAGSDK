@@ -327,12 +327,15 @@ class GraphMerger:
         """
         merge_relations_into_graph(self.graph, relations, language)
 
-    def save_graph(self, output_path: str, encrypt_fn: Callable) -> None:
+    def save_graph(self, output_path: str, encrypt_fn: Callable, raise_on_error: bool = False) -> None:
         """
         Save the graph to the specified output path.
 
+        encrypt_fn 保持必填：漏传时立即 TypeError，而不是静默写明文。
+
         Args:
-            encrypt_fn: function to encrypt text
             output_path (str): Path to save the graph.
+            encrypt_fn: function to encrypt text
+            raise_on_error: 为 True 时把写入失败向上抛出（原子写盘路径使用）。
         """
-        self.graph.save(output_path, encrypt_fn)
+        self.graph.save(output_path, encrypt_fn, raise_on_error=raise_on_error)
