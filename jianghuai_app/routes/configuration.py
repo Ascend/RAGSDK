@@ -72,7 +72,11 @@ async def reset_config(section: Optional[str] = None):
     try:
         updated = _config_manager.reset_runtime_config(section)
         clear_pipeline_cache()
-        return JSONResponse(content={"message": "ok", "reset": section or "all"})
+        return JSONResponse(content={
+            "message": "ok",
+            "reset": section or "all",
+            "config": updated[section] if section else updated,
+        })
     except ValueError as e:
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
 
