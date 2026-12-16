@@ -14,7 +14,7 @@ from .ingest import _progress_file_done, _progress_step
 from .image_ingestion import index_uploaded_image
 from .video_ingestion import index_uploaded_video
 from .model_clients import get_embedding
-from .pipelines import get_pipeline
+from .pipelines import get_pipeline, refresh_pipeline_cache
 from .resources import get_knowledge_db
 from .runtime import _config_manager
 from .upload_utils import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
@@ -318,6 +318,10 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                     table_extraction=table_extraction,
                 )
                 metrics["retry_graph_build"] = retry_graph_metrics
+            # 建图已保存新的图谱文件：若缓存仍是本次写者实例，只需同步指纹，
+            # 批量入库时后续文件可继续复用；若建图期间缓存已被并发请求换成
+            # 其他实例（持有旧图），则由 refresh_pipeline_cache 移除。
+            refresh_pipeline_cache(knowledge_name, pipeline)
             metrics["remaining_failed_chunk_count"] = len(failed_docs)
             graph_warning = _graph_build_warning(
                 metrics.get("graph_build") or {},
