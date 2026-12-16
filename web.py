@@ -10,6 +10,7 @@ import hashlib
 import uuid
 import html
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 # ==================== 设计令牌（Design Tokens） ====================
 # 全站统一设计规范：色彩、间距、圆角、阴影、字体层级
@@ -1895,6 +1896,9 @@ def get_knowledge_name() -> str:
     return (st.session_state.get("knowledge_name") or "").strip()
 
 
+EMPTY_SERVICE_INSTANCE = {"url": "http://", "model_name": "", "token": ""}
+
+
 def _normalize_service_url(raw: str, default_path: str = "") -> str:
     """将用户输入的 ip:port 形式补全为完整服务 URL（与后端 normalize_service_url 规则一致）。
 
@@ -1905,13 +1909,138 @@ def _normalize_service_url(raw: str, default_path: str = "") -> str:
     url = (raw or "").strip()
     if not url:
         return url
-    if not url.startswith("http://") and not url.startswith("https://"):
+    if not url.lower().startswith("http://") and not url.lower().startswith("https://"):
         url = "http://" + url
     url = url.rstrip("/")
     rest = url.split("://", 1)[1] if "://" in url else url
     if "/" not in rest and default_path:
         url = url + default_path
     return url
+
+
+def _init_service_instances(service_cfg: dict) -> list:
+    """从持久化配置初始化界面实例，兼容旧版 url/urls 配置。"""
+    instances = service_cfg.get("instances") or []
+    if instances:
+        return [
+            {
+                "url": item.get("url", ""),
+                "model_name": item.get("model_name", ""),
+                "token": item.get("token", ""),
+            }
+            for item in instances
+            if isinstance(item, dict)
+        ] or [dict(EMPTY_SERVICE_INSTANCE)]
+    urls = service_cfg.get("urls") or [service_cfg.get("url", "")]
+    return [
+        {
+            "url": url,
+            "model_name": service_cfg.get("model_name", ""),
+            "token": service_cfg.get("token", ""),
+        }
+        for url in urls
+        if isinstance(url, str) and url.strip()
+    ] or [dict(EMPTY_SERVICE_INSTANCE)]
+
+
+def _service_instance_configured(url: str, model_name: str) -> bool:
+    """判断服务实例是否具有有效的 HTTP(S) 地址和模型名称。"""
+    url = (url or "").strip()
+    model_name = (model_name or "").strip()
+    if not url or not model_name:
+        return False
+    candidate = url
+    if "://" not in candidate and not candidate.lower().startswith(("http:", "https:")):
+        candidate = "http://" + candidate
+    try:
+        parsed = urlsplit(candidate)
+        _ = parsed.port
+        return parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+    except ValueError:
+        return False
+
+
+def _prepare_service_instances(drafts: list, default_path: str):
+    """分离可提交实例和无效草稿，保留原始行号供界面提示。"""
+    instances = []
+    invalid_rows = []
+    for row, item in enumerate(drafts, start=1):
+        url = (item.get("url") or "").strip()
+        model_name = (item.get("model_name") or "").strip()
+        token = (item.get("token") or "").strip()
+        if _service_instance_configured(url, model_name):
+            instances.append({
+                "url": _normalize_service_url(url, default_path),
+                "model_name": model_name,
+                "token": token,
+            })
+        elif url.lower() not in {"", "http://", "https://"} or model_name or token:
+            invalid_rows.append(row)
+    return instances, invalid_rows
+
+
+def _service_section_save_action(previous_config: dict, instances: list, invalid_rows: list) -> str:
+    """区分保存、清空和跳过，避免无效草稿或空白占位误清空已有服务。"""
+    if instances:
+        return "save"
+    if invalid_rows or not isinstance(previous_config, dict):
+        return "skip"
+
+    previous_instances = previous_config.get("instances") or []
+    has_previous_instance = any(
+        isinstance(item, dict)
+        and _service_instance_configured(item.get("url"), item.get("model_name"))
+        for item in previous_instances
+    )
+    previous_urls = previous_config.get("urls") or []
+    if isinstance(previous_urls, str):
+        previous_urls = [previous_urls]
+    url_candidates = [previous_config.get("url"), *previous_urls]
+    has_previous_url = any(
+        _service_instance_configured(url, previous_config.get("model_name"))
+        for url in url_candidates
+    )
+    return "clear" if has_previous_instance or has_previous_url else "skip"
+
+
+def _save_service_section(section: str, config_key: str, instances_key: str, drafts: list,
+                          default_path: str, session_state: dict, request_fn):
+    """保存单个服务区块，已生效配置与未提交的界面草稿分别维护。"""
+    session_state[instances_key] = [dict(item) for item in drafts]
+    instances, invalid_rows = _prepare_service_instances(drafts, default_path)
+    action = _service_section_save_action(session_state.get(config_key), instances, invalid_rows)
+    if action == "skip":
+        return action, False, invalid_rows
+
+    if action == "clear":
+        resp = request_fn("POST", "/reset_config", params={"section": section}, timeout=30)
+        if resp is None or not 200 <= resp.status_code < 300:
+            return action, False, invalid_rows
+        try:
+            data = resp.json()
+        except (AttributeError, TypeError, ValueError):
+            return action, False, invalid_rows
+        config = data.get("config") if isinstance(data, dict) else None
+        if not isinstance(config, dict):
+            return action, False, invalid_rows
+        session_state[config_key] = config
+        session_state[instances_key] = _init_service_instances(config)
+        return action, True, invalid_rows
+
+    urls = [item["url"] for item in instances]
+    config = {
+        "url": urls[0],
+        "urls": urls,
+        "model_name": instances[0]["model_name"],
+        "token": instances[0]["token"],
+        "instances": instances,
+    }
+    resp = request_fn("POST", "/update_config",
+                      json={"section": section, "data": config}, timeout=30)
+    ok = resp is not None and 200 <= resp.status_code < 300
+    if ok:
+        session_state[config_key] = config
+    return action, ok, invalid_rows
 
 
 def _resolve_models_url(base_url: str) -> str:
@@ -2309,30 +2438,6 @@ with st.sidebar:
             cfg = _get_config_cached()
             st.session_state["emb_config"] = cfg.get("embedding", {})
             st.session_state["rerank_config"] = cfg.get("reranker", {})
-
-            def _init_service_instances(service_cfg: dict) -> list:
-                instances = service_cfg.get("instances") or []
-                if instances:
-                    return [
-                        {
-                            "url": item.get("url", ""),
-                            "model_name": item.get("model_name", ""),
-                            "token": item.get("token", ""),
-                        }
-                        for item in instances
-                        if isinstance(item, dict)
-                    ] or [{"url": "http://", "model_name": "", "token": ""}]
-                urls = service_cfg.get("urls") or [service_cfg.get("url", "")]
-                return [
-                    {
-                        "url": url,
-                        "model_name": service_cfg.get("model_name", ""),
-                        "token": service_cfg.get("token", ""),
-                    }
-                    for url in urls
-                    if isinstance(url, str) and url.strip()
-                ] or [{"url": "http://", "model_name": "", "token": ""}]
-
             st.session_state["rerank_instances"] = _init_service_instances(st.session_state["rerank_config"])
             st.session_state["emb_instances"] = _init_service_instances(st.session_state["emb_config"])
 
@@ -2362,13 +2467,13 @@ with st.sidebar:
                         st.session_state["emb_instances"].pop(i)
                         st.rerun()
                 updated_emb_instances.append({
-                    "url": _normalize_service_url(emb_url, "/v1/embeddings"),
+                    "url": emb_url,
                     "model_name": emb_model,
                     "token": emb_token,
                 })
 
         if st.button("+ 添加 Embedding 实例", key=f"add_emb_instance_{_cfg_ver}", use_container_width=True):
-            st.session_state["emb_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.session_state["emb_instances"].append(dict(EMPTY_SERVICE_INSTANCE))
             st.rerun()
 
         st.caption("Reranker（服务URL 可只填 ip:port，其余自动拼接）")
@@ -2397,53 +2502,52 @@ with st.sidebar:
                         st.session_state["rerank_instances"].pop(i)
                         st.rerun()
                 updated_rerank_instances.append({
-                    "url": _normalize_service_url(rr_url, "/v1/rerank"),
+                    "url": rr_url,
                     "model_name": rr_model,
                     "token": rr_token,
                 })
 
         if st.button("+ 添加 Reranker 实例", key=f"add_rr_instance_{_cfg_ver}", use_container_width=True):
-            st.session_state["rerank_instances"].append({"url": "http://", "model_name": "", "token": ""})
+            st.session_state["rerank_instances"].append(dict(EMPTY_SERVICE_INSTANCE))
             st.rerun()
 
         col_s2, col_r2 = st.columns(2)
         with col_s2:
             if st.button("保存配置", key="save_emb", use_container_width=True):
-                normalized_rerank_urls = [item["url"] for item in updated_rerank_instances if item["url"].strip()]
-                normalized_emb_urls = [item["url"] for item in updated_emb_instances if item["url"].strip()]
-                resp1 = request("POST", "/update_config", json={"section": "reranker", "data": {
-                    "url": normalized_rerank_urls[0] if normalized_rerank_urls else "",
-                    "urls": normalized_rerank_urls,
-                    "model_name": updated_rerank_instances[0]["model_name"] if updated_rerank_instances else "",
-                    "token": updated_rerank_instances[0]["token"] if updated_rerank_instances else "",
-                    "instances": updated_rerank_instances}}, timeout=30)
-                resp2 = request("POST", "/update_config", json={"section": "embedding", "data": {
-                    "url": normalized_emb_urls[0] if normalized_emb_urls else "",
-                    "urls": normalized_emb_urls,
-                    "model_name": updated_emb_instances[0]["model_name"] if updated_emb_instances else "",
-                    "token": updated_emb_instances[0]["token"] if updated_emb_instances else "",
-                    "instances": updated_emb_instances}}, timeout=30)
-                if resp1 and resp2 and resp1.status_code < 300 and resp2.status_code < 300:
-                    st.session_state["rerank_config"] = {
-                        "url": normalized_rerank_urls[0] if normalized_rerank_urls else "",
-                        "urls": normalized_rerank_urls,
-                        "model_name": updated_rerank_instances[0]["model_name"] if updated_rerank_instances else "",
-                        "token": updated_rerank_instances[0]["token"] if updated_rerank_instances else "",
-                        "instances": updated_rerank_instances,
-                    }
-                    st.session_state["emb_config"] = {
-                        "url": normalized_emb_urls[0] if normalized_emb_urls else "",
-                        "urls": normalized_emb_urls,
-                        "model_name": updated_emb_instances[0]["model_name"] if updated_emb_instances else "",
-                        "token": updated_emb_instances[0]["token"] if updated_emb_instances else "",
-                        "instances": updated_emb_instances,
-                    }
-                    st.session_state["rerank_instances"] = updated_rerank_instances
-                    st.session_state["emb_instances"] = updated_emb_instances
-                    _invalidate_runtime_config_cache()
-                    st.success("已保存")
+                # 有效实例提交后端，完整原始草稿留在界面；无效行按区块独立提示。
+                outcomes = []
+                has_invalid_rows = False
+                sections = [
+                    ("reranker", "Reranker", "rerank_config", "rerank_instances",
+                     updated_rerank_instances, "/v1/rerank"),
+                    ("embedding", "Embedding", "emb_config", "emb_instances",
+                     updated_emb_instances, "/v1/embeddings"),
+                ]
+                for section, label, config_key, instances_key, drafts, default_path in sections:
+                    action, ok, invalid_rows = _save_service_section(
+                        section, config_key, instances_key, drafts, default_path,
+                        st.session_state, request,
+                    )
+                    for row in invalid_rows:
+                        has_invalid_rows = True
+                        st.warning(f"{label} 实例 #{row} 未保存：请填写有效的 HTTP(S) 服务URL与模型名称")
+                    if action != "skip":
+                        outcomes.append((label, action, ok))
+
+                if not outcomes and not has_invalid_rows:
+                    st.warning("请先填写 Reranker 或 Embedding 的服务URL与模型名称")
                 else:
-                    st.error("保存失败")
+                    saved_labels = [label for label, action, ok in outcomes if ok and action == "save"]
+                    cleared_labels = [label for label, action, ok in outcomes if ok and action == "clear"]
+                    failed_labels = [label for label, _, ok in outcomes if not ok]
+                    if saved_labels or cleared_labels:
+                        _invalidate_runtime_config_cache()
+                    if saved_labels:
+                        st.success("已保存：" + "、".join(saved_labels))
+                    if cleared_labels:
+                        st.success("已清空：" + "、".join(cleared_labels))
+                    if failed_labels:
+                        st.error("保存失败：" + "、".join(failed_labels))
         with col_r2:
             if st.button("恢复默认", key="reset_emb", use_container_width=True):
                 request("POST", "/reset_config", params={"section": "reranker"}, timeout=30)
