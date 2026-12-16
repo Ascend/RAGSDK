@@ -15,7 +15,7 @@ from mx_rag.utils import Lang
 from mx_rag.utils.common import read_graph_file
 
 from ..constants import DEFAULT_USER_ID
-from ..pipelines import get_pipeline
+from ..pipelines import get_pipeline, remove_pipeline_cache
 from ..resources import get_knowledge_db, get_knowledge_store
 from ..subgraphs import (
     _match_file_in_relations,
@@ -165,6 +165,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                 except Exception as e:
                     logger.debug(f"clear triples chunks store skipped: {e}")
                 target_pipeline._init_vector_db(batch_size=8)
+                remove_pipeline_cache(param.target_knowledge_name)
 
                 stats = {
                     "merged_node_count": target_pipeline.graph.number_of_nodes(),
@@ -244,6 +245,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         except Exception as e:
             logger.debug(f"clear triples chunks store skipped: {e}")
         target_pipeline._init_vector_db(batch_size=8)
+        remove_pipeline_cache(param.target_knowledge_name)
     except Exception as e:
         logger.error(f"save merged graph failed: {e}")
         return JSONResponse(
@@ -324,6 +326,7 @@ async def delete_subgraph(param: DeleteSubgraphParam):
         pipeline._init_vector_db(batch_size=8)
     else:
         logger.info("Graph is empty after deletion, skipping vector index rebuild")
+    remove_pipeline_cache(param.knowledge_name)
     logger.info(f"subgraph deletion completed: removed {total_removed} nodes, "
                 f"remaining: {remaining_nodes} nodes / {remaining_edges} edges")
 
@@ -386,6 +389,7 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
         pipeline._init_vector_db(batch_size=8)
     else:
         logger.info("Graph is empty after merged-subgraph removal, skipping vector index rebuild")
+    remove_pipeline_cache(param.knowledge_name)
 
     logger.info(f"merged subgraph removal completed: removed {removed_nodes} nodes / "
                 f"{removed_edges} edges, remaining: {remaining_nodes} nodes / {remaining_edges} edges")

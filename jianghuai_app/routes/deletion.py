@@ -7,7 +7,7 @@ from fastapi import APIRouter
 from loguru import logger
 from starlette.responses import JSONResponse
 
-from ..pipelines import get_pipeline
+from ..pipelines import get_pipeline, remove_pipeline_cache
 from ..media_lifecycle import (
     delete_visual_files,
     drop_visual_knowledge,
@@ -34,11 +34,11 @@ file_router = APIRouter()
 async def delete_graph(knowledge_name: str="test"):
     logger.info(f"doing delete graph, knowledge_name: {knowledge_name}")
     pipeline = get_pipeline(knowledge_name)
-    pipeline.delete_graph()
-    get_all_vector_store(knowledge_name)
-
-    knowledge_db = get_knowledge_db(knowledge_name)
     try:
+        pipeline.delete_graph()
+        get_all_vector_store(knowledge_name)
+
+        knowledge_db = get_knowledge_db(knowledge_name)
         # 先删除视觉集合，避免文本删除后仍可从视觉索引召回旧媒体。
         drop_visual_knowledge(knowledge_name)
         knowledge_db.delete_all()
@@ -59,6 +59,10 @@ async def delete_graph(knowledge_name: str="test"):
             status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
             content={"error_info": f"Failed to delete all files: {e}"},
         )
+    finally:
+        # 图谱与向量集合清理完再失效缓存：提前失效会让并发请求在删除过程中
+        # 用半清理状态的存储重建 Pipeline；finally 保证异常路径也不会留下旧实例。
+        remove_pipeline_cache(knowledge_name)
 
     return JSONResponse({"message": "ok"})
 
@@ -112,28 +116,33 @@ async def delete_file(knowledge_name: str, file_name: str):
             os.remove(sp)
             subgraph_removed = True
 
-    # 4. 从主图谱中移除该文件的节点和边
-    _remove_file_from_graph(pipeline, document_file)
-    pipeline.graph.save(pipeline.graph_save_path)
-
-    # 5. 清理磁盘文件
-    removed_disk_files = []
-    disk_candidates = {file_name}
-    if document_file.endswith(".md") and document_file in visual_deleted["source_files"]:
-        disk_candidates.update(f"{os.path.splitext(document_file)[0]}{ext}"
-                               for ext in IMAGE_EXTENSIONS)
-    for candidate in disk_candidates:
-        disk_path = os.path.join(upload_file_dir, candidate)
-        if os.path.isfile(disk_path):
-            os.remove(disk_path)
-            removed_disk_files.append(candidate)
-
-    # 6. 重建向量索引（图谱结构变化后需重建）
+    # 4. 从主图谱中移除该文件的节点和边，并重建向量索引
     try:
-        pipeline.triples_chunks_store.delete(0)
-    except Exception as e:
-        logger.debug(f"clear triples chunks store skipped: {e}")
-    pipeline._init_vector_db(batch_size=8)
+        _remove_file_from_graph(pipeline, document_file)
+        pipeline.graph.save(pipeline.graph_save_path)
+
+        # 5. 清理磁盘文件
+        removed_disk_files = []
+        disk_candidates = {file_name}
+        if document_file.endswith(".md") and document_file in visual_deleted["source_files"]:
+            disk_candidates.update(f"{os.path.splitext(document_file)[0]}{ext}"
+                                   for ext in IMAGE_EXTENSIONS)
+        for candidate in disk_candidates:
+            disk_path = os.path.join(upload_file_dir, candidate)
+            if os.path.isfile(disk_path):
+                os.remove(disk_path)
+                removed_disk_files.append(candidate)
+
+        # 6. 重建向量索引（图谱结构变化后需重建）
+        try:
+            pipeline.triples_chunks_store.delete(0)
+        except Exception as e:
+            logger.debug(f"clear triples chunks store skipped: {e}")
+        pipeline._init_vector_db(batch_size=8)
+    finally:
+        # 向量索引重建完再失效缓存；finally 保证图谱已改写但后续步骤抛错时
+        # 也不会把持有旧图的实例继续留在缓存里。
+        remove_pipeline_cache(knowledge_name)
 
     return JSONResponse(content={
         "message": "ok",
