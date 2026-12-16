@@ -2,6 +2,7 @@
 
 import json
 import os
+import tempfile
 from http import HTTPStatus
 from typing import List, Optional
 
@@ -29,6 +30,65 @@ from ..subgraphs import (
 merge_router = APIRouter()
 merged_list_router = APIRouter()
 delete_router = APIRouter()
+
+
+def _save_graph_atomically(output_path: str, save_fn, decrypt_fn=None) -> None:
+    """先写到同目录临时文件，成功后再原子替换目标文件。
+
+    write_to_json 默认会把 OSError/IOError 吞掉只记日志，所以直接写目标路径
+    时，一次失败（包括“写进去一半”的部分写入）就会把已有图谱变成半截或空
+    文件，而调用方完全感知不到。这里改为：
+
+    1. 用 tempfile.mkstemp 在同目录生成唯一临时文件名——同目录才能保证
+       os.replace 是原子重命名；唯一名避免与任何残留/并发写入冲突；
+    2. save_fn 内部必须传 raise_on_error=True，让写入失败真正抛出来；
+    3. 额外校验写入结果可解析且非空，堆往“异常被吞 + 部分写入”的残留；
+    4. os.replace 原子替换正式文件——任何一步失败时正式文件仍是旧版本。
+
+    Args:
+        output_path: 正式文件路径。
+        save_fn: 接受临时路径的保存回调（内部需传入 encrypt_fn 并开启
+            raise_on_error）。
+        decrypt_fn: 与写入时 encrypt_fn 对应的解密回调。配置了加密的
+            pipeline 必须传入，否则校验步骤会把密文当成非法 JSON 而误判
+            写入失败（导致每次合并都返回 500）。
+    """
+    directory = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(output_path)}.", suffix=".tmp", dir=directory
+    )
+    os.close(fd)
+    try:
+        save_fn(tmp_path)
+        if not os.path.exists(tmp_path) or os.path.getsize(tmp_path) == 0:
+            raise OSError(f"graph save produced an empty file: {tmp_path}")
+        # 部分写入时文件非空但不是合法 JSON，必须在这里拦住，
+        # 否则 os.replace 会把半截文件提升为正式图谱。
+        # 启用加密时先用同一个 decrypt_fn 解密再解析，否则密文必然解析失败。
+        read_graph_file(tmp_path, decrypt_fn)
+        os.replace(tmp_path, output_path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                logger.warning(f"failed to remove temporary graph file: {tmp_path}")
+
+
+def _copy_graph_for_merge(graph):
+    """Copy graph structure without deep-copying every attribute value.
+
+    NetworkX ``copy()`` creates new node/edge attribute dicts but shares the
+    attribute values. The merge path only replaces string ``file_id`` /
+    ``merged_from`` attributes, so the caller's original graph stays untouched
+    without doubling memory for large graphs.
+    """
+    if not isinstance(graph, NetworkxGraph):
+        raise ValueError("merge only supports NetworkX graph storage")
+    copied = NetworkxGraph(is_digraph=getattr(graph, "is_digraph", True))
+    copied.set_graph(graph.graph.copy())
+    return copied
 
 
 class MergeSubgraphsParam(BaseModel):
@@ -109,42 +169,91 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         try:
             with open(relations_path, "r", encoding="utf-8") as f:
                 all_relations = json.load(f)
+        except Exception as e:
+            logger.exception("failed to parse relations file: %s", relations_path)
+            return JSONResponse(
+                status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                content={"error": f"关系文件解析失败: {e}"},
+            )
 
-            # 按 file_id 过滤出选中文件的 relations
-            selected_relations = []
-            # 调试：收集所有唯一的 file_id 帮助定位匹配失败原因
-            unique_file_ids = set()
-            for rel in all_relations:
-                fid = str(rel.get("file_id", ""))
-                if fid:
-                    unique_file_ids.add(os.path.basename(fid))
-            logger.info(f"Relations file contains {len(all_relations)} entries, "
-                        f"unique file basenames ({len(unique_file_ids)}): {sorted(unique_file_ids)[:10]}")
-            logger.info(f"Target file names to match: {param.file_names}")
+        # 按 file_id 过滤出选中文件的 relations
+        selected_relations = []
+        # 调试：收集所有唯一的 file_id 帮助定位匹配失败原因
+        unique_file_ids = set()
+        for rel in all_relations:
+            fid = str(rel.get("file_id", ""))
+            if fid:
+                unique_file_ids.add(os.path.basename(fid))
+        logger.info(f"Relations file contains {len(all_relations)} entries, "
+                    f"unique file basenames ({len(unique_file_ids)}): {sorted(unique_file_ids)[:10]}")
+        logger.info(f"Target file names to match: {param.file_names}")
 
-            for rel in all_relations:
-                file_id = str(rel.get("file_id", ""))
-                if any(_match_file_in_relations(fn, file_id) for fn in param.file_names):
-                    selected_relations.append(rel)
+        for rel in all_relations:
+            file_id = str(rel.get("file_id", ""))
+            if any(_match_file_in_relations(fn, file_id) for fn in param.file_names):
+                selected_relations.append(rel)
 
-            if not selected_relations:
-                logger.warning(f"No matching relations found in relations file for {param.file_names}, "
-                               f"falling back to node-link subgraph merge")
-            else:
-                logger.info(f"Loaded {len(selected_relations)} relations from {relations_path} "
-                            f"for {len(param.file_names)} files")
+        if not selected_relations:
+            logger.warning(f"No matching relations found in relations file for {param.file_names}, "
+                           f"falling back to node-link subgraph merge")
+        else:
+            logger.info(f"Loaded {len(selected_relations)} relations from {relations_path} "
+                        f"for {len(param.file_names)} files")
 
-                # 使用 GraphMerger 合并
+            # 使用 GraphMerger 合并。在副本上合并，写盘走临时文件 + os.replace，
+            # 避免写一半失败时把目标图谱覆盖成半截/空文件（这正是本 PR 要修复的
+            # 数据丢失场景）。
+            target_pipeline = None
+            try:
                 target_pipeline = get_pipeline(param.target_knowledge_name)
+                if not isinstance(target_pipeline.graph, NetworkxGraph):
+                    return JSONResponse(
+                        status_code=HTTPStatus.BAD_REQUEST,
+                        content={"error": "合并图谱仅支持 NetworkX 图存储"},
+                    )
                 from mx_rag.graphrag.graph_merger import GraphMerger
-                merger = GraphMerger(target_pipeline.graph)
-                merger.merge(selected_relations, language=Lang.CH)
-                merger.save_graph(target_pipeline.graph_save_path)
 
-                # 保存合并后的子图谱文件（node-link JSON 供可视化）
-                target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
+                # 在副本上合并：失败时内存中的 pipeline.graph 保持原样，
+                # 不需要再从（可能已被写坏的）磁盘文件重载来回滚。
+                merge_base = _copy_graph_for_merge(target_pipeline.graph)
+                merger = GraphMerger(merge_base)
+                merger.merge(selected_relations, language=Lang.CH)
+                _save_graph_atomically(
+                    target_pipeline.graph_save_path,
+                    lambda path: merger.save_graph(
+                        path, target_pipeline.encrypt_fn, raise_on_error=True
+                    ),
+                    decrypt_fn=target_pipeline.decrypt_fn,
+                )
+            except Exception as e:
+                logger.exception("GraphMerger merge/save failed")
+                return JSONResponse(
+                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                    content={"error": f"GraphMerger 合并失败: {e}"},
+                )
+
+            # 落盘成功后才把内存图切换到合并结果，保证请求内看到的图与磁盘一致
+            try:
+                target_pipeline._setup_graph()
+            except Exception as e:
+                logger.exception("failed to reload target graph after merge")
+                return JSONResponse(
+                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                    content={
+                        "error": f"图谱已落盘但内存重载失败，请重启服务后重试: {e}"
+                    },
+                )
+
+            # 主图已落盘；后续快照/注册/索引重建失败时返回可区分的错误信息
+            try:
+                # 子图快照保持明文，供只读可视化接口直接读取；主图谱按配置加密
+                target_subgraph_dir = os.path.join(
+                    target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name
+                )
                 os.makedirs(target_subgraph_dir, exist_ok=True)
-                merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
+                merged_subgraph_path = os.path.join(
+                    target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json"
+                )
                 target_pipeline.graph.save(merged_subgraph_path)
                 logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
 
@@ -166,23 +275,28 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                     logger.debug(f"clear triples chunks store skipped: {e}")
                 target_pipeline._init_vector_db(batch_size=8)
                 remove_pipeline_cache(param.target_knowledge_name)
+            except Exception as e:
+                logger.exception("post-merge steps failed after target graph was saved")
+                return JSONResponse(
+                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                    content={"error": f"图谱已合并，但快照保存/索引重建失败: {e}"},
+                )
 
-                stats = {
-                    "merged_node_count": target_pipeline.graph.number_of_nodes(),
-                    "merged_edge_count": target_pipeline.graph.number_of_edges(),
-                    "source_subgraphs": len(param.file_names),
-                    "dedup_entities": 0,
-                    "source_files": param.file_names,
-                    "target_knowledge_name": param.target_knowledge_name,
-                }
-                logger.info(f"merge completed via GraphMerger: {stats}")
-                return JSONResponse(content={"message": "merge completed", "stats": stats})
+            stats = {
+                "merged_node_count": target_pipeline.graph.number_of_nodes(),
+                "merged_edge_count": target_pipeline.graph.number_of_edges(),
+                "source_subgraphs": len(param.file_names),
+                "dedup_entities": 0,
+                "source_files": param.file_names,
+                "target_knowledge_name": param.target_knowledge_name,
+            }
+            logger.info(f"merge completed via GraphMerger: {stats}")
+            return JSONResponse(content={"message": "merge completed", "stats": stats})
 
-        except Exception as e:
-            logger.error(f"GraphMerger merge failed, fallback to node-link merge: {e}")
-
-    # 方案B（降级）：从子图谱 node-link JSON 文件合并（兼容旧数据）
-    logger.info("relations file not found or merge failed, falling back to node-link merge")
+    # 方案B（降级）：从子图谱 node-link JSON 文件合并（兼容旧数据）。
+    # 只用于 relations 缺失或无匹配项；必须合并进目标现有图谱，不能从空图覆盖。
+    logger.info("relations file not found or no matching relations; "
+                "falling back to node-link merge")
     subgraph_dir = os.path.join(source_pipeline.work_dir, "subgraphs", source_pipeline.graph_name)
 
     # 加载选中的子图谱
@@ -206,7 +320,7 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                     content={"error": f"子图谱不存在: {fname}"},
                 )
         try:
-            data = read_graph_file(sub_path)
+            data = read_graph_file(sub_path, source_pipeline.decrypt_fn)
             loaded.append((fname, data))
         except Exception as e:
             return JSONResponse(
@@ -214,23 +328,57 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
                 content={"error": f"子图谱读取失败: {fname} - {e}"},
             )
 
-    # 使用 node-link 合并（降级逻辑，与原实现一致）
-    merged_graph = NetworkxGraph(is_digraph=True)
-    total_dedup = 0
-    for fname, graph_data in loaded:
-        dedup = _merge_nodelink_into_graph(merged_graph, graph_data, fname, param.alignment_strategy)
-        total_dedup += dedup
-        logger.info(f"merged subgraph {fname}: dedup={dedup}, "
-                    f"total nodes={merged_graph.number_of_nodes()}, "
-                    f"edges={merged_graph.number_of_edges()}")
-
     target_pipeline = get_pipeline(param.target_knowledge_name)
+    if not isinstance(target_pipeline.graph, NetworkxGraph):
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error": "node-link 降级合并仅支持 NetworkX 图存储"},
+        )
+
+    # 统计来源子图自身的节点/边与重复实体，避免被目标库既有内容淹没
+    source_node_ids = set()
+    source_edge_keys = set()
+    dedup_entities = 0
+    for _, graph_data in loaded:
+        for node in graph_data.get("nodes", []):
+            node_id = node.get("id")
+            if not node_id:
+                continue
+            if node_id in source_node_ids:
+                dedup_entities += 1
+            source_node_ids.add(node_id)
+        for link in graph_data.get("links", []):
+            source_edge_keys.add(
+                (link.get("source"), link.get("target"), link.get("relation"))
+            )
+
+    # 在副本上合并，避免保存失败时污染 _pipeline_cache 共享的 graph
+    target_graph = _copy_graph_for_merge(target_pipeline.graph)
+    for fname, graph_data in loaded:
+        overlap = _merge_nodelink_into_graph(
+            target_graph, graph_data, fname, param.alignment_strategy
+        )
+        logger.info(f"merged subgraph {fname}: target_overlap={overlap}, "
+                    f"total nodes={target_graph.number_of_nodes()}, "
+                    f"edges={target_graph.number_of_edges()}")
+
     try:
-        merged_graph.save(target_pipeline.graph_save_path)
-        target_subgraph_dir = os.path.join(target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name)
+        _save_graph_atomically(
+            target_pipeline.graph_save_path,
+            lambda path: target_graph.save(
+                path, target_pipeline.encrypt_fn, raise_on_error=True
+            ),
+            decrypt_fn=target_pipeline.decrypt_fn,
+        )
+        target_subgraph_dir = os.path.join(
+            target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name
+        )
         os.makedirs(target_subgraph_dir, exist_ok=True)
-        merged_subgraph_path = os.path.join(target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json")
-        merged_graph.save(merged_subgraph_path)
+        merged_subgraph_path = os.path.join(
+            target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json"
+        )
+        # 子图快照保持明文，供只读可视化接口直接读取
+        target_graph.save(merged_subgraph_path)
         logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
         try:
             ks = get_knowledge_store()
@@ -247,17 +395,19 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         target_pipeline._init_vector_db(batch_size=8)
         remove_pipeline_cache(param.target_knowledge_name)
     except Exception as e:
-        logger.error(f"save merged graph failed: {e}")
+        logger.exception("fallback merge/save failed")
         return JSONResponse(
             status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
-            content={"error": f"合并图谱保存失败: {e}"},
+            content={"error": f"合并图谱保存/索引重建失败: {e}"},
         )
 
     stats = {
-        "merged_node_count": merged_graph.number_of_nodes(),
-        "merged_edge_count": merged_graph.number_of_edges(),
+        "merged_node_count": target_graph.number_of_nodes(),
+        "merged_edge_count": target_graph.number_of_edges(),
+        "source_node_count": len(source_node_ids),
+        "source_edge_count": len(source_edge_keys),
+        "dedup_entities": dedup_entities,
         "source_subgraphs": len(loaded),
-        "dedup_entities": total_dedup,
         "source_files": param.file_names,
         "target_knowledge_name": param.target_knowledge_name,
     }

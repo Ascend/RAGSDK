@@ -564,7 +564,28 @@ def get_model_max_input_length(config):
     return max_input_length
 
 
-def write_to_json(file_path: str, data: Union[dict, list], encrypt_fn: Callable = None):
+def write_to_json(
+    file_path: str,
+    data: Union[dict, list],
+    encrypt_fn: Callable = None,
+    raise_on_error: bool = False,
+):
+    """把数据序列化写入 JSON 文件。
+
+    Args:
+        file_path: 目标路径。
+        data: 待序列化数据。
+        encrypt_fn: 可选的加密回调。
+        raise_on_error: 为 True 时把写入失败向上抛出。
+
+    历史行为是把所有异常吞掉只记日志，调用方无法感知写入失败。该行为
+    对已有的“尽力而为”调用方（relations/concepts/synset 等）保持不变，
+    但需要原子写盘语义的调用方（图谱保存）必须传 ``raise_on_error=True``，
+    否则一次部分写入会用半截文件覆盖掉有效数据。
+
+    Raises:
+        Exception: 仅当 ``raise_on_error=True`` 时重新抛出原始异常。
+    """
     FileCheck.check_input_path_valid(file_path, check_blacklist=True)
     FileCheck.check_filename_valid(file_path)
     W_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
@@ -576,12 +597,18 @@ def write_to_json(file_path: str, data: Union[dict, list], encrypt_fn: Callable 
                 f.write(data)
             else:
                 json.dump(data, f, ensure_ascii=False, indent=2)
-    except (TypeError, ValueError, JSONDecodeError):
+    except (TypeError, ValueError, JSONDecodeError) as e:
         logger.error(f"Error saving JSON data to {file_path}, invalid json format.")
+        if raise_on_error:
+            raise
     except (OSError, IOError) as e:
         logger.error(f"Error saving graph to {file_path}: {e}")
+        if raise_on_error:
+            raise
     except Exception as e:
         logger.error(f"Error saving JSON data to {file_path}: {e}")
+        if raise_on_error:
+            raise
 
 
 def read_graph_file(file_path: str, decrypt_fn: Callable = None):

@@ -47,12 +47,19 @@ class NetworkxGraph(GraphStore):
         if path:
             self._load_graph(path, decrypt_fn)
 
-    def save(self, output_path: str, encrypt_fn: Callable = None):
+    def save(self, output_path: str, encrypt_fn: Callable = None, raise_on_error: bool = False):
         """
         Save the graph to a file.
+
+        Args:
+            output_path: 目标路径。
+            encrypt_fn: 可选的加密回调。
+            raise_on_error: 为 True 时把写入失败向上抛出。需要原子写盘语义的
+                调用方（如合并后的主图保存）必须开启，否则部分写入会以半截
+                文件覆盖现有图谱。
         """
         data = nx.node_link_data(self.graph)
-        write_to_json(output_path, data, encrypt_fn)
+        write_to_json(output_path, data, encrypt_fn, raise_on_error=raise_on_error)
         logger.info(f"Graph saved to: {output_path}")
 
     def add_node(self, node: str, **attrs: Any) -> None:
