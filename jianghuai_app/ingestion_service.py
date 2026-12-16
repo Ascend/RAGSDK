@@ -84,6 +84,53 @@ def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
     return new_texts, new_meta
 
 
+def _graph_build_warning(graph_metrics: dict, remaining_failed: int,
+                         retry_metrics: Optional[dict] = None) -> Optional[str]:
+    """把「图谱构建成功但关系抽取不完整」翻译成可读告警，无异常时返回 None。
+
+    文本向量入库和图谱构建是两个阶段：关系抽取因 LLM 输出被 max_tokens 截断、
+    抽取 Prompt 或模型服务异常而失败时，向量仍已写入、文档也已在知识库登记，
+    因此不把整个入库标记为失败，而是返回告警供调用方展示，避免出现
+    「入库成功」但图谱检索永远 0 召回或图谱不完整的静默故障。
+    """
+    graph_metrics = graph_metrics or {}
+    input_chunks = int(graph_metrics.get("input_chunk_count") or 0)
+    if input_chunks <= 0:
+        return None
+    truncated = 0
+    for metrics in (graph_metrics, retry_metrics):
+        extraction = (metrics or {}).get("relation_extraction") or {}
+        truncated += int(extraction.get("primary_llm_truncated_responses") or 0)
+    truncated_hint = f"，其中 {truncated} 次 LLM 调用因 max_tokens 截断" if truncated else ""
+    if remaining_failed >= input_chunks:
+        return (
+            f"知识图谱关系抽取全部失败（{remaining_failed}/{input_chunks} 个片段）{truncated_hint}；"
+            "文本向量已入库，但图谱检索将无结果；请增大 LLM max_tokens"
+            "（推理模型建议不小于 8192）后重新入库"
+        )
+    # 重试轮次存在时，final_graph_edge_count 反映的是重试后的图谱状态，
+    # 应优先使用；重试指标缺该字段时才回退首轮。
+    final_edge_count = None
+    for metrics in (retry_metrics, graph_metrics):
+        if metrics is not None and "final_graph_edge_count" in metrics:
+            final_edge_count = int(metrics.get("final_graph_edge_count") or 0)
+            break
+    if final_edge_count is not None and final_edge_count == 0:
+        return (
+            f"知识图谱未抽取到任何关系（{input_chunks} 个片段，0 条边）{truncated_hint}；"
+            "图谱检索将无召回；请检查 LLM max_tokens、抽取 Prompt 与模型服务是否正常"
+        )
+    if remaining_failed > 0:
+        succeeded = input_chunks - remaining_failed
+        return (
+            f"知识图谱关系抽取部分失败（{remaining_failed}/{input_chunks} 个片段，"
+            f"成功 {succeeded} 个）{truncated_hint}；"
+            "图谱已构建但不完整，可能影响检索召回；请检查 LLM max_tokens、"
+            "抽取 Prompt 与模型服务，必要时重新入库"
+        )
+    return None
+
+
 # build_graph 会使用共享 pipeline 状态，所有入库入口共用同一把锁。
 _ingest_lock = asyncio.Lock()
 
@@ -272,6 +319,14 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 )
                 metrics["retry_graph_build"] = retry_graph_metrics
             metrics["remaining_failed_chunk_count"] = len(failed_docs)
+            graph_warning = _graph_build_warning(
+                metrics.get("graph_build") or {},
+                metrics["remaining_failed_chunk_count"],
+                metrics.get("retry_graph_build"),
+            )
+            if graph_warning:
+                metrics["graph_warning"] = graph_warning
+                logger.warning(f"[{filename}] {graph_warning}")
 
             # 仅独立上传图片和视频建立视觉索引。它是文本/图谱入库后的附加步骤；
             # 失败必须反馈，但不能把已经成功的文本入库误报为全部失败。
@@ -339,16 +394,28 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             metrics["ingest_total_seconds"] = round(time.perf_counter() - ingest_started, 3)
             logger.info("[PERF] ingest file={} knowledge={} metrics={}", filename, knowledge_name, metrics)
             visual_warning = bool(metrics.get("visual_index_error"))
+            graph_warning = str(metrics.get("graph_warning") or "")
+            if visual_warning or graph_warning:
+                warning_summary = "，".join(
+                    part for part in (
+                        "视觉索引未完成" if visual_warning else "",
+                        "图谱构建不完整" if graph_warning else "",
+                    ) if part
+                )
+                progress_message = f"文本入库完成（{warning_summary}）：{filename}"
+            else:
+                progress_message = f"入库完成：{filename}"
             _progress_file_done(
                 progress_id,
                 filename=filename,
                 success=True,
-                message=(f"文本入库完成，视觉索引未完成：{filename}" if visual_warning
-                         else f"入库完成：{filename}"),
+                message=progress_message,
             )
             info = f"upload file:{filename} successfully"
             if visual_warning:
                 info += "；文本已入库，但媒体视觉索引未完成，需检查失败原因并在修复后回填"
+            if graph_warning:
+                info += f"；警告：{graph_warning}"
             return {
                 "file": filename,
                 "info": info,

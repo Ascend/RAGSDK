@@ -27,7 +27,7 @@ from unittest.mock import patch, Mock, MagicMock
 from loguru import logger
 from urllib3 import HTTPResponse
 
-from mx_rag.llm import Text2TextLLM
+from mx_rag.llm import LLMResponseTruncatedError, Text2TextLLM
 from mx_rag.llm.llm_parameter import LLMParameterConfig
 from mx_rag.utils import ClientParam
 
@@ -109,7 +109,7 @@ class TestMindieLLM(unittest.TestCase):
                     "Content-Length": 200
                 }, 200))):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             data = llm_model.chat(
                 query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
                 sys_messages=[],
@@ -125,11 +125,29 @@ class TestMindieLLM(unittest.TestCase):
                     "Content-Length": 200
                 }, 200))):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
+            with self.assertRaises(LLMResponseTruncatedError) as ctx:
+                llm_model.chat(
+                    query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
+                    sys_messages=[],
+                    llm_config=LLMParameterConfig(max_tokens=1024),
+                    raise_on_truncation=True,
+                )
+            self.assertIn("max_tokens=1024", str(ctx.exception))
+            # 普通问答不抛异常，保留既有 "......" 尾部标记供调用方识别截断。
             data = llm_model.chat(
                 query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
                 sys_messages=[],
-                llm_config=LLMParameterConfig(max_tokens=1024)
+                llm_config=LLMParameterConfig(max_tokens=1024),
+            )
+            self.assertEqual(data, CONTENT + "......")
+            # response_format 不再隐式触发截断异常：只有显式 raise_on_truncation
+            # 才抛错，结构化调用方需自行开启该开关。
+            data = llm_model.chat(
+                query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
+                sys_messages=[],
+                llm_config=LLMParameterConfig(max_tokens=1024),
+                response_format={"type": "json_object"},
             )
             self.assertEqual(data, CONTENT + "......")
         RESPONSE['choices'][0]['finish_reason'] = "stop"
@@ -141,7 +159,7 @@ class TestMindieLLM(unittest.TestCase):
                     "Content-Length": 200
                 }, status=200))):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             data = llm_model.chat(
                 query="程婴、公孙杵臼是____中的人物。\nA. 《赵氏孤儿》\nB. 《杀狗记》\nC. 《墙头马上》\nD. 《岳阳楼》",
                 sys_messages=[],
@@ -164,7 +182,7 @@ class TestMindieLLM(unittest.TestCase):
 
         with patch("urllib3.PoolManager.request", return_value=mock_response):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             stream_data = llm_model.chat_streamly(
                 query="test query",
                 sys_messages=[],
@@ -180,22 +198,36 @@ class TestMindieLLM(unittest.TestCase):
         mock_response.status = 200
         mock_response.headers = {"Content-Type": "text/event-stream"}
 
-        # 模拟stream方法，逐步返回数据块
+        # 模拟stream方法：前两个增量正常，最后一块 finish_reason=length 表示被截断
+        length_block = (
+            b"data: {\"id\":\"99\",\"object\":\"chat.completion\",\"created\":1716561049,"
+            b"\"model\":\"llama2-7b-hf\",\"choices\":[{\"index\":0,\"delta\":{},"
+            b"\"finish_reason\":\"length\"}],\"usage\":{}}\n"
+        )
+
         def mock_stream(chunk_size):
-            for block in self.data_blocks:
+            for block in self.data_blocks[:2] + [length_block]:
                 yield block
 
         mock_response.stream = mock_stream
 
         with patch("urllib3.PoolManager.request", return_value=mock_response):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             stream_data = llm_model.chat_streamly(
-                query="test query"
+                query="test query",
+                raise_on_truncation=True,
             )
-            expected_output = ["Hello", "Hello World", "Hello World......"]
-            for i, data in enumerate(stream_data):
-                self.assertEqual(data, expected_output[i])
+            # 前两个增量正常产出，显式开启开关时在 finish_reason=length 处抛错。
+            self.assertEqual(next(stream_data), "Hello")
+            self.assertEqual(next(stream_data), "Hello World")
+            with self.assertRaises(LLMResponseTruncatedError) as ctx:
+                next(stream_data)
+            self.assertIn("max_tokens", str(ctx.exception))
+
+            # 默认路径保留既有尾部标记，避免普通问答的截断结果无法识别。
+            stream_data = llm_model.chat_streamly(query="test query")
+            self.assertEqual(list(stream_data), ["Hello", "Hello World", "Hello World......"])
 
     def test_chat_stream_json_error(self):
         # 模拟失败的流式响应
@@ -217,7 +249,7 @@ class TestMindieLLM(unittest.TestCase):
 
         with patch("urllib3.PoolManager.request", return_value=mock_response):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             stream_data = llm_model.chat_streamly(
                 query="test query",
                 sys_messages=[],
@@ -233,7 +265,7 @@ class TestMindieLLM(unittest.TestCase):
             "Content-Length": 200
         }, 404))):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             data = llm_model.chat(query="你好", sys_messages=[], llm_config=LLMParameterConfig(max_tokens=1024))
             self.assertEqual(data, "")
 
@@ -242,7 +274,7 @@ class TestMindieLLM(unittest.TestCase):
             "Content-Type": "text/event-stream",
         }, 404))):
             llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="http://test:8888",
-                                     client_param=ClientParam(use_http=True))
+                                     token="test-token", client_param=ClientParam(use_http=True))
             stream_data = llm_model.chat_streamly(query="你好", sys_messages=[],
                                                   llm_config=LLMParameterConfig(max_tokens=1024))
             data = False
@@ -253,7 +285,7 @@ class TestMindieLLM(unittest.TestCase):
     def test_chat_param_max_tokens(self):
         error = False
         llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+                                 token="test-token", client_param=ClientParam(use_http=True))
         try:
             llm_model.chat(query="你好", llm_config=LLMParameterConfig(max_tokens=0))
         except ValueError:
@@ -263,7 +295,7 @@ class TestMindieLLM(unittest.TestCase):
     def test_chat_param_history(self):
         error = False
         llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+                                 token="test-token", client_param=ClientParam(use_http=True))
         sys_messages = [{"role": "users", "content": "test"}] * 101
         try:
             llm_model.chat(query="你好", sys_messages=sys_messages)
@@ -274,7 +306,7 @@ class TestMindieLLM(unittest.TestCase):
     def test_chat_param_history_2(self):
         error = False
         llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+                                 token="test-token", client_param=ClientParam(use_http=True))
         sys_messages = [{"role": "users", "content": "test", "111": "1"}]
         try:
             llm_model.chat(query="你好", sys_messages=sys_messages)
@@ -285,7 +317,7 @@ class TestMindieLLM(unittest.TestCase):
     def test_chat_param_history_3(self):
         error = False
         llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+                                 token="test-token", client_param=ClientParam(use_http=True))
         sys_messages = [{"role": "user", "contentcontentcontentcontent": "test", "111": "1"}]
         try:
             llm_model.chat(query="你好", sys_messages=sys_messages)
@@ -296,7 +328,7 @@ class TestMindieLLM(unittest.TestCase):
     def test_chat_param_presence_penalty(self):
         error = False
         llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+                                 token="test-token", client_param=ClientParam(use_http=True))
         try:
             llm_model.chat(query="你好", llm_config=LLMParameterConfig(presence_penalty=-5.0))
         except ValueError:
@@ -306,7 +338,7 @@ class TestMindieLLM(unittest.TestCase):
     def test_chat_param_presence_penalty_2(self):
         error = False
         llm_model = Text2TextLLM(model_name="llama2-7b-hf", base_url="https://test:8888",
-                                 client_param=ClientParam(use_http=True))
+                                 token="test-token", client_param=ClientParam(use_http=True))
         try:
             llm_model.chat(query="你好", llm_config=LLMParameterConfig(presence_penalty=-5.0))
         except ValueError:

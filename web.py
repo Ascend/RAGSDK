@@ -1545,17 +1545,24 @@ def _summarize_confirm_response(resp, error: Optional[str]) -> tuple:
     task_running = data.get("task_status") == "running"
     fail_details = [d for d in details if d.get("error_info")]
     partial = [d for d in details if not d.get("error_info")
-               and (d.get("metrics") or {}).get("visual_index_error")]
+               and ((d.get("metrics") or {}).get("visual_index_error")
+                    or (d.get("metrics") or {}).get("graph_warning"))]
     success_count = len(details) - len(fail_details) - len(partial)
     msg = f"入库完成：{success_count}/{len(details)} 个文件成功"
     if fail_details:
         msg += "；失败：" + "；".join(
             f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
         )
-    if partial:
+    visual_partial = [d for d in partial if (d.get("metrics") or {}).get("visual_index_error")]
+    graph_partial = [d for d in partial if (d.get("metrics") or {}).get("graph_warning")]
+    if visual_partial:
         msg += "；文本已入库，视觉索引未完成：" + "；".join(
-            f"{d.get('file', '')}（{d['metrics']['visual_index_error']}）" for d in partial
+            f"{d.get('file', '')}（{d['metrics']['visual_index_error']}）" for d in visual_partial
         ) + "。修复后可回填视觉索引。"
+    if graph_partial:
+        msg += "；文本已入库，但图谱构建不完整：" + "；".join(
+            f"{d.get('file', '')}（{d['metrics']['graph_warning']}）" for d in graph_partial
+        ) + "。请按告警提示处理。"
     status = "error" if fail_details else "warning" if partial else "complete"
     return status, msg, details, remaining, task_running
 

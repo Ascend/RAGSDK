@@ -19,11 +19,12 @@ See the Mulan PSL v2 for more details.
 """
 
 
-__all__ = ["Text2TextLLM", "Img2ImgMultiModel", "Text2ImgMultiModel", "LLMParameterConfig", "Img2TextLLM", "AudioTextLLM"]
+__all__ = ["Text2TextLLM", "LLMResponseTruncatedError", "Img2ImgMultiModel", "Text2ImgMultiModel",
+           "LLMParameterConfig", "Img2TextLLM", "AudioTextLLM"]
 
 from .audio_text import AudioTextLLM
 from .img2img import Img2ImgMultiModel
 from .img2text import Img2TextLLM
 from .llm_parameter import LLMParameterConfig
 from .text2img import Text2ImgMultiModel
-from .text2text import Text2TextLLM
+from .text2text import LLMResponseTruncatedError, Text2TextLLM
