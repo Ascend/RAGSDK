@@ -195,6 +195,7 @@ __all__ = [
 | `merge_type` | `merge_type` | `replace` / `append` | `replace` |
 | `image_parser` | `image_parser` | `mineru` / `vlm` | `mineru` |
 | `prompt_path` / `vlm_result_name` / `device` / `timeout` | 同名 | 字符串/路径/整数 | `None` / `tmp` / `npu:0` / `300` |
+| `max_wait` | `max_wait` | 整数 `1～86400`（MinerU 任务级总超时；单次 `timeout` 不约束任务总时长） | `1800` |
 
 **契约守护**：SDK 自测中对 `dataclasses.fields(MultimodalConfig)` 与 ConfigManager 校验器字段集合做差集断言，字段增删即触发失败，从测试侧守住映射一致性。
 

@@ -37,6 +37,10 @@ from mx_rag.utils.mineru_results import MineruResultStore
 
 
 class DocumentParser:
+    # 单次 result_queue.get 的轮询秒数：超时后重新校验队列与 worker 存活状态，
+    # 而不是直接判定整批失败（同一 worker 可能还在处理排队中的后续文件）。
+    _QUEUE_POLL_SECONDS = 5.0
+
     def __init__(self, config: MultimodalConfig):
         self._config = config
         self._batch_size = config.batch_size
@@ -128,6 +132,9 @@ class DocumentParser:
             logger.debug("Task {} submitted for {} on {}", task_id, input_file, server)
 
             # Step 2: poll GET /tasks/{task_id} until completed or failed
+            # 任务级 deadline：单次 HTTP timeout 无法约束"任务一直 running"，
+            # 没有该上限时轮询循环永不退出。
+            poll_deadline = time.monotonic() + self._config.max_wait
             last_status = None
             while True:
                 resp = requests.get(
@@ -146,6 +153,16 @@ class DocumentParser:
                     error = task_status.get("error", "unknown error")
                     logger.error("Task {} failed for {}: {}", task_id, input_file, error)
                     result["error"] = str(error)
+                    return result
+                if time.monotonic() > poll_deadline:
+                    result["error"] = (
+                        f"MinerU task {task_id} timed out after {self._config.max_wait}s "
+                        f"(last_status={last_status})"
+                    )
+                    logger.error(
+                        "MinerU task timeout: input={}, server={}, task_id={}, elapsed={:.2f}s, last_status={}",
+                        input_file, server, task_id, time.time() - start_time, last_status,
+                    )
                     return result
                 time.sleep(2)
 
@@ -277,12 +294,60 @@ class DocumentParser:
                             executor.submit(self._server_inference, server, work_queue, pbar, progress_lock, result_queue)
                         )
                 completed = 0
+                received = set()
                 while completed < len(inputs):
-                    result = result_queue.get()
+                    try:
+                        result = result_queue.get(timeout=self._QUEUE_POLL_SECONDS)
+                    except queue.Empty:
+                        # worker 的 put 发生在 _server_inference 返回之前，因此
+                        # "所有 future 完成"是"不会再有新结果"的充要条件。必须先
+                        # 确认这一点再排空队列，否则会在 get 超时与投递之间误判。
+                        if not all(future.done() for future in futures):
+                            continue
+                        # 全部 worker 已结束，此后的 put 不可能再发生，队列快照即终态
+                        while True:
+                            try:
+                                item = result_queue.get_nowait()
+                            except queue.Empty:
+                                break
+                            completed += 1
+                            received.add(item.get("input_file"))
+                            yield item
+                        if completed >= len(inputs):
+                            break
+                        # 仍有文件从未投递结果：说明某个 worker 在 _parse_one_file
+                        # 之外异常终止，必须补 error 结果并退出，否则
+                        # while completed < len(inputs) 永不收敛。
+                        missing = [
+                            item for item in inputs
+                            if item not in received
+                        ]
+                        logger.error(
+                            "MinerU batch stalled: {}/{} results received, marking {} file(s) as failed",
+                            completed, len(inputs), len(missing),
+                        )
+                        for item in missing:
+                            completed += 1
+                            yield {
+                                "input_file": item,
+                                "server": "",
+                                "task_id": "",
+                                "md_file": "",
+                                "output_dir": "",
+                                "error": "MinerU worker terminated before returning a result",
+                                "zip_file": "",
+                                "zip_record_id": "",
+                            }
+                        break
                     completed += 1
+                    received.add(result.get("input_file"))
                     yield result
                 for future in futures:
-                    future.result()
+                    # worker 内部异常已在 result 上体现为 error；这里只回收异常，
+                    # 避免 future.result() 二次抛出掩盖已产出的失败结果。
+                    exc = future.exception()
+                    if exc is not None:
+                        logger.warning("MinerU worker exited with exception: {}", exc)
 
     @staticmethod
     def _batch_generator(lst, batch_size: int):

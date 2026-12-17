@@ -2617,6 +2617,14 @@ with st.sidebar:
         with c6:
             vlm_temp = st.number_input("temperature", 0.0, 2.0, value=float(mm.get("vlm_temperature", 0.1)), key=f"vlm_temp_{_cfg_ver}")
         vlm_to = st.number_input("timeout(秒)", 1, 7200, value=int(mm.get("vlm_timeout", 300)), key=f"vlm_to_{_cfg_ver}")
+        # MinerU 任务级总超时：与单次 HTTP timeout 不同，它约束整个解析任务的
+        # 时长。大 PDF（上限 100MB）逐页 OCR 可能十几分钟以上，需人工可调。
+        mineru_max_wait = st.number_input(
+            "MinerU 任务总超时(秒)", 1, 86400,
+            value=int(min(max(int(mm.get("max_wait", 1800)), 1), 86400)),
+            key=f"mineru_max_wait_{_cfg_ver}",
+            help="单个文件从提交到结果下载的总时长上限；超时标记该文件失败。与长视频的 max_wait_sec 同口径。",
+        )
         vlm_token = st.text_input("Token（留空不携带鉴权头）", type="password",
                                   value=mm.get("vlm_token", ""), key=f"vlm_token_{_cfg_ver}")
         if st.button("测试后端连接", key="test_vlm", use_container_width=True):
@@ -2641,6 +2649,7 @@ with st.sidebar:
                     "vlm_model_name": vlm_model,
                     "vlm_token": vlm_token,
                     "vlm_max_tokens": vlm_mt, "vlm_temperature": vlm_temp, "vlm_timeout": vlm_to,
+                    "max_wait": int(mineru_max_wait),
                 }
                 resp = request("POST", "/update_config", json={"section": "multimodal", "data": data}, timeout=30)
                 if resp and resp.status_code < 300:
@@ -2655,6 +2664,9 @@ with st.sidebar:
                 request("POST", "/reset_config", params={"section": "multimodal"}, timeout=30)
                 st.session_state.pop("mm_config", None)
                 st.session_state.pop("mm_parser_servers", None)
+                # 面板内 number_input 键需显式清理，否则重置后仍回显旧值
+                for _k in ("mineru_max_wait", "vlm_mt", "vlm_temp", "vlm_to"):
+                    st.session_state.pop(f"{_k}_{_cfg_ver}", None)
                 st.session_state.pop("_init_config", None)
                 st.rerun()
 
