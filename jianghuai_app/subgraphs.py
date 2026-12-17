@@ -3,7 +3,7 @@
 import os
 import re
 from collections import defaultdict
-from typing import List
+from typing import Dict, List, NamedTuple
 
 from loguru import logger
 
@@ -11,11 +11,67 @@ from mx_rag.utils.common import read_graph_file
 
 
 def _safe_filename(file_id: str) -> str:
-    """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。"""
+    """将文件路径/名称转换为安全的文件名（去除路径分隔符与特殊字符）。
+
+    注意这是多对一映射：'a b.md' 与 'a_b.md' 都会得到 'a_b_md'。因此任何
+    依赖它的反查都必须用 _resolve_safe_name() 确认唯一性，不能假定安全名
+    与原始文件名一一对应。
+    """
     base = os.path.basename(file_id)
     name, ext = os.path.splitext(base)
     safe = re.sub(r'[^\w\-]', '_', f"{name}{ext}")
     return safe
+
+
+def _original_names_by_safe(pipeline) -> Dict[str, List[str]]:
+    """从主图 file_id 建立 safe 名 → 原始文件名列表的索引。
+
+    子图谱目录里的文件名是 safe 名，已经丢失了原始信息（'a b.md' 与
+    'a_b.md' 在磁盘上就是同一个文件）。主图的 file_id 属性保留原始文件名，
+    是唯一能反推的权威来源。
+    """
+    index: Dict[str, List[str]] = {}
+    try:
+        for _node_name, node_data in pipeline.graph.get_nodes():
+            for fid in str(node_data.get("file_id", "")).split(","):
+                fid = fid.strip()
+                if not fid:
+                    continue
+                basename = os.path.basename(fid)
+                safe = _safe_filename(basename)
+                names = index.setdefault(safe, [])
+                if basename not in names:
+                    names.append(basename)
+    except Exception as e:
+        logger.warning(f"failed to build safe-name index from graph: {e}")
+    return index
+
+
+class SafeNameResolution(NamedTuple):
+    names: List[str]
+    ambiguous: bool
+
+
+def _resolve_safe_name(pipeline, name: str) -> SafeNameResolution:
+    """把一个可能是 safe 名的标识解析为原始文件名。
+
+    Returns:
+        SafeNameResolution(names, ambiguous)
+        names 为空表示主图里找不到对应文件；长度 >1 表示该 safe 名同时对应
+        多个原始文件（如 'a b.md' 与 'a_b.md'），此时不能安全地执行删除。
+    """
+    basename = os.path.basename(str(name or "").strip())
+    if not basename:
+        return SafeNameResolution([], False)
+
+    index = _original_names_by_safe(pipeline)
+    # 输入本身是原始文件名（带扩展名且能在索引里命中自己）
+    exact = [n for names in index.values() for n in names if n == basename]
+    if exact:
+        return SafeNameResolution([basename], False)
+
+    names = index.get(_safe_filename(basename)) or []
+    return SafeNameResolution(list(names), len(names) > 1)
 
 
 def _match_file_in_relations(file_name: str, file_id: str) -> bool:
@@ -23,34 +79,39 @@ def _match_file_in_relations(file_name: str, file_id: str) -> bool:
 
     由于 _safe_filename 会将 '.md' 转为 '_md' 等变换，子图谱列表返回的文件名（如
     '人形机器人_md'）与 relations 中原始的 file_id（如 '人形机器人.md'）存在差异。
-    此函数同时尝试多种匹配策略：
-      1. 精确 basename 匹配
-      2. 对 file_id 的 basename 做 _safe_filename 变换后匹配
-      3. 对 file_name 做反向猜测（_ → .）后匹配
-      4. file_name 作为子串包含在 file_id 中
-      5. 同时做 safe 变换后比较（双向标准化兜底）
+    此函数只做精确匹配，避免 'a.md' 命中 'data.md' 这类子串误匹配：
+      1. basename 精确匹配
+      2. 输入是 safe 名（无扩展名）时，与 file_id 的 safe 版本或反向 _→. 结果精确匹配
+      3. file_id 是 safe 名（无扩展名）时，与输入的 safe 版本精确匹配
+
+    两个原始文件名之间只允许 basename 精确相等，避免 'a b.md' 与 'a_b.md'
+    被 safe 归一到同一值而误判为同一文件。
     """
     file_basename = os.path.basename(file_id)
-    fn_safe = _safe_filename(file_name)
-    fid_safe = _safe_filename(file_id)
-    # 策略1：精确匹配
-    if file_name == file_basename:
+    name_basename = os.path.basename(file_name)
+    # 策略1：basename 精确匹配
+    if name_basename == file_basename:
         return True
-    # 策略2：file_id basename 的 safe 版本与 file_name 匹配
-    if fid_safe == file_name:
-        return True
-    # 策略3：file_name 尝试反向还原（最后一个 _ 替换为 .）
-    if "_" in file_name:
-        parts = file_name.rsplit("_", 1)
-        restored = parts[0] + "." + parts[1]
-        if restored == file_basename:
+
+    name_has_ext = "." in name_basename
+    file_has_ext = "." in file_basename
+
+    # 策略2：输入是 safe 名（无扩展名），file_id 是原始名
+    if not name_has_ext:
+        if _safe_filename(file_basename) == name_basename:
             return True
-    # 策略4：file_name 作为子串包含在 file_id 中（宽松兜底）
-    if file_name in file_id or file_basename.replace(".", "_") == file_name:
-        return True
-    # 策略5：双方都做 safe 变换后比较（处理中文编码/特殊字符差异）
-    if fn_safe == fid_safe:
-        return True
+        if "_" in name_basename:
+            parts = name_basename.rsplit("_", 1)
+            restored = parts[0] + "." + parts[1]
+            if restored == file_basename:
+                return True
+        return False
+
+    # 策略3：输入是原始名，file_id 是 safe 名（无扩展名）
+    if not file_has_ext:
+        return _safe_filename(name_basename) == file_basename
+
+    # 两边都是原始文件名：只允许精确 basename，禁止 safe 归一化跨文件误匹配
     return False
 
 
@@ -106,6 +167,7 @@ def _remove_file_from_merged_graph(pipeline, file_name: str):
         (removed_nodes, removed_edges)
     """
     removed_edges = 0
+    changed = False
     # 1. 边：从 file_id 串中摘除目标；摘空则删边
     for u, v, data in pipeline.graph.get_edges():
         fid_val = str(data.get("file_id", ""))
@@ -115,6 +177,7 @@ def _remove_file_from_merged_graph(pipeline, file_name: str):
         remaining = [f for f in fid_parts if not _match_file_in_relations(file_name, f)]
         if len(remaining) == len(fid_parts):
             continue  # 与该文件无关
+        changed = True
         if not remaining:
             pipeline.graph.remove_edge(u, v)
             removed_edges += 1
@@ -132,6 +195,7 @@ def _remove_file_from_merged_graph(pipeline, file_name: str):
         remaining = [f for f in fid_parts if not _match_file_in_relations(file_name, f)]
         if len(remaining) == len(fid_parts):
             continue  # 与该文件无关
+        changed = True
         if not remaining:
             nodes_to_remove.append(str(node))
         else:
@@ -146,32 +210,58 @@ def _remove_file_from_merged_graph(pipeline, file_name: str):
         except Exception as e:
             logger.warning(f"Failed to remove node '{node}': {e}")
 
+    if not changed:
+        return removed_nodes, removed_edges, False
+
     # 3. 清理悬挂边（端点已被删除的残留边，避免图结构损坏）
     for u, v, _data in list(pipeline.graph.get_edges()):
         if not pipeline.graph.has_node(u) or not pipeline.graph.has_node(v):
             try:
                 pipeline.graph.remove_edge(u, v)
                 removed_edges += 1
+                changed = True
             except Exception:
                 pass
 
-    # 4. 清理删除边后产生的孤立节点（无入度出度）
-    for node, _data in list(pipeline.graph.get_nodes()):
+    # 4. 清理删除边后产生的孤立节点：若节点的 file_id 仍被其它节点/边引用，
+    #    则保留（共享节点）；仅当节点没有任何归属，或所有 file_id 都只在
+    #    该节点自身出现时删除，避免历史悬挂节点永久累积。
+    file_counts = defaultdict(int)
+    for _node, node_data in pipeline.graph.get_nodes():
+        for fid in {f.strip() for f in str(node_data.get("file_id", "")).split(",") if f.strip()}:
+            file_counts[fid] += 1
+    for _u, _v, edge_data in pipeline.graph.get_edges():
+        for fid in {f.strip() for f in str(edge_data.get("file_id", "")).split(",") if f.strip()}:
+            file_counts[fid] += 1
+
+    for node, data in list(pipeline.graph.get_nodes()):
         try:
-            if pipeline.graph.in_degree(node) == 0 and pipeline.graph.out_degree(node) == 0:
-                pipeline.graph.remove_node(node)
-                removed_nodes += 1
+            if pipeline.graph.in_degree(node) != 0 or pipeline.graph.out_degree(node) != 0:
+                continue
+            parts = {f.strip() for f in str(data.get("file_id", "")).split(",") if f.strip()}
+            if any(file_counts[fid] > 1 for fid in parts):
+                continue
+            pipeline.graph.remove_node(node)
+            removed_nodes += 1
+            changed = True
         except Exception as e:
             logger.warning(f"Failed to remove orphan node '{node}': {e}")
 
     logger.info(f"Removed {removed_nodes} nodes / {removed_edges} edges for file: {file_name} "
                 f"(merged graph partial removal)")
-    return removed_nodes, removed_edges
+    return removed_nodes, removed_edges, changed
 
 
-def _load_subgraphs_from_directory(subgraph_dir: str) -> List[dict]:
-    """从子图谱目录读取文件列表及节点、边数量。"""
+def _load_subgraphs_from_directory(subgraph_dir: str, safe_index: Dict[str, List[str]] | None = None) -> List[dict]:
+    """从子图谱目录读取文件列表及节点、边数量。
+
+    磁盘上的文件名是 safe 名，同一个 safe 名可能对应多个原始文件
+    （'a b.md' 与 'a_b.md' 都是 'a_b_md'）。安全名本身无法区分这两者，
+    因此额外返回 resolved_names / ambiguous，调用方必须检查 ambiguous 再
+    执行删除类操作，否则会误伤同名的另一个文件。
+    """
     subgraphs = []
+    index = safe_index or {}
     if os.path.isdir(subgraph_dir):
         for fname in sorted(os.listdir(subgraph_dir)):
             if not fname.endswith("_subgraph.json"):
@@ -185,8 +275,12 @@ def _load_subgraphs_from_directory(subgraph_dir: str) -> List[dict]:
             except Exception:
                 node_count = 0
                 edge_count = 0
+            resolved = index.get(orig_name) or []
             subgraphs.append({
-                "file_name": orig_name,
+                "file_name": resolved[0] if len(resolved) == 1 else orig_name,
+                "safe_name": orig_name,
+                "resolved_names": list(resolved),
+                "ambiguous": len(resolved) > 1,
                 "node_count": node_count,
                 "edge_count": edge_count,
             })
