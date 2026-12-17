@@ -5288,14 +5288,34 @@ with tab_manage:
             st.markdown("#### 可选子图谱")
             st.caption(f"共 {len(sg_list)} 个子图谱，勾选需要合并的子图谱（至少 2 个），可点击「查看」预览")
             for sg in sg_list:
+                sg_fname = sg['file_name']
+                # ambiguous=True 表示磁盘上的这个 safe 名同时对应多个原始文件
+                # （如 'a b.md' 与 'a_b.md' 都归一为 'a_b_md'）。这种条目无法
+                # 通过文件名区分来源，删除会被后端拒绝（400），因此在 UI 上
+                # 直接标出候选原始文件名，不让用户踩到无解的报错。
+                sg_ambiguous = bool(sg.get("ambiguous"))
                 col_s1, col_s2 = st.columns([3, 1])
                 with col_s1:
-                    checked = st.checkbox(
-                        f"{sg['file_name']}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
-                        key=f"sg_{sg['file_name']}"
-                    )
+                    if sg_ambiguous:
+                        candidates = " / ".join(sg.get("resolved_names") or []) or "未知"
+                        checked = st.checkbox(
+                            f"⚠️ {sg_fname}  ({sg.get('node_count', 0)}节点/"
+                            f"{sg.get('edge_count', 0)}边) — 对应多个原始文件，不可删除",
+                            key=f"sg_{sg_fname}",
+                            disabled=True,
+                            help=(
+                                "该子图谱文件由多个原始文件归一到同一个安全名后共用，"
+                                f"无法区分来源：{candidates}。\n"
+                                "合并可视作这些文件的合集，但无法单独删除其中某一个。"
+                            ),
+                        )
+                        st.caption(f"　　对应原始文件：{candidates}")
+                    else:
+                        checked = st.checkbox(
+                            f"{sg_fname}  ({sg.get('node_count', 0)}节点/{sg.get('edge_count', 0)}边)",
+                            key=f"sg_{sg_fname}",
+                        )
                 with col_s2:
-                    sg_fname = sg['file_name']
                     view_key = f"view_sg_{sg_fname}"
                     is_viewing = view_key in st.session_state
                     btn_label = '收起' if is_viewing else '查看'
@@ -5452,7 +5472,35 @@ with tab_manage:
 
         del_sg_list = st.session_state.get("subgraph_list", [])
         if del_sg_list:
-            del_sg_options = [sg['file_name'] for sg in del_sg_list]
+            # 有歧义的条目（一个 safe 名对应多个原始文件）无法通过文件名确定
+            # 要删哪一个，后端会返回 400。这里不把它们放进可选项，避免用户
+            # 选中一个注定失败的项；候选原始文件名在列表里已经展示过。
+            del_sg_ambiguous = [
+                sg for sg in del_sg_list if sg.get("ambiguous")
+            ]
+            del_sg_options = [
+                sg['file_name'] for sg in del_sg_list if not sg.get("ambiguous")
+            ]
+            if del_sg_ambiguous:
+                _amb_desc = "、".join(
+                    "%s（对应 %s）" % (
+                        sg['file_name'],
+                        " / ".join(sg.get("resolved_names") or []) or "未知",
+                    )
+                    for sg in del_sg_ambiguous
+                )
+                st.warning(
+                    f"以下子图谱对应多个原始文件，无法单独删除，已从可选项排除：{_amb_desc}"
+                )
+            if not del_sg_options:
+                st.info("当前没有可单独删除的子图谱（全部存在文件名歧义）。")
+            # 旧 session 里可能残留已被排除的歧义项，Streamlit 会因 options
+            # 与 value 不一致而报错，先清理一次。
+            _stale_del = st.session_state.get("del_sg_multiselect")
+            if _stale_del:
+                _kept = [x for x in _stale_del if x in del_sg_options]
+                if len(_kept) != len(_stale_del):
+                    st.session_state["del_sg_multiselect"] = _kept
             # 子图谱选择下拉框（多选，对齐参考代码下拉框形式）
             selected_del_sgs = st.multiselect(
                 "选择待删除的子图谱",
@@ -5496,10 +5544,32 @@ with tab_manage:
                             st.rerun()
                     else:
                         try:
-                            err = resp.json().get("error", resp.text)
+                            payload = resp.json()
                         except ValueError:
-                            err = resp.text
-                        st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+                            payload = None
+                        # 歧义 400 带 ambiguous 字段，把候选原始文件名显式列出，
+                        # 否则用户只看到一条抽象错误，不知道下一步该怎么做。
+                        if isinstance(payload, dict) and payload.get("ambiguous"):
+                            detail = "；".join(
+                                "%s → %s" % (
+                                    item.get("input", ""),
+                                    " / ".join(item.get("candidates") or []) or "未知",
+                                )
+                                for item in payload["ambiguous"]
+                            )
+                            st.error(
+                                "删除失败：选中的子图谱文件名存在歧义，无法确定要删哪一个。\n\n"
+                                f"候选原始文件：{detail}\n\n"
+                                "请改用完整的原始文件名（含扩展名）重试；"
+                                "若多个文件共用同一安全名，需先重新上传或单独处理。"
+                            )
+                        elif isinstance(payload, dict):
+                            st.error(
+                                f"删除失败 (HTTP {resp.status_code})："
+                                f"{payload.get('error', resp.text)}"
+                            )
+                        else:
+                            st.error(f"删除失败 (HTTP {resp.status_code})：{resp.text}")
         else:
             st.info("暂未加载子图谱列表。请先点击上方「加载子图谱列表」。")
 
@@ -5611,10 +5681,29 @@ with tab_manage:
                         st.rerun()
                 else:
                     try:
-                        err = resp.json().get("error", resp.text)
+                        payload = resp.json()
                     except ValueError:
-                        err = resp.text
-                    st.error(f"删除失败 (HTTP {resp.status_code})：{err}")
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("ambiguous"):
+                        detail = "；".join(
+                            "%s → %s" % (
+                                item.get("input", ""),
+                                " / ".join(item.get("candidates") or []) or "未知",
+                            )
+                            for item in payload["ambiguous"]
+                        )
+                        st.error(
+                            "摘除失败：该文件名存在歧义，无法确定要摘除哪一个。\n\n"
+                            f"候选原始文件：{detail}\n\n"
+                            "请改用完整的原始文件名（含扩展名）重试。"
+                        )
+                    elif isinstance(payload, dict):
+                        st.error(
+                            f"删除失败 (HTTP {resp.status_code})："
+                            f"{payload.get('error', resp.text)}"
+                        )
+                    else:
+                        st.error(f"删除失败 (HTTP {resp.status_code})：{resp.text}")
         else:
             st.info("请先点击「加载合并图谱列表」获取合并图谱。")
 

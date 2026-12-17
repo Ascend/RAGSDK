@@ -22,6 +22,7 @@ from ..subgraphs import (
     _match_file_in_relations,
     _remove_file_from_graph,
     _remove_file_from_merged_graph,
+    _resolve_safe_name,
     _safe_filename,
 )
 
@@ -433,9 +434,43 @@ async def delete_subgraph(param: DeleteSubgraphParam):
     except Exception as e:
         logger.warning(f"_setup_graph failed (may be normal for new graph): {e}")
 
+    # 先把每个名字解析成原始文件名。safe 名是多对一映射（'a b.md' 与 'a_b.md'
+    # 都是 'a_b_md'），有歧义时直接拒绝，否则会误删另一个文件的节点，
+    # 并与 knowledge_db.delete_file 只删第一个匹配文档的行为不一致。
+    resolved_names: List[str] = []
+    ambiguous_inputs: List[dict] = []
+    for raw_name in param.file_names:
+        resolution = _resolve_safe_name(pipeline, raw_name)
+        names = resolution.names
+        if resolution.ambiguous:
+            ambiguous_inputs.append({"input": raw_name, "candidates": list(names)})
+            continue
+        if not names:
+            # 主图里找不到（如只剩空子图目录）：保留原输入，由后续匹配自己判定无命中
+            names = [raw_name]
+        for name in names:
+            if name not in resolved_names:
+                resolved_names.append(name)
+
+    if ambiguous_inputs:
+        detail = "; ".join(
+            f"{item['input']} -> {', '.join(item['candidates'])}" for item in ambiguous_inputs
+        )
+        logger.warning(f"refuse to delete ambiguous subgraph names: {detail}")
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={
+                "error": (
+                    "文件名存在歧义：多个原始文件归一到同一个安全名，无法确定要删除哪一个。"
+                    "请使用列表接口返回的完整原始文件名。"
+                ),
+                "ambiguous": ambiguous_inputs,
+            },
+        )
+
     total_removed = 0
     subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
-    for fname in param.file_names:
+    for fname in resolved_names:
         total_removed += _remove_file_from_graph(pipeline, fname)
         # 删除子图谱文件（*_subgraph.json），防止 list_subgraphs 重新列出
         safe_name = _safe_filename(fname)
@@ -444,23 +479,32 @@ async def delete_subgraph(param: DeleteSubgraphParam):
             if os.path.exists(sp):
                 os.remove(sp)
                 logger.info(f"Deleted subgraph file: {sp}")
-        # 从 KnowledgeDB 中删除对应文档记录
-        # fname 可能是 safe 名称（如 test222_md），需要尝试匹配原始文档名
+        # 从 KnowledgeDB 中删除对应文档记录。fname 已是解析后的原始文件名，
+        # 优先精确删除；兜底也只允许删除本次明确解析出的原始名，绝不能再用
+        # safe 名反查，因为 safe 名是多对一映射，会误删同 safe 名的其他文件。
         try:
             knowledge_db = get_knowledge_db(param.knowledge_name)
-            # 先尝试直接删除
             knowledge_db.delete_file(fname)
-        except Exception:
-            pass  # 直接删除失败，尝试模糊匹配
-        try:
-            # 遍历所有文档，用 _safe_filename 匹配 safe 名称
-            for doc in knowledge_db.get_all_documents():
-                if _safe_filename(doc.document_name) == fname:
-                    knowledge_db.delete_file(doc.document_name)
-                    logger.info(f"Deleted knowledge doc via safe-name match: {doc.document_name} -> {fname}")
-                    break
         except Exception as e:
             logger.warning(f"Failed to delete knowledge doc for {fname}: {e}")
+        try:
+            fallback_candidates = [
+                doc.document_name
+                for doc in knowledge_db.get_all_documents()
+                if doc.document_name in resolved_names and doc.document_name != fname
+            ]
+            for candidate in fallback_candidates:
+                try:
+                    knowledge_db.delete_file(candidate)
+                    logger.info(
+                        f"Deleted knowledge doc via resolved-name match: {candidate} -> {fname}"
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"Failed to delete resolved knowledge doc {candidate} for {fname}: {e}"
+                    )
+        except Exception as e:
+            logger.warning(f"Failed to list knowledge docs for {fname}: {e}")
 
     # 重新保存图谱
     pipeline.graph.save(pipeline.graph_save_path)
@@ -511,7 +555,54 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
     except Exception as e:
         logger.warning(f"_setup_graph failed (may be normal for new graph): {e}")
 
-    removed_nodes, removed_edges = _remove_file_from_merged_graph(pipeline, param.file_name)
+    # 与 delete_subgraph 同型风险：safe 名是多对一映射（'a b.md' 与
+    # 'a_b.md' 都是 'a_b_md'），而 _remove_file_from_merged_graph 内部的
+    # _match_file_in_relations 对 safe 名会同时命中两个原始文件，
+    # 导致一次摘除就把两个文件的数据一起清掉。有歧义时直接拒绝。
+    resolution = _resolve_safe_name(pipeline, param.file_name)
+    if resolution.ambiguous:
+        candidates = list(resolution.names)
+        logger.warning(
+            f"refuse to remove ambiguous merged subgraph {param.file_name!r}: "
+            f"candidates={candidates}"
+        )
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={
+                "error": (
+                    "文件名存在歧义：多个原始文件归一到同一个安全名，无法确定要摘除哪一个。"
+                    "请使用完整的原始文件名（含扩展名）。"
+                ),
+                "ambiguous": [
+                    {"input": param.file_name, "candidates": candidates}
+                ],
+            },
+        )
+
+    target_name = (resolution.names or [param.file_name])[0]
+
+    removed_nodes, removed_edges, changed = _remove_file_from_merged_graph(
+        pipeline, target_name
+    )
+
+    # 没有任何节点/边/属性被触碰时说明名字压根没匹配上（多半是拼错或传了错误路径），
+    # 不能返回 200，否则前端会显示“已摘除 0 个节点”的假成功。
+    if not changed:
+        logger.warning(
+            f"no node or edge matched {target_name!r} in merged graph; nothing removed"
+        )
+        return JSONResponse(
+            status_code=HTTPStatus.NOT_FOUND,
+            content={
+                "error": (
+                    f"未找到与 {target_name!r} 关联的节点或边，图谱未做任何修改。"
+                    "请确认文件名或 file_id 是否属于该合并图谱。"
+                ),
+                "removed_nodes": 0,
+                "removed_edges": 0,
+                "changed": False,
+            },
+        )
 
     pipeline.graph.save(pipeline.graph_save_path)
 
@@ -547,6 +638,7 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
         "message": "ok",
         "removed_nodes": removed_nodes,
         "removed_edges": removed_edges,
+        "changed": True,
         "remaining_stats": {"nodes": remaining_nodes, "edges": remaining_edges},
     })
 

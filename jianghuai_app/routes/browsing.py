@@ -16,6 +16,9 @@ from ..resources import get_chunk_store, get_knowledge_db, get_knowledge_store
 from ..subgraphs import (
     _collect_subgraphs_from_main_graph,
     _load_subgraphs_from_directory,
+    _match_file_in_graph,
+    _match_file_in_relations,
+    _original_names_by_safe,
     _safe_filename,
 )
 
@@ -110,7 +113,7 @@ async def get_file_subgraph(param: FileSubgraphParam):
             for fname in os.listdir(subgraph_dir):
                 if fname.endswith("_subgraph.json"):
                     orig = fname.replace("_subgraph.json", "")
-                    if orig == safe_name or param.file_name in orig:
+                    if _match_file_in_relations(param.file_name, orig):
                         subgraph_path = os.path.join(subgraph_dir, fname)
                         break
 
@@ -154,7 +157,7 @@ async def get_file_subgraph(param: FileSubgraphParam):
             if not str(node_name).strip():
                 continue
             file_id_val = str(node_data.get("file_id", ""))
-            if param.file_name in file_id_val:
+            if _match_file_in_graph(param.file_name, file_id_val):
                 sub_node_names.add(str(node_name))
                 sub_nodes.append({"name": str(node_name), "attributes": dict(node_data)})
 
@@ -197,7 +200,7 @@ async def list_subgraphs(param: ListFileParam):
     pipeline = get_pipeline(param.knowledge_name)
     subgraph_dir = os.path.join(pipeline.work_dir, "subgraphs", pipeline.graph_name)
 
-    subgraphs = _load_subgraphs_from_directory(subgraph_dir)
+    subgraphs = _load_subgraphs_from_directory(subgraph_dir, _original_names_by_safe(pipeline))
     if not subgraphs:
         logger.info("subgraph dir empty, extracting file list from main graph")
         subgraphs = _collect_subgraphs_from_main_graph(pipeline)
