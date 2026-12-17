@@ -15,6 +15,39 @@ from mx_rag.graphrag.multimodal import MultimodalConfig
 from .runtime import _config_manager, _log_config_if_changed
 from .upload_utils import IMAGE_EXTENSIONS, MINERU_BATCH_EXTENSIONS, _is_audio_file
 
+# 消费侧等待单文件结果的预算。不能只用 max_wait：producer 在投递首个结果
+# 前还要额外完成多次 HTTP 交互和逐图 caption，详见 _consumer_timeout()。
+# 这里仅作为 caption 段的基础预算，按文件数动态放大。
+_CAPTION_BASE_SECONDS = 300
+
+# stalled 分支收尾 producer_task 时最多再等这么久。
+# asyncio.to_thread 包装的线程无法从外部打断（阻塞在 requests 轮询/sleep 中），
+# 因此这里只做一次很短的等待：赶上它恰好结束就顺带收集异常，否则立即返回，
+# 绝不重复消耗一份完整预算。
+_STALLED_FINALIZE_SECONDS = 5.0
+
+
+def _consumer_timeout(multimodal_config, candidate_count: int) -> int:
+    """推导消费侧等待单个结果的超时预算。
+
+    producer 在 result_queue 投递首个结果之前，除 max_wait 之外还要完成：
+
+    1. requests.post(/tasks) 提交，单次 config.timeout（默认 300s）；
+    2. 轮询中每次 requests.get 的 config.timeout，deadline 在其返回后判定，
+       因此单文件实际是 max_wait + config.timeout；
+    3. requests.get(/tasks/{id}/result) 下载 ZIP，再次 config.timeout；
+    4. _caption_and_merge_mineru_task_output 逐图 VLM caption，并发上限
+       min(num_workers_per_server, 64)，图片多时耗时可达数分钟。
+
+    只用 max_wait + 60 会在"大但正常"的文档上产生整批假失败，因此这里把
+    上述各段显式相加，并给 caption 保留随批大小增长的基础预算。
+    """
+    request_timeout = int(getattr(multimodal_config, "timeout", 300) or 300)
+    # 提交 + 轮询尾部 + ZIP 下载，共 3 次可能耗满 timeout 的 HTTP 往返
+    http_budget = request_timeout * 3
+    caption_budget = _CAPTION_BASE_SECONDS + 30 * max(1, int(candidate_count))
+    return int(multimodal_config.max_wait) + http_budget + caption_budget
+
 
 def _get_multimodal_config():
     """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
@@ -35,6 +68,7 @@ def _get_multimodal_config():
         "vlm_max_tokens": mm_cfg.get("vlm_max_tokens"),
         "vlm_temperature": mm_cfg.get("vlm_temperature"),
         "vlm_timeout": mm_cfg.get("vlm_timeout"),
+        "max_wait": mm_cfg.get("max_wait", 1800),
     })
     output_folder = mm_cfg.get("output_folder")
     # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
@@ -76,6 +110,7 @@ def _get_multimodal_config():
         timeout=mm_cfg.get("vlm_timeout", mm_cfg.get("timeout", 300)),
         vlm_max_tokens=mm_cfg.get("vlm_max_tokens", 1024),
         vlm_temperature=mm_cfg.get("vlm_temperature", 0.1),
+        max_wait=mm_cfg.get("max_wait", 1800),
     )
 
 
@@ -796,15 +831,75 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
             loop.call_soon_threadsafe(result_queue.put_nowait, None)
 
     producer_task = asyncio.create_task(asyncio.to_thread(_producer))
+
+    def _record_producer_outcome(task: asyncio.Task) -> None:
+        """producer 结束时立刻记录异常，不等消费侧来 await。
+
+        asyncio.to_thread 包装的线程无法从外部取消，超时路径下如果没人消费
+        异常就会得到 "Task exception was never retrieved"，且后台最终是正常
+        结束还是再次抛错无从判断。
+        """
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error(f"batch MinerU producer failed: {exc}")
+
+    producer_task.add_done_callback(_record_producer_outcome)
     produced = 0
     matched = 0
+    # 消费侧超时：每个单文件结果都应在 max_wait 内产出（单任务由解析器
+    # 的 deadline 兜底），因此超过该窗口仍无结果时判定 producer 已卡死。
+    # 没有该保护时，_producer 卡在轮询中会让本协程永久 await。
+    per_item_timeout = _consumer_timeout(multimodal_config, len(candidates))
+    reported_paths = set()
+    stalled = False
     while True:
-        item = await result_queue.get()
+        try:
+            item = await asyncio.wait_for(result_queue.get(), timeout=per_item_timeout)
+        except asyncio.TimeoutError:
+            stalled = True
+            break
         if item is None:
             break
         produced += 1
+        reported_paths.add(item.get("file_path"))
         if item.get("md_path"):
             matched += 1
         yield item
-    await producer_task
+    if stalled:
+        # producer 线程无法从外部打断（阻塞在 requests.sleep 轮询中），
+        # 这里只把未返回的文件补成显式失败并返回，避免上传端永久挂起。
+        missing = [
+            candidate for candidate in candidates
+            if candidate["file_path"] not in reported_paths
+        ]
+        logger.error(
+            f"batch MinerU consumer timed out after {per_item_timeout}s, "
+            f"marking {len(missing)} file(s) as failed"
+        )
+        for candidate in missing:
+            produced += 1
+            yield {
+                "candidate": candidate,
+                "file_path": candidate["file_path"],
+                "md_path": "",
+                "server": "",
+                "error": f"MinerU batch timed out after {per_item_timeout}s",
+            }
+    # 收尾 producer_task。
+    # - 非 stalled：producer 已投递哨兵并即将返回，正常 await 即可（与改动前
+    #   一致，异常会在这里抛出）。
+    # - stalled：线程仍在后台跑且无法打断，异常已由 _record_producer_outcome
+    #   记录，因此只等一个很短的窗口，不再消耗第二份完整预算（否则失败响应
+    #   会被成倍延迟）。
+    if stalled:
+        await asyncio.wait({producer_task}, timeout=_STALLED_FINALIZE_SECONDS)
+        if not producer_task.done():
+            logger.warning(
+                "batch MinerU producer still running in background after consumer timeout; "
+                "its output will be ignored"
+            )
+    else:
+        await producer_task
     logger.info(f"batch MinerU matched markdown: {matched}/{produced}")

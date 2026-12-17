@@ -57,6 +57,11 @@ class MultimodalConfig:
     vlm_temperature: float = 0.1
     save_mineru_zip: bool = True
     mineru_zip_dir: str = "./mineru_results"
+    # MinerU 任务级总超时（秒）：单次 HTTP timeout 只约束一次请求，
+    # 任务停在 running 时需要该上限兜底，否则轮询循环永不退出。
+    # 默认值与 long_video.max_wait_sec 一致（1800s），避免大文档在新版本上
+    # 由"成功"退化为"超时失败"。
+    max_wait: int = 1800
 
     def __post_init__(self):
         if not isinstance(self.save_mineru_zip, bool):
@@ -94,3 +99,6 @@ class MultimodalConfig:
             raise ValueError("batch_size must be >= 1")
         if self.num_workers_per_server < 1:
             raise ValueError("num_workers_per_server must be >= 1")
+        if (isinstance(self.max_wait, bool) or not isinstance(self.max_wait, int)
+                or not 1 <= self.max_wait <= 86400):
+            raise ValueError("max_wait must be an int in [1, 86400]")

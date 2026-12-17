@@ -83,6 +83,9 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     "output_folder": "./multimodal_output",
     "save_mineru_zip": True,
     "mineru_zip_dir": "./mineru_results",
+    # MinerU 任务级总超时（秒）：单次 timeout 只约束一次 HTTP 请求，
+    # 任务停在 running 时需要该上限兜底。默认值与 long_video.max_wait_sec 一致。
+    "max_wait": 1800,
     "vlm_token": "",  # VLM 服务 token（留空不使用 Authorization 头；适配第三方 API 鉴权）
     # 独立视觉向量服务；不复用文本 Embedding，也不参与现有多模态解析。
     "visual_embedding_url": "",
@@ -666,6 +669,11 @@ class ConfigManager:
             visual_timeout = mm.get("visual_embedding_timeout", 60)
             if isinstance(visual_timeout, bool) or not isinstance(visual_timeout, (int, float)) or not 1 <= visual_timeout <= 300:
                 raise ValueError("multimodal.visual_embedding_timeout 须为 1～300 秒")
+            # MinerU 任务级总超时（秒）；只校验存在时的取值范围
+            if "max_wait" in mm:
+                max_wait = mm["max_wait"]
+                if isinstance(max_wait, bool) or not isinstance(max_wait, int) or not 1 <= max_wait <= 86400:
+                    raise ValueError("multimodal.max_wait 须为 1～86400 秒的整数")
 
         elif section == "video":
             video_list = config.get("video", [])
