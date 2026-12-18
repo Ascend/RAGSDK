@@ -251,6 +251,8 @@ class GraphRAGModel(QABaseModel):
 
     def query_to_triples_by_semantic(self, query, top_k=5):
         self._build_triple_embedding_database()
+        if not self.triple_names:
+            return [[], [], []], []
         query_embedding = np.asarray(self._safe_embed_func([query]))
         scores, idx = self.triples_vector_store.search(query_embedding, top_k)
         retrieved_id = [i for i in idx[0] if i != -1]
@@ -262,6 +264,8 @@ class GraphRAGModel(QABaseModel):
 
     def query_to_triples_by_bm25(self, query, top_k=5):
         self._build_triple_chunk_database()
+        if not self.triple_names:
+            return [[], [], []], []
         head_nodes = []
         relations = []
         tail_nodes = []
@@ -508,6 +512,9 @@ class GraphRAGModel(QABaseModel):
     def get_chunks_by_ppr(self, top_k, triple_elements, distance, n):
         head_nodes, _, tail_nodes = triple_elements
         node_names = list(set(head_nodes + tail_nodes))
+        if not node_names:
+            # 没有可用三元组时无需构建空子图、写 ppr_subgraph.json 或执行 PPR。
+            return [], []
 
         self._build_neighbor_subgraph(node_names, n)
         node_weights = self.get_ppr_initial_weights(distance, triple_elements)
@@ -619,6 +626,8 @@ class GraphRAGModel(QABaseModel):
         return retrieved_chunks, filed_ids_, top_k_triple_elements
 
     def get_subgraph_chunks(self, node_names):
+        if not node_names:
+            return [], []
         triples = self.get_triples_for_nodes(node_names, self.subgraph_depth)
 
         retrieved_chunks = []
@@ -805,12 +814,16 @@ class GraphRAGModel(QABaseModel):
             return
         self.edges = self.graph.get_edges()
         for u, v, data in self.edges:
-            if data['relation'] != 'text_conclude':
-                triples = str(u) + " " + str(data['relation']) + " " + str(v)
-                self.triple_names.append(triples)
-                self.head_nodes.append(u)
-                self.tail_nodes.append(v)
-                self.relations.append(data['relation'])
+            relation = data.get("relation")
+            if not relation or relation == "text_conclude":
+                continue
+            if not str(u).strip() or not str(v).strip():
+                continue
+            triples = str(u) + " " + str(relation) + " " + str(v)
+            self.triple_names.append(triples)
+            self.head_nodes.append(u)
+            self.tail_nodes.append(v)
+            self.relations.append(relation)
 
     def _build_node_database(self) -> None:
         """
@@ -828,19 +841,31 @@ class GraphRAGModel(QABaseModel):
         self._collect_triple_names()
         get_ntotal = getattr(self.triples_chunks_store, "get_ntotal", None)
         total = get_ntotal() if callable(get_ntotal) else None
-        if total != len(self.triple_names):
-            logger.info("Building triple chunk to database...")
+        if total == len(self.triple_names):
+            return
 
-            document_ids = self.triples_chunks_store.get_all_document_id()
-            for document_id in document_ids:
-                self.triples_chunks_store.delete(document_id)
+        logger.info("Building triple chunk to database: existing={}, current={}",
+                    total, len(self.triple_names))
+        document_ids = self.triples_chunks_store.get_all_document_id()
+        for document_id in document_ids:
+            self.triples_chunks_store.delete(document_id)
 
-            self.triples_chunks_store.add(
-                [MxDocument(
-                    page_content=str(head_node) + "->&" + str(relation) + "->&" + str(tail_node),
-                    document_name="triple_name"
-                ) for head_node, relation, tail_node in zip(self.head_nodes, self.relations, self.tail_nodes)],
-                document_id=0)
+        if not self.triple_names:
+            # 图谱没有可用三元组是合法状态（尚未建图/抽取失败/边被删光）。
+            # 这里只清理可能残留的旧三元组，不能对空列表调用 add：
+            # Docstore.add 的参数校验要求 documents 非空。
+            logger.warning(
+                "No usable triples in graph (nodes={}, edges={}), skip triple chunk database",
+                self.graph.number_of_nodes(), self.graph.number_of_edges(),
+            )
+            return
+
+        self.triples_chunks_store.add(
+            [MxDocument(
+                page_content=str(head_node) + "->&" + str(relation) + "->&" + str(tail_node),
+                document_name="triple_name"
+            ) for head_node, relation, tail_node in zip(self.head_nodes, self.relations, self.tail_nodes)],
+            document_id=0)
 
     def _build_triple_embedding_database(self) -> None:
         """
@@ -850,6 +875,15 @@ class GraphRAGModel(QABaseModel):
             return
 
         self._build_triple_chunk_database()
+        if not self.triple_names:
+            # 与全文库保持一致：清理陈旧向量后直接返回，避免空索引检索。
+            if self.triples_vector_store.ntotal() != 0:
+                logger.info("Clearing stale triple embedding database...")
+                self.triples_vector_store.clear()
+                self.triples_vector_store.save()
+            self._triple_database_initialized = True
+            return
+
         if self.triples_vector_store.ntotal() != len(self.triple_names):
             logger.info("Building triple embedding database...")
             self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
