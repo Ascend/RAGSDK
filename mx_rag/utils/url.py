@@ -236,6 +236,7 @@ class RequestUtils:
         if not is_url_valid(url, self.use_http):
             logger.error("url check failed")
             yield Result(False, "")
+            return
 
         try:
             response = self.pool.request(method='POST', url=url, body=body, headers=headers, preload_content=False)
