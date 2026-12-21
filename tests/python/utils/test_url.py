@@ -42,6 +42,16 @@ class TestURL(unittest.TestCase):
         self.assertFalse(is_url_valid("http://www.google.com", False))
         self.assertFalse(is_url_valid("not a url", True))
 
+    def test_post_streamly_invalid_url_does_not_send_request(self):
+        with patch('mx_rag.utils.url.is_url_valid') as mock_is_url_valid:
+            mock_is_url_valid.return_value = False
+            with patch("mx_rag.utils.url.urllib3.PoolManager") as mock_pool_manager:
+                request_utils = RequestUtils(client_param=ClientParam(use_http=True, timeout=10))
+                results = list(request_utils.post_streamly('http://test.com', 'body', {'headers': 'headers'}))
+                mock_pool_manager.return_value.request.assert_not_called()
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0].success)
+
     def test_check_ca_content(self):
         with self.assertRaises(ValueError):
             client_param = ClientParam(use_http=False, ca_file=self.cart_file)
