@@ -369,6 +369,65 @@ def inject_top_bar_buttons():
             parentDoc.documentElement.setAttribute('data-theme-mode', nextIsDark ? 'dark' : 'light');
             if (hideBtn) {{ hideBtn.click(); }}
         }};
+
+        // 文件上传组件默认英文文案：同步为中文，避免中英混排
+        function localizeUploaders() {{
+            parentDoc.querySelectorAll('[data-testid="stFileUploaderDropzone"]').forEach(function(zone) {{
+                const btnLabel = zone.querySelector('button p');
+                if (btnLabel) {{
+                    const labelText = (btnLabel.textContent || '').trim();
+                    if (labelText === 'Upload' || labelText === 'Browse files') {{
+                        btnLabel.textContent = '选择文件';
+                    }}
+                }}
+                zone.querySelectorAll('[data-testid="stFileUploaderDropzoneInstructions"] span').forEach(function(el) {{
+                    const text = (el.textContent || '').trim();
+                    const limit = text.match(/^(\d+(?:\.\d+)?\s?(?:KB|MB|GB)) per file(?: • (.*))?$/);
+                    if (limit) {{
+                        el.textContent = '单个文件 ' + limit[1] + (limit[2] ? ' · ' + limit[2] : '');
+                    }} else if (/^Limit \d+(?:\.\d+)?\s?(?:KB|MB|GB) per file/.test(text)) {{
+                        el.textContent = text.replace('Limit ', '单个文件上限 ').replace(' per file', '');
+                    }} else if (/^Drag and drop/.test(text)) {{
+                        el.textContent = '拖拽文件到此处';
+                    }}
+                }});
+            }});
+        }}
+        localizeUploaders();
+        // iframe 会在每次 rerun 时重建，观察器与事件监听需随之刷新，
+        // 并保存在父窗口上，避免上下文销毁后旧监听失效。
+        const parentWindow = window.parent;
+        if (parentWindow.__ksUploaderObserver) {{
+            parentWindow.__ksUploaderObserver.disconnect();
+        }}
+        let uploaderFrame = null;
+        const uploaderObserver = new MutationObserver(function() {{
+            if (uploaderFrame) return;
+            uploaderFrame = requestAnimationFrame(function() {{
+                uploaderFrame = null;
+                localizeUploaders();
+            }});
+        }});
+        uploaderObserver.observe(parentDoc.body, {{ childList: true, subtree: true }});
+        parentWindow.__ksUploaderObserver = uploaderObserver;
+
+        // Hero 快捷入口：点击后切到对应标签页（仅前端切换，不触发 rerun）
+        if (parentWindow.__ksTabHandler) {{
+            parentDoc.removeEventListener('click', parentWindow.__ksTabHandler);
+        }}
+        const tabHandler = function(event) {{
+            const trigger = event.target.closest('[data-tab-target]');
+            if (!trigger) return;
+            const target = trigger.getAttribute('data-tab-target');
+            const tab = Array.from(parentDoc.querySelectorAll('[data-testid="stTab"]'))
+                .find(function(el) {{ return (el.innerText || '').trim() === target; }});
+            if (tab) {{
+                tab.click();
+                tab.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+            }}
+        }};
+        parentDoc.addEventListener('click', tabHandler);
+        parentWindow.__ksTabHandler = tabHandler;
     }})();
     </script>
     """, height=1, width=1, tab_index=-1)
@@ -616,177 +675,269 @@ footer {
     background: var(--bg-subtle) !important;
 }
 
-/* Header Dash Card 统一样式 */
-.brand-header-card {
-    background: var(--header-grad);
-    border: 1px solid var(--border-color);
-    border-radius: 8px;
-    padding: 1.25rem 1.5rem;
-    margin-bottom: 1.25rem;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-.brand-title-group {
+/* ---------- Hero ---------- */
+.ks-hero {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 12px;
+    min-height: 184px;
+    padding: 24px 26px;
+    margin-bottom: 12px;
+    overflow: hidden;
+    border: 1px solid var(--hero-line);
+    border-radius: 18px;
+    background: linear-gradient(105deg, var(--hero-bg1) 0%, var(--hero-bg1) 42%, var(--hero-bg2) 100%);
+    animation: ks-rise 0.5s cubic-bezier(0.2, 0.7, 0.2, 1) both;
 }
-.brand-icon {
-    width: 38px;
-    height: 38px;
-    background: var(--btn-hover-bg);
-    border: 1px solid var(--accent-44);
-    border-radius: 8px;
+@keyframes ks-rise {
+    from { opacity: 0; transform: translateY(7px); }
+    to { opacity: 1; transform: none; }
+}
+.ks-hero-copy {
+    position: relative;
+    z-index: 1;
+    max-width: 64%;
+}
+.ks-hero-label {
     display: flex;
     align-items: center;
-    justify-content: center;
-    color: var(--accent-color);
+    gap: 6px;
+    margin-bottom: 8px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    color: var(--accent-ink);
 }
-.brand-title {
-    font-size: 1.2rem;
-    font-weight: 700;
-    color: var(--text-primary);
+.ks-hero-copy h1 {
     margin: 0;
-}
-.brand-subtitle {
-    font-size: 0.8rem;
-    color: var(--text-secondary);
-    margin-top: 2px;
-}
-.metric-badge-group {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-}
-.metric-badge {
-    background: var(--badge-bg);
-    border: 1px solid var(--border-color);
-    border-radius: 6px;
-    padding: 6px 14px;
-    min-width: 90px;
-}
-.metric-badge .num {
-    font-size: 1.05rem;
-    font-weight: 700;
+    font-size: 28px;
+    line-height: 1.2;
+    font-weight: 760;
+    letter-spacing: -0.045em;
     color: var(--text-primary);
-    line-height: 1.1;
-    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
 }
-.metric-badge .label {
-    font-size: 0.65rem;
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    margin-top: 3px;
+.ks-hero-copy p {
+    margin: 8px 0 0;
+    max-width: 58ch;
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--text-secondary);
+}
+.ks-hero-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 8px;
+    margin-top: 16px;
+    flex-wrap: wrap;
 }
-.status-dot {
-    width: 6px;
-    height: 6px;
+.ks-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 35px;
+    padding: 7px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--strong-line);
+    background: var(--bg-card);
+    background: color-mix(in srgb, var(--bg-card) 78%, transparent);
+    color: var(--text-primary);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.ks-action:hover {
+    background: var(--bg-card);
+    border-color: var(--accent-44);
+    color: var(--accent-ink);
+}
+.ks-action.primary {
+    background: var(--accent-color);
+    border-color: var(--accent-color);
+    color: #ffffff;
+    box-shadow: 0 2px 3px rgba(69, 43, 182, 0.16);
+}
+.ks-action.primary:hover {
+    background: var(--accent-dark);
+    border-color: var(--accent-dark);
+    color: #ffffff;
+}
+.ks-hero-art {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 44%;
+    overflow: hidden;
+    background: radial-gradient(ellipse at 71% 52%, var(--orbit-glow), transparent 68%);
+}
+.ks-hero-art .ks-gridlines {
+    position: absolute;
+    inset: 0;
+    background-image:
+        linear-gradient(90deg, var(--orbit-grid) 1px, transparent 1px),
+        linear-gradient(var(--orbit-grid) 1px, transparent 1px);
+    background-size: 19px 19px;
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 42%);
+    mask-image: linear-gradient(90deg, transparent, #000 42%);
+}
+.ks-orbit {
+    position: absolute;
+    left: 53%;
+    top: 51%;
+    width: 242px;
+    height: 108px;
+    border: 1px solid var(--orbit-line);
     border-radius: 50%;
-    background-color: #10b981;
-    box-shadow: 0 0 8px #10b981;
+    transform: translate(-50%, -50%) rotate(-24deg);
 }
+.ks-orbit.second {
+    width: 198px;
+    height: 64px;
+    border-style: dashed;
+    border-color: var(--orbit-line);
+    transform: translate(-50%, -50%) rotate(24deg);
+}
+.ks-orbit-node {
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    border-radius: 99px;
+    background: var(--accent-color);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--bg-card) 55%, transparent);
+}
+.ks-orbit-node.one { left: 39%; top: 21%; }
+.ks-orbit-node.two { right: 21%; bottom: 41%; }
+.ks-hero-core {
+    position: absolute;
+    left: 53%;
+    top: 50%;
+    width: 74px;
+    height: 74px;
+    display: grid;
+    place-items: center;
+    transform: translate(-50%, -50%) rotate(-14deg);
+}
+.ks-hero-core::before,
+.ks-hero-core::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 20px;
+    background: var(--accent-color);
+    border: 1px solid var(--accent-44);
+    transform: translate(3px, 11px);
+    box-shadow: 0 10px 12px rgba(96, 53, 179, 0.22);
+}
+.ks-hero-core::after {
+    transform: translate(2px, 6px);
+    background: color-mix(in srgb, var(--accent-color) 58%, var(--bg-card));
+    box-shadow: none;
+}
+.ks-hero-core-inner {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    border-radius: 20px;
+    display: grid;
+    place-items: center;
+    color: var(--accent-ink);
+    border: 1px solid color-mix(in srgb, var(--bg-card) 52%, transparent);
+    background: linear-gradient(155deg,
+        color-mix(in srgb, var(--bg-card) 92%, transparent) 4%,
+        color-mix(in srgb, var(--accent-color) 26%, var(--bg-card)) 48%,
+        color-mix(in srgb, var(--accent-color) 76%, var(--bg-card)) 100%);
+    box-shadow: inset 0 0 13px color-mix(in srgb, var(--bg-card) 60%, transparent);
+}
+.ks-hero-core-inner svg { transform: rotate(14deg); }
+.ks-orbit-icon {
+    position: absolute;
+    width: 37px;
+    height: 37px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    color: var(--accent-ink);
+    background: color-mix(in srgb, var(--bg-card) 90%, transparent);
+    border: 1px solid color-mix(in srgb, var(--bg-card) 62%, transparent);
+    box-shadow: 0 5px 11px rgba(81, 58, 171, 0.13);
+    transform: rotate(var(--tilt));
+}
+.ks-orbit-icon.doc { top: 19%; left: 19%; --tilt: -12deg; }
+.ks-orbit-icon.img { top: 14%; right: 12%; --tilt: 12deg; color: #158971; }
+.ks-orbit-icon.aud { bottom: 13%; left: 24%; --tilt: 10deg; color: #416cc4; }
+.ks-orbit-icon.vid { bottom: 14%; right: 12%; --tilt: -9deg; color: #b06722; }
 
-/* Tab 选项卡卡片 */
-[data-testid="stTab"] {
-    font-size: 0.85rem !important;
-    font-weight: 600 !important;
-    color: var(--text-secondary) !important;
-    padding: 6px 16px !important;
-    border-radius: 6px !important;
-    border: 1px solid transparent !important;
-    background-color: transparent !important;
-    transition: all 0.15s ease;
+/* ---------- 指标卡 ---------- */
+.ks-metrics {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 15px;
 }
-[data-testid="stTab"][aria-selected="true"] {
-    color: var(--accent-color) !important;
-    background-color: var(--btn-hover-bg) !important;
-    border-color: var(--accent-55) !important;
+.ks-metric {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    min-width: 0;
+    border: 1px solid var(--border-color);
+    border-radius: 14px;
+    background: var(--bg-card);
 }
+.ks-metric .glyph {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    color: var(--accent-ink);
+    background: var(--wash);
+}
+.ks-metric .glyph.ok { color: var(--success); background: var(--success-bg); }
+.ks-metric .glyph.warn { color: var(--danger); background: var(--danger-bg); }
+.ks-metric span.ks-metric-label {
+    display: block;
+    font-size: 11px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+.ks-metric strong {
+    display: block;
+    margin-top: 1px;
+    font-size: 21px;
+    line-height: 1.1;
+    font-weight: 730;
+    letter-spacing: -0.04em;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+}
+.ks-metric strong.ok { color: var(--success); }
+.ks-metric strong.warn { color: var(--danger); }
 
-/* =====================================================================
-   修复：精准定位并强制同步输入框/下拉框在日间/夜间模式下的颜色
-   ===================================================================== */
-
-/* 1. BaseWeb 输入/文本域容器 */
-div[data-baseweb="input"],
-div[data-baseweb="base-input"],
-div[data-baseweb="textarea"] {
-    background-color: var(--bg-input) !important;
-    border: 1px solid var(--border-color) !important;
-    border-radius: 6px !important;
+/* ---------- 页标题 ---------- */
+.ks-page-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 12px;
+    margin: 2px 0 12px;
 }
-
-/* 2. 强制覆盖底层 input/textarea 文字颜色 */
-div[data-baseweb="base-input"] input,
-div[data-baseweb="base-input"] div,
-div[data-baseweb="textarea"] textarea,
-[data-testid="stSelectbox"] input,
-[data-testid="stMultiselect"] input {
-    background-color: transparent !important;
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
+.ks-page-head h2 {
+    margin: 0;
+    font-size: 19px;
+    line-height: 1.25;
+    font-weight: 740;
+    letter-spacing: -0.03em;
+    color: var(--text-primary);
 }
-
-div[data-baseweb="base-input"] input::placeholder,
-div[data-baseweb="textarea"] textarea::placeholder {
-    color: var(--text-muted) !important;
-}
-
-/* ---- 文本输入框 ---- */
-[data-testid="stTextInput"] {
-    border-color: var(--border-color) !important;
-}
-[data-testid="stTextInput"] div[data-baseweb="base-input"] {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
-}
-[data-testid="stTextInput"] label {
-    color: var(--text-primary) !important;
-}
-
-/* ---- 下拉选择框（覆盖 BaseWeb Select 全嵌套层级）---- */
-[data-testid="stSelectbox"] {
-    border-color: var(--border-color) !important;
-}
-[data-testid="stSelectbox"] > div {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
-}
-[data-testid="stSelectbox"] [data-baseweb="select"] {
-    background-color: var(--bg-input) !important;
-}
-[data-testid="stSelectbox"] [data-baseweb="select"] > div {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
-}
-[data-testid="stSelectbox"] [data-baseweb="select"] span,
-[data-testid="stSelectbox"] [data-baseweb="select"] div {
-    color: var(--text-primary) !important;
-}
-[data-testid="stSelectbox"] [data-baseweb="select"] input {
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
-}
-[data-testid="stSelectbox"] [data-baseweb="select"] svg {
-    fill: var(--text-primary) !important;
-    color: var(--text-primary) !important;
-}
-
-/* ---- 多选下拉框 ---- */
-[data-testid="stMultiselect"] {
-    border-color: var(--border-color) !important;
-}
-[data-testid="stMultiselect"] > div {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
-}
-[data-testid="stMultiselect"] [data-baseweb="select"] {
-    background-color: var(--bg-input) !important;
+.ks-page-head p {
+    margin: 5px 0 0;
+    font-size: 12px;
+    color: var(--text-secondary);
 }
 
 /* ---------- 标签页 ---------- */
@@ -1070,6 +1221,38 @@ li[role="option"]:hover, li[role="option"][aria-selected="true"] {
     box-shadow: none !important;
     transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
 }
+/* 模型自动拉取按钮：与输入框底部对齐且等高；窄列下去掉横向内边距，避免「↻」被省略号裁剪 */
+div[class*="st-key-"][class*="_fetch"] .stButton button {
+    height: 2.5rem !important;
+    min-height: 2.5rem !important;
+    padding: 0 !important;
+}
+div[class*="st-key-"][class*="_fetch"] .stButton button p {
+    font-size: 1rem !important;
+    line-height: 1 !important;
+    margin: 0 !important;
+}
+/* markdown 容器默认继承 1.6 行高，会把「↻」的基线压低；改为 1 倍行高后图标才真正垂直居中 */
+div[class*="st-key-"][class*="_fetch"] .stButton button [data-testid="stMarkdownContainer"] {
+    font-size: 1rem !important;
+    line-height: 1 !important;
+}
+/* MinerU 服务URL 的「测试 / 删除」按钮：与输入框等高；窄列下去掉内边距并缩小字号，避免文字被省略号裁剪 */
+div[class*="st-key-test_mineru_"] .stButton button,
+div[class*="st-key-del_mineru_"] .stButton button {
+    height: 2.5rem !important;
+    min-height: 2.5rem !important;
+    padding: 0 !important;
+    font-size: 12px !important;
+}
+div[class*="st-key-test_mineru_"] .stButton button p,
+div[class*="st-key-del_mineru_"] .stButton button p,
+div[class*="st-key-test_mineru_"] .stButton button [data-testid="stMarkdownContainer"],
+div[class*="st-key-del_mineru_"] .stButton button [data-testid="stMarkdownContainer"] {
+    font-size: 12px !important;
+    line-height: 1 !important;
+    margin: 0 !important;
+}
 .stButton button:hover,
 [data-testid="stDownloadButton"] button:hover,
 [data-testid="stPopoverButton"]:hover,
@@ -1240,35 +1423,32 @@ a:focus-visible {
     outline-offset: 2px !important;
 }
 
-/* ==== rerun 期间去除整片灰幕，保留 spinner（不设置额外 transforms 避免卡顿） ==== */
-[data-testid="stAppViewContainer"] [aria-busy="true"],
-[data-testid="stMain"] [aria-busy="true"] {
-    background: transparent !important;
+/* ---------- 响应式 ---------- */
+@media (max-width: 1100px) {
+    .ks-hero-copy { max-width: 72%; }
+    .ks-hero-art { width: 38%; opacity: 0.85; }
 }
-[data-testid="stMain"]::before,
-[data-testid="stAppViewContainer"]::before {
-    background: transparent !important;
-}
-[data-testid="stSpinnerContainer"],
-[data-testid="stStatusContainer"],
-.stSpinner {
-    background: transparent !important;
+@media (max-width: 820px) {
+    [data-testid="stMainBlockContainer"] { padding: 76px 14px 40px !important; }
+    .ks-hero { min-height: 0; padding: 20px; }
+    .ks-hero-copy { max-width: 100%; }
+    .ks-hero-art { display: none; }
+    .ks-hero-copy h1 { font-size: 24px; }
+    .ks-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #ks-topbar .ks-brand-label, #ks-topbar .ks-demo-pill { display: none; }
+    [data-testid="stTabs"] [role="tablist"] { gap: 16px; padding: 0 10px; }
 }
 
-/* ---- 提示框（st.warning/st.error/st.info/st.success）主题化 ----
-   修复：日间模式下提示文字为内置暗色主题的浅色，与浅色背景融为一体不可读；
-   背景/边框/文字统一改用主题 CSS 变量，两种模式下均可读 */
-[data-testid="stAlert"] {
-    background-color: var(--bg-card) !important;
-    border: 1px solid var(--border-color) !important;
-    border-radius: 6px !important;
+/* 动效偏好 */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }
-[data-testid="stAlert"] [data-testid="stAlertTitle"],
-[data-testid="stAlert"] p,
-[data-testid="stAlert"] li {
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
-}"""
+"""
 
     # -- 两套 CSS 变量值 ------------------------------------------------
     if is_dark:
@@ -2125,7 +2305,8 @@ def _render_url_instances(label: str,
 
     updated_urls = []
     for i, server_url in enumerate(st.session_state[urls_key]):
-        c_url, c_test, c_del = st.columns([7, 1.1, 1.1])
+        # 按钮列留够「测试 / 删除」两个汉字的宽度，并与输入框底部对齐（样式见主题 CSS）
+        c_url, c_test, c_del = st.columns([6, 1.3, 1.3], vertical_alignment="bottom")
         with c_url:
             url_i = st.text_input(
                 f"{label} 服务URL #{i + 1}",
@@ -2133,7 +2314,6 @@ def _render_url_instances(label: str,
                 key=f"{state_prefix}_url_{cfg_ver}_{i}",
             )
         with c_test:
-            st.write("")
             if st.button("测试", key=f"test_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
                 if not url_i.strip():
                     st.session_state[f"{state_prefix}_test_result_{i}"] = {
@@ -2148,7 +2328,6 @@ def _render_url_instances(label: str,
                     )
                     st.session_state[f"{state_prefix}_test_result_{i}"] = result
         with c_del:
-            st.write("")
             if len(st.session_state[urls_key]) > 1:
                 if st.button("删除", key=f"del_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
                     st.session_state[urls_key].pop(i)
@@ -2425,11 +2604,9 @@ def _model_autoload_field(label_url: str, label_model: str, url_value: str,
 
     # —— 第 2 行：模型名称输入框 + 小尺寸刷新图标按钮 ——
     # 按钮与结果同处一行：点击后旁边的模型名称框立即填充，操作-结果反馈闭环更直观
-    cu, cb = st.columns([6, 1])
+    cu, cb = st.columns([6, 1], vertical_alignment="bottom")
     with cb:
-        # 占位与 text_input 标题对齐
-        st.markdown('<div style="height:1.7rem;"></div>', unsafe_allow_html=True)
-        # 仅保留刷新图标（↻），无文字，use_container_width=True 确保图标可见
+        # 仅保留刷新图标（↻），无文字；高度与输入框一致，样式见主题 CSS
         fetch_btn = st.button("↻", key=f"{key_prefix}_fetch",
                               help="输入服务URL后点击，自动拉取并填充模型名称", use_container_width=True)
 
@@ -3407,37 +3584,71 @@ _kb_list = st.session_state.get("kb_list", [])
 _current_kn = st.session_state.get("knowledge_name", "")
 _files_count = 0
 for _kb in _kb_list:
-    if _kb.get("knowledge_name") == _current_kn:
-        _files_count = _kb.get("document_count", 0)
+    if isinstance(_kb, dict) and _kb.get("knowledge_name") == _current_kn:
+        try:
+            _files_count = int(_kb.get("document_count") or 0)
+        except (TypeError, ValueError):
+            _files_count = 0
         break
 _kb_count = len(_kb_list)
+_total_files = 0
+for _kb in _kb_list:
+    if not isinstance(_kb, dict):
+        continue
+    try:
+        _total_files += int(_kb.get("document_count") or 0)
+    except (TypeError, ValueError):
+        continue
+_hero_title = html.escape(_current_kn or "多模态知识工作台")
 
 st.markdown(f"""
-    <div class="brand-header-card">
-        <div class="brand-title-group">
-            <div class="brand-icon">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline><polyline points="2 12 12 17 22 12"></polyline></svg>
-            </div>
-            <div>
-                <div class="brand-title">GraphRAG 知识图谱系统</div>
-                <div class="brand-subtitle">多模态解析 · 实体提取 · 混合路径检索</div>
-            </div>
-        </div>
-        <div class="metric-badge-group">
-            <div class="metric-badge">
-                <div class="num">{_files_count}</div>
-                <div class="label">FILES</div>
-            </div>
-            <div class="metric-badge">
-                <div class="num">{_kb_count}</div>
-                <div class="label">DATABASES</div>
-            </div>
-            <div class="metric-badge">
-                <div class="num" style="color: #10b981;">ONLINE</div>
-                <div class="label"><span class="status-dot"></span>ENGINE</div>
+    <section class="ks-hero" aria-label="工作区概览">
+        <div class="ks-hero-copy">
+            <div class="ks-hero-label">{icon("layers", 13)} 多模态知识库</div>
+            <h1>{_hero_title}</h1>
+            <p>把文档、图像、音视频与表格整理成可检索的知识网络，从一次提问走到原文与关系证据。</p>
+            <div class="ks-hero-actions">
+                <button type="button" class="ks-action primary" data-tab-target="文件上传">
+                    {icon("upload", 14, "#ffffff")} 导入资源
+                </button>
+                <button type="button" class="ks-action" data-tab-target="知识检索与问答">
+                    {icon("search", 14)} 检索测试
+                </button>
             </div>
         </div>
-    </div>
+        <div class="ks-hero-art" aria-hidden="true">
+            <div class="ks-gridlines"></div>
+            <div class="ks-orbit"></div>
+            <div class="ks-orbit second"></div>
+            <span class="ks-orbit-node one"></span>
+            <span class="ks-orbit-node two"></span>
+            <div class="ks-hero-core">
+                <div class="ks-hero-core-inner">{icon("layers", 30)}</div>
+            </div>
+            <span class="ks-orbit-icon doc">{icon("file-text", 16)}</span>
+            <span class="ks-orbit-icon img">{icon("image", 16)}</span>
+            <span class="ks-orbit-icon aud">{icon("audio-lines", 16)}</span>
+            <span class="ks-orbit-icon vid">{icon("video", 16)}</span>
+        </div>
+    </section>
+    <section class="ks-metrics" aria-label="工作区统计">
+        <div class="ks-metric">
+            <span class="glyph">{icon("file-text", 16)}</span>
+            <div><span class="ks-metric-label">文档总量</span><strong>{_total_files}</strong></div>
+        </div>
+        <div class="ks-metric">
+            <span class="glyph">{icon("database", 16)}</span>
+            <div><span class="ks-metric-label">知识库</span><strong>{_kb_count}</strong></div>
+        </div>
+        <div class="ks-metric">
+            <span class="glyph">{icon("layers", 16)}</span>
+            <div><span class="ks-metric-label">当前库文档</span><strong>{_files_count}</strong></div>
+        </div>
+        <div class="ks-metric">
+            <span class="glyph ok">{icon("check-circle", 16)}</span>
+            <div><span class="ks-metric-label">解析引擎</span><strong class="ok">在线</strong></div>
+        </div>
+    </section>
 """, unsafe_allow_html=True)
 
 tab1, tab2, tab3, tab4, tab_mineru = st.tabs(["文件上传", "知识检索与问答", "子图谱浏览", "图谱合并管理", "MinerU 解析记录"])
@@ -3870,8 +4081,8 @@ def _build_graph_html(nodes: list, links: list, height: str, is_dark: bool,
     """
     from pyvis.network import Network as PyvisNetwork
 
-    graph_bg = "#0b0e14" if is_dark else "#f8fafc"
-    graph_font = "#f1f5f9" if is_dark else "#0f172a"
+    graph_bg = "#100e18" if is_dark else THEME["graph_bg"]
+    graph_font = "#eef0f8" if is_dark else THEME["graph_font"]
     net = PyvisNetwork(height=height, width="100%", directed=True,
                        bgcolor=graph_bg, font_color=graph_font)
     layout_data = _prepare_graph_layout(nodes, links, layout_mode)
@@ -4618,6 +4829,11 @@ def _render_upload_task(poll_interval: Optional[int]) -> None:
 
 
 with tab_upload:
+    st.markdown("""
+    <div class="ks-page-head">
+        <div><h2>文件上传</h2><p>上传资料后自动解析、切片，并写入实体关联图谱。</p></div>
+    </div>
+    """, unsafe_allow_html=True)
     if not st.session_state.get("_pending_task_id"):
         _url_task_id = _get_pending_task_from_url()
         if _url_task_id:
@@ -5185,6 +5401,11 @@ def _render_visual_match(item: dict, index: int) -> None:
 
 # ===================== Tab 2: 知识问答 =====================
 with tab_query:
+    st.markdown("""
+    <div class="ks-page-head">
+        <div><h2>知识检索与问答</h2><p>选择检索策略，从图谱关系与原始切片中定位答案。</p></div>
+    </div>
+    """, unsafe_allow_html=True)
     # —— 智能混合检索卡片（布局对齐骨架 app.py 知识检索与问答界面）——
     with st.container(border=True):
         st.markdown("##### 智能混合检索")
@@ -5368,7 +5589,11 @@ with tab_query:
 
 # ===================== Tab 3: 文件浏览与子图谱 =====================
 with tab_files:
-    st.markdown("##### 文件和知识图谱浏览")
+    st.markdown("""
+    <div class="ks-page-head">
+        <div><h2>子图谱浏览</h2><p>按文件查看已抽取的实体、事件与关系结构。</p></div>
+    </div>
+    """, unsafe_allow_html=True)
 
     kn = get_knowledge_name()
     if not kn:
@@ -5519,6 +5744,11 @@ with tab_files:
 
 # ===================== Tab 4: 图谱合并与管理 =====================
 with tab_manage:
+    st.markdown("""
+    <div class="ks-page-head">
+        <div><h2>图谱合并管理</h2><p>跨知识库对齐实体、去重关系，生成统一图谱。</p></div>
+    </div>
+    """, unsafe_allow_html=True)
     # —— 图谱拓扑合并（布局/组件序排对齐参考代码 app.py 图谱合并与管理界面）——
     with st.container(border=True):
         st.markdown("##### 图谱拓扑合并")
@@ -6011,7 +6241,13 @@ with tab_manage:
 with tab_mineru:
     from jianghuai_app.mineru_results_ui import render_mineru_results
 
-    render_mineru_results(request, api_base)
+    st.markdown("""
+    <div class="ks-page-head">
+        <div><h2>MinerU 解析记录</h2><p>查看保存在本地目录中的解析结果、异常与原始压缩包。</p></div>
+    </div>
+    """, unsafe_allow_html=True)
+    with st.container(border=True):
+        render_mineru_results(request, api_base)
 
 # -----------------------------------------------------------------------------
 # 隐藏触发器按钮（放在最后，确保 DOM 中存在）

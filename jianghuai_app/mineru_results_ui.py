@@ -47,7 +47,6 @@ def render_mineru_results(request, api_base):
         else:
             st.error(f"删除失败（HTTP {response.status_code}），请稍后重试。")
 
-    st.subheader("MinerU 解析记录")
     st.caption("展示当前保存目录中的全部记录，包括未入库和解析异常的结果。状态仅表示 MinerU 解析情况。")
     archive_query = st.text_input("按原文件名搜索", key="mineru_archive_query")
     archive_page = st.number_input("页码（每页 20 条）", min_value=1, value=1, step=1,
