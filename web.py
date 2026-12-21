@@ -15,27 +15,27 @@ from urllib.parse import urlsplit
 # ==================== 设计令牌（Design Tokens） ====================
 # 全站统一设计规范：色彩、间距、圆角、阴影、字体层级
 THEME = {
-    # 语义色
-    "primary": "#2563eb",
-    "primary_hover": "#1d4ed8",
-    "secondary": "#64748b",
-    "success": "#16a34a",
-    "warning": "#d97706",
-    "danger": "#dc2626",
-    "info": "#0891b2",
+    # 语义色（取自“知栈”高保真稿：柔和纸面 + 紫罗兰品牌色）
+    "primary": "#6146df",
+    "primary_hover": "#5034ce",
+    "secondary": "#626b81",
+    "success": "#13815e",
+    "warning": "#b26a1b",
+    "danger": "#bd3e58",
+    "info": "#3c68c8",
     # 中性色（表面层）
-    "bg_page": "#f8fafc",
+    "bg_page": "#f7f8fc",
     "bg_surface": "#ffffff",
-    "bg_subtle": "#f1f5f9",
-    "border": "#e2e8f0",
-    "border_strong": "#cbd5e1",
+    "bg_subtle": "#f6f5fb",
+    "border": "#e8eaf2",
+    "border_strong": "#dce0ed",
     # 文本色
-    "text_primary": "#0f172a",
-    "text_secondary": "#475569",
-    "text_disabled": "#94a3b8",
-    # 图谱专用（深色画布）
-    "graph_bg": "#0f172a",
-    "graph_font": "#e2e8f0",
+    "text_primary": "#1b2032",
+    "text_secondary": "#626b81",
+    "text_disabled": "#788197",
+    # 图谱专用（浅色画布）
+    "graph_bg": "#f7f8fc",
+    "graph_font": "#1b2032",
     # 间距（8dp 栅格）
     "space_xs": "8px",
     "space_sm": "16px",
@@ -45,30 +45,30 @@ THEME = {
     # 圆角
     "radius_sm": "6px",
     "radius_md": "8px",
-    "radius_lg": "12px",
+    "radius_lg": "14px",
 }
 
 # 图谱配色规范（按节点类型 / 关系语义区分）
 GRAPH_THEME = {
-    # 节点配色：按 type 属性区分颜色 + 形状
+    # 节点配色：按 type 属性区分颜色 + 形状（与工作台紫/绿/琥珀色系一致）
     "node_colors": {
-        "entity":   {"background": "#3b82f6", "border": "#1d4ed8",
+        "entity":   {"background": "#6146df", "border": "#5034ce",
                      "shape": "dot",     "size": 18},
-        "event":    {"background": "#f59e0b", "border": "#b45309",
+        "event":    {"background": "#d08a2e", "border": "#a86a17",
                      "shape": "diamond", "size": 16},
-        "raw_text": {"background": "#94a3b8", "border": "#64748b",
+        "raw_text": {"background": "#9aa1b5", "border": "#777f95",
                      "shape": "box",     "size": 12},
-        "default":  {"background": "#64748b", "border": "#475569",
+        "default":  {"background": "#7c8499", "border": "#5f6678",
                      "shape": "dot",     "size": 16},
     },
     # 边配色：按 relation 语义分类
     "edge_colors": {
-        "spatial":  "#10b981",
-        "temporal": "#8b5cf6",
-        "belong":   "#06b6d4",
-        "event":    "#f59e0b",
-        "text":     "#94a3b8",
-        "default":  "#64748b",
+        "spatial":  "#3f9e7c",
+        "temporal": "#8b6cf0",
+        "belong":   "#4f8fbf",
+        "event":    "#d08a2e",
+        "text":     "#9aa1b5",
+        "default":  "#7c8499",
     },
     # 关系类型→分类映射（关键词匹配）
     "relation_keywords": {
@@ -105,6 +105,12 @@ _ICONS = {
     "pin": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
     "check-circle": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21.801 10A10 10 0 1 1 17 3.335"/><path d="m9 11 3 3L22 4"/></svg>',
     "x-circle": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>',
+    "layers": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 12.18-9.17 4.16a2 2 0 0 1-1.66 0L2 12.18"/><path d="m22 17.18-9.17 4.16a2 2 0 0 1-1.66 0L2 17.18"/></svg>',
+    "image": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>',
+    "audio-lines": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>',
+    "video": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></svg>',
+    "search": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+    "database": '<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>',
 }
 
 
@@ -218,13 +224,13 @@ def _build_graph_legend() -> str:
 # ==================== 全局样式注入（已迁移至 inject_custom_css 主题系统） ====================
 
 st.set_page_config(
-    page_title="GraphRAG 知识库系统",
+    page_title="GraphRAG · 多模态知识工作台",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="auto"
 )
 
 if "theme_mode" not in st.session_state:
-    st.session_state.theme_mode = "dark"
+    st.session_state.theme_mode = "light"
 
 
 # -----------------------------------------------------------------------------
@@ -399,31 +405,102 @@ def inject_top_bar_buttons():
 def inject_custom_css():
     is_dark = st.session_state.theme_mode == "dark"
 
-    # -- CSS 规则（只使用 var() 占位，永不硬编码颜色值）------------------------
-    css_content = """/* 全局背景与文字 */
-[data-testid="stAppViewContainer"] {
-    background-color: var(--bg-main) !important;
-    color: var(--text-primary) !important;
+    css_content = """/* =====================================================================
+   知栈式多模态知识工作台 · 全局视觉系统
+   纸面 / 紫罗兰品牌色 / 细线面板 / 低饱和语义色
+   ===================================================================== */
+
+/* ---------- 画布与基础排版 ---------- */
+html, body {
+    background: var(--bg-main) !important;
 }
-[data-testid="stDecoration"], [data-testid="stToolbar"], footer {
+[data-testid="stAppViewContainer"] {
+    background: var(--bg-main) !important;
+    color: var(--text-primary) !important;
+    font-family: "PingFang SC", "Microsoft YaHei", "Inter", -apple-system,
+        BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+}
+[data-testid="stDecoration"],
+footer {
     display: none !important;
 }
-[data-testid="stHeader"], .stAppHeader {
-    background: transparent !important;
-}
-
-/* 隐藏原生折叠按钮 */
-[data-testid="stSidebarCollapseButton"],
-[data-testid="stSidebarCollapsedControl"] {
-    opacity: 0 !important;
+/* 保留 stHeader / stToolbar / stStatusWidget：长任务运行时仍需 Stop / Rerun。
+   把运行时控件固定在顶栏下方右侧，不参与页面布局。 */
+[data-testid="stHeader"],
+.stAppHeader {
+    display: block !important;
+    height: 0 !important;
+    visibility: hidden !important;
     pointer-events: none !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
 }
+[data-testid="stToolbar"] {
+    display: flex !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+    position: fixed !important;
+    top: 62px !important;
+    right: 18px !important;
+    left: auto !important;
+    width: auto !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    z-index: 999999 !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    justify-content: flex-end !important;
+}
+[data-testid="stToolbar"] > div {
+    width: auto !important;
+    height: auto !important;
+    flex: 0 0 auto !important;
+}
+[data-testid="stStatusWidget"] {
+    display: flex !important;
+    visibility: visible !important;
+    opacity: 0.72;
+}
+[data-testid="stStatusWidget"]:hover {
+    opacity: 1;
+}
+/* Streamlit 原生主菜单与新顶栏重复，隐藏；主题切换已由顶栏按钮承载。 */
+[data-testid="stMainMenuButton"],
+[data-testid="stAppDeployButton"] {
+    display: none !important;
+}
+[data-testid="stMainBlockContainer"] {
+    max-width: 1320px !important;
+    padding: 82px 28px 56px !important;
+}
+@media (min-width: 1600px) {
+    [data-testid="stMainBlockContainer"] { max-width: 1460px !important; }
+}
+[data-testid="stVerticalBlock"] { gap: 0.8rem !important; }
+[data-testid="stHorizontalBlock"] { gap: 0.8rem !important; }
+[data-testid="stElementContainer"] { min-width: 0; }
 
-/* 主画布边距 */
-.main .block-container {
-    padding-top: 3.6rem !important;
-    padding-bottom: 3rem !important;
-    max-width: 1280px;
+/* ---------- 顶栏（由 inject_top_bar_buttons 注入） ---------- */
+#ks-topbar {
+    position: fixed;
+    inset: 0 0 auto 0;
+    height: 58px;
+    z-index: 1000000;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 0 20px 0 14px;
+    background: var(--bg-card);
+    background: color-mix(in srgb, var(--bg-card) 94%, transparent);
+    -webkit-backdrop-filter: saturate(140%) blur(12px);
+    backdrop-filter: saturate(140%) blur(12px);
+    border-bottom: 1px solid var(--border-color);
 }
 
 /* 卡片容器 */
@@ -649,340 +726,411 @@ div[data-baseweb="textarea"] textarea::placeholder {
     -webkit-text-fill-color: var(--text-primary) !important;
 }
 
-/* 多选标签 */
-span[data-baseweb="tag"] {
-    background-color: var(--btn-hover-bg) !important;
-    border: 1px solid var(--accent-44) !important;
-    border-radius: 4px !important;
-}
-span[data-baseweb="tag"] span {
-    color: var(--accent-color) !important;
-}
-
-/* 下拉菜单面板（portal 层，全局匹配） */
-div[data-baseweb="popover"], ul[role="listbox"], div[data-baseweb="menu"] {
-    background-color: var(--bg-card) !important;
+/* ---------- 面板：st.container(border=True) ---------- */
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+    padding: 18px !important;
     border: 1px solid var(--border-color) !important;
-    color: var(--text-primary) !important;
+    border-radius: 14px !important;
+    background: var(--bg-card) !important;
+    box-shadow: var(--card-shadow) !important;
 }
-div[data-baseweb="popover"] div {
-    color: var(--text-primary) !important;
-}
-li[role="option"] {
-    background-color: var(--bg-card) !important;
-    color: var(--text-primary) !important;
-}
-li[role="option"]:hover, li[role="option"][aria-selected="true"] {
-    background-color: var(--btn-hover-bg) !important;
-    color: var(--accent-color) !important;
+[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] > [data-testid="stVerticalBlock"] {
+    border: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    box-shadow: none !important;
 }
 
-/* ---- 文本输入框 (React Aria / stTextInput 1.6+ 真实结构) ---- */
-[data-testid="stTextInput"] [data-testid="stTextInputRootElement"] {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
+/* ---------- 标题与正文 ---------- */
+.stMarkdown h1, .stMarkdown h2, .stMarkdown h3,
+.stMarkdown h4, .stMarkdown h5, .stMarkdown h6 {
+    color: var(--text-primary) !important;
+    letter-spacing: -0.02em;
 }
-[data-testid="stTextInput"] [data-testid="stTextInputRootElement"]:focus-within {
+.stMarkdown h5, [data-testid="stMarkdownContainer"] h5 {
+    margin: 0 !important;
+    padding: 0 0 10px !important;
+    font-size: 15px !important;
+    font-weight: 720 !important;
+    line-height: 1.3 !important;
+}
+.stMarkdown h4, [data-testid="stMarkdownContainer"] h4 {
+    margin: 4px 0 8px !important;
+    padding: 0 !important;
+    font-size: 14px !important;
+    font-weight: 700 !important;
+}
+.stMarkdown h3, [data-testid="stMarkdownContainer"] h3 {
+    margin: 0 0 8px !important;
+    padding: 0 !important;
+    font-size: 17px !important;
+    font-weight: 740 !important;
+}
+.stMarkdown p, .stMarkdown li { color: var(--text-primary); }
+.stMarkdown p { font-size: 13px; line-height: 1.7; }
+[data-testid="stCaptionContainer"] p,
+[data-testid="stCaptionContainer"] {
+    color: var(--text-muted) !important;
+    font-size: 11.5px !important;
+    line-height: 1.6 !important;
+}
+.stMarkdown a { color: var(--accent-ink) !important; text-underline-offset: 2px; }
+.stMarkdown hr { border: 0; border-top: 1px solid var(--border-color); margin: 16px 0; }
+.stMarkdown ul, .stMarkdown ol { padding-left: 1.25rem; }
+.stMarkdown code, :not(pre) > code {
+    padding: 0.1em 0.36em;
+    border-radius: 4px;
+    border: 1px solid var(--border-color);
+    background: var(--badge-bg) !important;
+    color: var(--accent-ink) !important;
+    font-size: 0.92em;
+}
+.stMarkdown pre, [data-testid="stCodeBlock"] pre {
+    border: 1px solid var(--border-color) !important;
+    border-radius: 10px !important;
+    background: var(--bg-subtle) !important;
+    color: var(--text-primary) !important;
+}
+.stMarkdown table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    display: block;
+    overflow-x: auto;
+}
+.stMarkdown th {
+    text-align: left;
+    font-weight: 650;
+    color: var(--text-secondary);
+    background: var(--bg-subtle);
+    border-bottom: 1px solid var(--strong-line);
+    padding: 7px 9px;
+    white-space: nowrap;
+}
+.stMarkdown td {
+    border-bottom: 1px solid var(--border-color);
+    padding: 7px 9px;
+    color: var(--text-primary);
+}
+
+/* ---------- 表单控件 ---------- */
+[data-testid="stWidgetLabel"] p, .stLabel p, label p {
+    color: var(--text-secondary) !important;
+    font-size: 11.5px !important;
+    font-weight: 600 !important;
+}
+[data-testid="stTextInputRootElement"],
+[data-testid="stNumberInputContainer"] {
+    min-height: 35px;
+    border: 1px solid var(--field-line) !important;
+    border-radius: 8px !important;
+    background: var(--field-bg) !important;
+    box-shadow: none !important;
+}
+[data-testid="stTextInputRootElement"]:focus-within,
+[data-testid="stNumberInputContainer"]:focus-within {
     border-color: var(--accent-color) !important;
+    box-shadow: 0 0 0 3px var(--focus-ring) !important;
 }
-[data-testid="stTextInput"] input {
+[data-testid="stTextInputRootElement"] input,
+[data-testid="stNumberInputContainer"] input,
+.stTextArea textarea,
+textarea {
     color: var(--text-primary) !important;
     -webkit-text-fill-color: var(--text-primary) !important;
+    font-size: 12.5px !important;
 }
-[data-testid="stTextInput"] input::placeholder {
+input::placeholder, textarea::placeholder {
     color: var(--text-muted) !important;
     -webkit-text-fill-color: var(--text-muted) !important;
 }
-
-/* ---- 下拉选择框 (React Aria / .react-aria-ComboBox 真实结构) ---- */
-[data-testid="stSelectbox"] .react-aria-ComboBox > div {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
-}
-[data-testid="stSelectbox"] .react-aria-ComboBox > div:focus-within {
-    border-color: var(--accent-color) !important;
-}
-[data-testid="stSelectbox"] input {
+.stTextArea textarea, [data-testid="stTextArea"] textarea {
+    border: 1px solid var(--field-line) !important;
+    border-radius: 8px !important;
+    background: var(--field-bg) !important;
     color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
+    padding: 8px 10px !important;
+}
+.stTextArea textarea:focus, [data-testid="stTextArea"] textarea:focus {
+    border-color: var(--accent-color) !important;
+    box-shadow: 0 0 0 3px var(--focus-ring) !important;
 }
 
-/* ---- 多选下拉框 (stMultiSelect 真实结构) ---- */
+[data-testid="stSelectbox"] .react-aria-ComboBox > div[role="group"],
+[data-testid="stMultiSelect"] .react-aria-ComboBox > div[role="group"],
 [data-testid="stMultiSelect"] > div > div > div:has(input) {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
+    min-height: 35px;
+    border: 1px solid var(--field-line) !important;
+    border-radius: 8px !important;
+    background: var(--field-bg) !important;
+    box-shadow: none !important;
 }
-[data-testid="stMultiSelect"] > div > div > div:has(input):focus-within {
+[data-testid="stSelectbox"] .react-aria-ComboBox > div[role="group"]:focus-within,
+[data-testid="stMultiSelect"] .react-aria-ComboBox > div[role="group"]:focus-within {
     border-color: var(--accent-color) !important;
+    box-shadow: 0 0 0 3px var(--focus-ring) !important;
 }
+[data-testid="stSelectbox"] input,
 [data-testid="stMultiSelect"] input {
     color: var(--text-primary) !important;
     -webkit-text-fill-color: var(--text-primary) !important;
+    font-size: 12.5px !important;
 }
-[data-testid="stMultiSelect"] input::placeholder {
+[data-testid="stSelectbox"] svg,
+[data-testid="stMultiSelect"] svg {
     color: var(--text-muted) !important;
-    -webkit-text-fill-color: var(--text-muted) !important;
+    fill: var(--text-muted) !important;
 }
+span[data-baseweb="tag"] {
+    background: var(--wash) !important;
+    border: 1px solid var(--accent-44) !important;
+    border-radius: 5px !important;
+}
+span[data-baseweb="tag"] span { color: var(--accent-ink) !important; }
 
-/* ---- 下拉选项弹出面板 (portal 层 [role="listbox"] 真实结构) ---- */
-[role="listbox"] {
-    background-color: var(--bg-card) !important;
-}
-:has(> [role="listbox"]) {
-    background-color: var(--bg-card) !important;
-    border: 1px solid var(--border-color) !important;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15) !important;
-}
-[role="listbox"] [role="option"] {
-    background-color: var(--bg-card) !important;
+/* 下拉弹层（portal 层） */
+div[data-baseweb="popover"],
+[role="listbox"],
+[data-testid="stSelectboxVirtualDropdown"] {
+    background: var(--bg-card) !important;
     color: var(--text-primary) !important;
+    border: 1px solid var(--border-color) !important;
+    border-radius: 10px !important;
+    box-shadow: 0 10px 30px rgba(20, 18, 32, 0.14) !important;
 }
-[role="listbox"] [role="option"][aria-selected="true"],
-[role="listbox"] [role="option"]:hover {
-    background-color: var(--btn-hover-bg) !important;
-    color: var(--accent-color) !important;
+[role="option"], li[role="option"] {
+    background: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+    font-size: 12.5px !important;
+}
+[role="option"]:hover, [role="option"][aria-selected="true"],
+li[role="option"]:hover, li[role="option"][aria-selected="true"] {
+    background: var(--wash) !important;
+    color: var(--accent-ink) !important;
 }
 
-/* ---- 文件拖拽框 ---- */
-[data-testid="stFileUploader"] section {
-    background-color: var(--bg-input) !important;
-    border: 1px dashed var(--border-color) !important;
+[data-testid="stSlider"] [role="slider"] {
+    background: var(--accent-color) !important;
+    border-color: var(--accent-color) !important;
+}
+[data-testid="stSlider"] [data-testid="stSliderTickBar"] { color: var(--text-muted) !important; }
+[data-testid="stCheckbox"] label,
+[data-testid="stCheckbox"] label p,
+[data-testid="stRadio"] label,
+[data-testid="stRadio"] label p {
+    color: var(--text-primary) !important;
+    font-size: 12.5px !important;
+}
+[data-testid="stCheckbox"] input,
+[data-testid="stRadio"] input { accent-color: var(--accent-color); }
+
+/* 文件上传 */
+[data-testid="stFileUploaderDropzone"] {
+    padding: 14px !important;
+    border: 1px dashed var(--strong-line) !important;
+    border-radius: 10px !important;
+    background: var(--bg-subtle) !important;
+}
+[data-testid="stFileUploaderDropzone"]:hover {
+    border-color: var(--accent-44) !important;
+    background: var(--wash) !important;
+}
+[data-testid="stFileUploaderDropzone"] small,
+[data-testid="stFileUploaderDropzone"] span {
+    color: var(--text-secondary) !important;
+    font-size: 11.5px !important;
+}
+[data-testid="stFileUploaderDropzone"] button {
+    background: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+    border: 1px solid var(--strong-line) !important;
     border-radius: 8px !important;
 }
-[data-testid="stFileUploader"] section * {
-    color: var(--text-secondary) !important;
-}
-[data-testid="stFileUploader"] section button {
-    background-color: var(--bg-card) !important;
-    color: var(--text-primary) !important;
-    border: 1px solid var(--border-color) !important;
-}
-[data-testid="stFileUploader"] section button:hover {
-    border-color: var(--accent-color) !important;
-    color: var(--accent-color) !important;
-}
 
-/* ---- 单选框组件 ---- */
-[data-testid="stRadio"] label {
-    color: var(--text-primary) !important;
-}
-[data-testid="stRadio"] div[role="radiogroup"] > label {
-    background-color: transparent !important;
-}
-
-/* ---- 气泡框 ---- */
-div[data-testid="stPopoverBody"] {
-    background-color: var(--bg-card) !important;
-    border: 1px solid var(--border-color) !important;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15) !important;
-}
-
-/* ---- 按钮组件 ----
-   注意：带 help 的按钮（如「拉取模型」↻ 按钮）会被 BaseWeb Tooltip 包裹层
-   插入 .stButton 与 <button> 之间，必须用后代选择器 .stButton button，
-   否则按钮不受主题控制、日间模式下仍为内置暗色背景。 */
+/* ---------- 按钮 ---------- */
 .stButton button,
-[data-testid="stDownloadButton"] button {
-    border-radius: 6px !important;
+[data-testid="stDownloadButton"] button,
+[data-testid="stPopoverButton"],
+[data-testid="stFormSubmitButton"] button {
+    min-height: 35px !important;
+    padding: 6px 12px !important;
+    border-radius: 8px !important;
+    border: 1px solid var(--strong-line) !important;
+    background: var(--btn-bg) !important;
+    color: var(--text-primary) !important;
+    font-size: 12px !important;
     font-weight: 600 !important;
-    font-size: 0.85rem !important;
-    background-color: var(--btn-bg) !important;
-    color: var(--text-primary) !important;
-    border: 1px solid var(--border-color) !important;
-    transition: all 0.15s ease !important;
-}
-.stButton button p,
-.stButton button span,
-[data-testid="stDownloadButton"] button p,
-[data-testid="stDownloadButton"] button span {
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
+    box-shadow: none !important;
+    transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease !important;
 }
 .stButton button:hover,
-[data-testid="stDownloadButton"] button:hover {
-    border-color: var(--accent-color) !important;
-    color: var(--accent-color) !important;
-    background-color: var(--btn-hover-bg) !important;
+[data-testid="stDownloadButton"] button:hover,
+[data-testid="stPopoverButton"]:hover,
+[data-testid="stFormSubmitButton"] button:hover {
+    background: var(--btn-hover-bg) !important;
+    border-color: var(--accent-44) !important;
+    color: var(--accent-ink) !important;
 }
-.stButton button:hover p,
-.stButton button:hover span,
-[data-testid="stDownloadButton"] button:hover p,
-[data-testid="stDownloadButton"] button:hover span {
-    color: var(--accent-color) !important;
-    -webkit-text-fill-color: var(--accent-color) !important;
+.stButton button p, .stButton button span,
+[data-testid="stDownloadButton"] button p,
+[data-testid="stFormSubmitButton"] button p {
+    color: inherit !important;
+    -webkit-text-fill-color: inherit !important;
+    font-size: inherit !important;
+    font-weight: inherit !important;
 }
 .stButton button[kind="primary"],
-[data-testid="stDownloadButton"] button[kind="primary"] {
-    background-color: var(--accent-color) !important;
+button[kind="primary"],
+[data-testid="stBaseButton-primary"],
+[data-testid="stFormSubmitButton"] button[kind="primary"] {
+    background: var(--accent-color) !important;
+    border-color: var(--accent-color) !important;
     color: #ffffff !important;
-    border: none !important;
+    box-shadow: 0 2px 3px rgba(69, 43, 182, 0.16) !important;
+}
+.stButton button[kind="primary"]:hover,
+button[kind="primary"]:hover,
+[data-testid="stBaseButton-primary"]:hover {
+    background: var(--accent-dark) !important;
+    border-color: var(--accent-dark) !important;
+    color: #ffffff !important;
 }
 .stButton button[kind="primary"] p,
 .stButton button[kind="primary"] span,
-[data-testid="stDownloadButton"] button[kind="primary"] p,
-[data-testid="stDownloadButton"] button[kind="primary"] span {
+[data-testid="stBaseButton-primary"] p {
     color: #ffffff !important;
     -webkit-text-fill-color: #ffffff !important;
 }
-
-/* ---- Markdown 文案强制颜色映射 ---- */
-.stMarkdown, .stMarkdown p, label, .stLabel p {
-    color: var(--text-primary) !important;
-}
-.stCaption, .stCaption p {
-    color: var(--text-muted) !important;
-}
-
-/* ---- 滑块 (Slider) 组件 ---- */
-[data-testid="stSlider"] label {
-    color: var(--text-primary) !important;
-}
-
-/* ---- Expander 展开组件 ---- */
-[data-testid="stExpander"] {
-    background-color: var(--bg-card) !important;
+[data-testid="stPopoverBody"] {
+    background: var(--bg-card) !important;
     border: 1px solid var(--border-color) !important;
-    color: var(--text-primary) !important;
-}
-/* 折叠栏标题栏（日间模式下 emotion 硬编码夜间背景，强制覆盖为卡片底色 + 主题文字色） */
-[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"],
-[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"]:hover,
-[data-testid="stExpander"] details > summary {
-    background-color: var(--bg-card) !important;
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
-}
-[data-testid="stExpander"] [data-testid="stExpanderToggleHeader"] span,
-[data-testid="stExpander"] [data-testid="StyledExpanderText"] span,
-[data-testid="stExpander"] details > summary span {
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
+    border-radius: 12px !important;
+    box-shadow: 0 12px 32px rgba(20, 18, 32, 0.16) !important;
 }
 
-/* ---- 复选框标签（修日间模式白字与白底融合问题） ---- */
-[data-testid="stCheckbox"] label,
-[data-testid="stCheckbox"] label p,
-[data-testid="stCheckbox"] label span {
+/* ---------- 折叠面板 ---------- */
+[data-testid="stExpander"] {
+    border: 1px solid var(--border-color) !important;
+    border-radius: 12px !important;
+    background: var(--bg-card) !important;
+    overflow: hidden;
+}
+[data-testid="stExpander"] details { border: 0 !important; background: transparent !important; }
+[data-testid="stExpander"] summary {
+    padding: 10px 12px !important;
+    background: var(--bg-card) !important;
+    color: var(--text-primary) !important;
+    font-size: 12.5px !important;
+    font-weight: 600 !important;
+}
+[data-testid="stExpander"] summary:hover { background: var(--bg-subtle) !important; }
+[data-testid="stExpander"] summary p,
+[data-testid="stExpander"] summary span {
     color: var(--text-primary) !important;
     -webkit-text-fill-color: var(--text-primary) !important;
+    font-size: inherit !important;
 }
-
-/* ---- 文件片段内容自适应：过长文本换行/缩小，过宽表格可滚动不溢出 ---- */
-[data-testid="stExpander"] .stMarkdown,
-[data-testid="stExpander"] [data-testid="stMarkdownContainer"] {
-    overflow-x: auto !important;
-    overflow-y: hidden !important;
-    max-width: 100% !important;
+[data-testid="stExpanderDetails"] {
+    padding: 0 12px 12px !important;
+    background: var(--bg-card) !important;
 }
 [data-testid="stExpander"] .stMarkdown p {
-    word-break: break-word !important;
-    white-space: pre-wrap !important;
-    overflow-wrap: anywhere !important;
-    font-size: 0.85rem !important;
-    line-height: 1.5 !important;
+    font-size: 12.5px !important;
+    line-height: 1.65 !important;
+    word-break: break-word;
 }
-[data-testid="stExpander"] .stMarkdown table {
-    max-width: 100% !important;
-    table-layout: auto !important;
-    display: block !important;
-    overflow-x: auto !important;
-    border-collapse: collapse !important;
-}
-[data-testid="stExpander"] .stMarkdown table th,
-[data-testid="stExpander"] .stMarkdown table td {
-    color: var(--text-primary) !important;
+
+/* ---------- 提示条 ---------- */
+[data-testid="stAlert"] {
     border: 1px solid var(--border-color) !important;
-    padding: 4px 8px !important;
-    font-size: 0.8rem !important;
-    white-space: nowrap !important;
-}
-[data-testid="stExpander"] [data-testid="stCodeBlock"],
-[data-testid="stExpander"] pre {
-    white-space: pre-wrap !important;
-    word-break: break-word !important;
-    overflow-wrap: anywhere !important;
-    max-width: 100% !important;
-}
-
-/* ---- 主题切换平滑过渡（仅主容器颜色变化，0.15s 短过渡避免卡顿） ---- */
-[data-testid="stAppViewContainer"],
-[data-testid="stSidebar"] {
-    transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease !important;
-}
-
-/* ==== 按钮背景强制覆盖（修复日间模式按钮仍为黑色）==== */
-.stButton button:not([kind="primary"]),
-[data-testid="stDownloadButton"] button:not([kind="primary"]) {
-    background-color: var(--btn-bg) !important;
-    color: var(--text-primary) !important;
-    border-color: var(--border-color) !important;
-}
-.stButton button:not([kind="primary"]):hover,
-[data-testid="stDownloadButton"] button:not([kind="primary"]):hover {
-    background-color: var(--btn-hover-bg) !important;
-    color: var(--accent-color) !important;
-    border-color: var(--accent-color) !important;
-}
-.stButton button:not([kind="primary"]):hover p,
-.stButton button:not([kind="primary"]):hover span,
-[data-testid="stDownloadButton"] button:not([kind="primary"]):hover p,
-[data-testid="stDownloadButton"] button:not([kind="primary"]):hover span {
-    color: var(--accent-color) !important;
-    -webkit-text-fill-color: var(--accent-color) !important;
-}
-
-/* =====================================================================
-   二次修复：精准同步单选/内联代码/Popover按钮/虚拟下拉面板主题色
-   ===================================================================== */
-
-/* ---- 单选框选项文字（实为 <p>，emotion 硬编码夜间色） ---- */
-[data-testid="stRadio"] p,
-[data-testid="stRadio"] [data-testid="stRadioOption"] p,
-[data-testid="stRadio"] [data-testid="stWidgetLabel"] p {
+    border-radius: 10px !important;
+    background: var(--bg-card) !important;
     color: var(--text-primary) !important;
 }
+[data-testid="stAlert"] p,
+[data-testid="stAlert"] li,
+[data-testid="stAlert"] [data-testid="stMarkdownContainer"] {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+    font-size: 12.5px !important;
+}
+[data-testid="stAlert"]:has([data-testid="stAlertContentSuccess"]) {
+    background: var(--success-bg) !important;
+    border-color: color-mix(in srgb, var(--success) 24%, transparent) !important;
+}
+[data-testid="stAlert"]:has([data-testid="stAlertContentWarning"]) {
+    background: var(--warning-bg) !important;
+    border-color: color-mix(in srgb, var(--warning) 24%, transparent) !important;
+}
+[data-testid="stAlert"]:has([data-testid="stAlertContentError"]) {
+    background: var(--danger-bg) !important;
+    border-color: color-mix(in srgb, var(--danger) 24%, transparent) !important;
+}
+[data-testid="stAlert"]:has([data-testid="stAlertContentInfo"]) {
+    background: var(--info-bg) !important;
+    border-color: color-mix(in srgb, var(--info) 24%, transparent) !important;
+}
+[data-testid="stAlertContainer"] {
+    background: transparent !important;
+    border-radius: 10px !important;
+}
+[data-testid="stAlertContainer"] p,
+[data-testid="stAlertContainer"] li,
+[data-testid="stAlertContainer"] [data-testid="stMarkdownContainer"] {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+}
 
-/* ---- Markdown 内联代码（如画布标题中的 `xxx.pdf`）背景硬编码夜间色 ---- */
-:not(pre) > code {
-    background-color: var(--badge-bg) !important;
-    color: var(--accent-color) !important;
-    padding: 0.1em 0.35em !important;
-    border-radius: 3px !important;
+/* ---------- 轻提示 ---------- */
+[data-testid="stToastContainer"] {
+    background: var(--bg-card) !important;
     border: 1px solid var(--border-color) !important;
+    border-radius: 10px !important;
+    box-shadow: 0 10px 30px rgba(20, 18, 32, 0.16) !important;
+}
+[data-testid="stToast"] {
+    background: transparent !important;
+    color: var(--text-primary) !important;
+}
+[data-testid="stToast"] p,
+[data-testid="stToastText"] {
+    color: var(--text-primary) !important;
+    -webkit-text-fill-color: var(--text-primary) !important;
+    font-size: 12.5px !important;
 }
 
-/* ---- Popover 触发按钮（清除当前文档节点 / 重置整库数据库） ---- */
-button[data-testid="stPopoverButton"],
-[data-testid="stPopoverButton"] button {
-    background-color: var(--btn-bg) !important;
-    color: var(--text-primary) !important;
+/* ---------- 其它 ---------- */
+[data-testid="stSpinner"] > div { border-top-color: var(--accent-color) !important; }
+[data-testid="stSpinner"] p { color: var(--text-secondary) !important; }
+progress { accent-color: var(--accent-color); }
+[data-testid="stJson"] {
     border: 1px solid var(--border-color) !important;
+    border-radius: 10px !important;
+    background: var(--bg-subtle) !important;
 }
-button[data-testid="stPopoverButton"]:hover,
-[data-testid="stPopoverButton"] button:hover {
-    background-color: var(--btn-hover-bg) !important;
-    border-color: var(--accent-color) !important;
-    color: var(--accent-color) !important;
-}
+[data-testid="stIframe"] iframe, iframe { border-radius: 12px; }
+[data-testid="stImage"] img, .stImage img { border-radius: 10px; }
+[data-testid="stAudio"], [data-testid="stVideo"] { border-radius: 10px; overflow: hidden; }
 
-/* ---- 下拉框虚拟滚动弹出面板（ul[data-testid="stSelectboxVirtualDropdown"] 及其包裹层） ----
-   该面板被 portal 直挂到 body 下，且每一层包裹 div 仅包含此弹层，
-   故可用 :has() 安全命中全部包裹层，不影响应用主体其它容器。 */
-[data-testid="stSelectboxVirtualDropdown"],
-div:has([data-testid="stSelectboxVirtualDropdown"]) {
-    background-color: var(--bg-card) !important;
-    border-color: var(--border-color) !important;
+/* 滚动条 */
+* { scrollbar-width: thin; scrollbar-color: var(--strong-line) transparent; }
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb {
+    background: var(--strong-line);
+    border-radius: 99px;
 }
-[data-testid="stSelectboxVirtualDropdown"] [role="option"],
-[data-testid="stSelectboxVirtualDropdown"] li {
-    background-color: var(--bg-card) !important;
-    color: var(--text-primary) !important;
-}
-[data-testid="stSelectboxVirtualDropdown"] [role="option"]:hover,
-[data-testid="stSelectboxVirtualDropdown"] [role="option"][aria-selected="true"],
-[data-testid="stSelectboxVirtualDropdown"] li:hover {
-    background-color: var(--btn-hover-bg) !important;
-    color: var(--accent-color) !important;
+*::-webkit-scrollbar-track { background: transparent; }
+
+/* 键盘可见焦点 */
+button:focus-visible,
+[role="tab"]:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+summary:focus-visible,
+a:focus-visible {
+    outline: 2px solid var(--accent-color) !important;
+    outline-offset: 2px !important;
 }
 
 /* ==== rerun 期间去除整片灰幕，保留 spinner（不设置额外 transforms 避免卡顿） ==== */
@@ -1018,47 +1166,90 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     # -- 两套 CSS 变量值 ------------------------------------------------
     if is_dark:
         vars_value = {
-            "bg-main":       "#0b0e14",
-            "bg-card":       "#161b22",
-            "bg-input":      "#0b0e14",
-            "bg-sidebar":    "#11151c",
-            "border-color":  "#262d3d",
-            "text-primary":  "#f1f5f9",
-            "text-secondary":"#94a3b8",
-            "text-muted":    "#64748b",
-            "accent-color":  "#3b82f6",
-            "accent-44":     "#3b82f644",
-            "accent-55":     "#3b82f655",
-            "badge-bg":      "#0b0e14",
-            "btn-hover-bg":  "rgba(59, 130, 246, 0.1)",
-            "card-shadow":   "0 4px 20px rgba(0, 0, 0, 0.25)",
-            "header-grad":   "linear-gradient(180deg, #161b22 0%, #11151c 100%)",
-            "btn-bg":        "#1f242d",
+            "bg-main": "#100e18",
+            "bg-card": "#181624",
+            "bg-sidebar": "#15131f",
+            "bg-subtle": "#201d2e",
+            "bg-input": "#14121e",
+            "border-color": "#282436",
+            "strong-line": "#37324a",
+            "text-primary": "#eef0f8",
+            "text-secondary": "#a6acc0",
+            "text-muted": "#8189a1",
+            "accent-color": "#8b6cf0",
+            "accent-dark": "#9b80f5",
+            "accent-ink": "#b9a7ff",
+            "accent-44": "rgba(139, 108, 240, 0.30)",
+            "accent-55": "rgba(139, 108, 240, 0.40)",
+            "wash": "#241d3a",
+            "badge-bg": "#14121e",
+            "btn-bg": "#1d1a2a",
+            "btn-hover-bg": "#241d3a",
+            "field-bg": "#14121e",
+            "field-line": "#353048",
+            "focus-ring": "rgba(139, 108, 240, 0.24)",
+            "card-shadow": "0 1px 2px rgba(0, 0, 0, 0.25)",
+            "header-grad": "linear-gradient(180deg, #181624 0%, #15131f 100%)",
+            "success": "#4fbf96",
+            "success-bg": "#15291f",
+            "danger": "#ec7a8e",
+            "danger-bg": "#2c161c",
+            "warning": "#e0a35c",
+            "warning-bg": "#2a2115",
+            "info": "#7fa3ed",
+            "info-bg": "#161f31",
+            "hero-bg1": "#1d1830",
+            "hero-bg2": "#191a2c",
+            "hero-line": "#332b4d",
+            "orbit-glow": "rgba(120, 96, 220, 0.22)",
+            "orbit-line": "rgba(139, 108, 240, 0.35)",
+            "orbit-grid": "rgba(180, 160, 255, 0.09)",
         }
     else:
         vars_value = {
-            "bg-main":       "#f8fafc",
-            "bg-card":       "#ffffff",
-            "bg-input":      "#ffffff",
-            "bg-sidebar":    "#f1f5f9",
-            "border-color":  "#e2e8f0",
-            "text-primary":  "#0f172a",
-            "text-secondary":"#475569",
-            "text-muted":    "#94a3b8",
-            "accent-color":  "#2563eb",
-            "accent-44":     "#2563eb44",
-            "accent-55":     "#2563eb55",
-            "badge-bg":      "#f1f5f9",
-            "btn-hover-bg":  "rgba(37, 99, 235, 0.08)",
-            "card-shadow":   "0 2px 12px rgba(0, 0, 0, 0.04)",
-            "header-grad":   "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)",
-            "btn-bg":        "#ffffff",
+            "bg-main": "#f7f8fc",
+            "bg-card": "#ffffff",
+            "bg-sidebar": "#ffffff",
+            "bg-subtle": "#f6f5fb",
+            "bg-input": "#ffffff",
+            "border-color": "#e8eaf2",
+            "strong-line": "#dce0ed",
+            "text-primary": "#1b2032",
+            "text-secondary": "#626b81",
+            "text-muted": "#697286",
+            "accent-color": "#6146df",
+            "accent-dark": "#5034ce",
+            "accent-ink": "#5236c4",
+            "accent-44": "rgba(97, 70, 223, 0.27)",
+            "accent-55": "rgba(97, 70, 223, 0.33)",
+            "wash": "#f0ebff",
+            "badge-bg": "#f6f5fb",
+            "btn-bg": "#ffffff",
+            "btn-hover-bg": "#f0ebff",
+            "field-bg": "#ffffff",
+            "field-line": "#dce0ed",
+            "focus-ring": "rgba(97, 70, 223, 0.14)",
+            "card-shadow": "0 1px 2px rgba(27, 32, 50, 0.04)",
+            "header-grad": "linear-gradient(180deg, #ffffff 0%, #f6f5fb 100%)",
+            "success": "#13815e",
+            "success-bg": "#e9f7ef",
+            "danger": "#bd3e58",
+            "danger-bg": "#fff0f2",
+            "warning": "#b26a1b",
+            "warning-bg": "#fdf3e7",
+            "info": "#3c68c8",
+            "info-bg": "#eaf0fe",
+            "hero-bg1": "#f1edff",
+            "hero-bg2": "#edf0ff",
+            "hero-line": "#e6defa",
+            "orbit-glow": "rgba(211, 196, 255, 0.68)",
+            "orbit-line": "rgba(172, 153, 239, 0.62)",
+            "orbit-grid": "rgba(119, 96, 213, 0.11)",
         }
 
-    # -- 注入：只创建一次 <style>，每次 run 仅更新 CSS 变量值 -------------------
     escaped_css = css_content.replace("\\", "\\\\").replace("`", "\\`")
-    vars_json   = json.dumps(vars_value)
-    mode_str    = json.dumps("dark" if is_dark else "light")
+    vars_json = json.dumps(vars_value)
+    mode_str = json.dumps("dark" if is_dark else "light")
 
     st.iframe(f"""<!DOCTYPE html>
 <html>
@@ -1068,22 +1259,21 @@ div:has([data-testid="stSelectboxVirtualDropdown"]) {
     var parentDoc = window.parent.document;
     var root = parentDoc.documentElement;
 
-    // 1. 仅首次创建 <style> 标签（CSS 规则不包含硬编码颜色，永远有效）
+    // 1. 样式标签：内容随版本更新，开发态也能即时生效
     var styleId = 'custom-theme-css-v2';
     var styleEl = parentDoc.getElementById(styleId);
     if (!styleEl) {{
         styleEl = parentDoc.createElement('style');
         styleEl.id = styleId;
-        styleEl.textContent = `{escaped_css}`;
         parentDoc.head.appendChild(styleEl);
     }}
+    styleEl.textContent = `{escaped_css}`;
 
-    // 2. 每次 run 都更新 :root 上的 CSS 自定义属性值（实现主题切换）
+    // 2. 每次 run 都更新 :root 上的 CSS 自定义属性值
     var vars = {vars_json};
     for (var key in vars) {{
         root.style.setProperty('--' + key, vars[key]);
     }}
-    // 同步 :root 主题标记，供主题按钮的 JS 端瞬时切换识别当前模式
     root.setAttribute('data-theme-mode', {mode_str});
 }})();
 </script>
