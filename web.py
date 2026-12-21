@@ -238,133 +238,113 @@ if "theme_mode" not in st.session_state:
 # -----------------------------------------------------------------------------
 def inject_top_bar_buttons():
     is_dark = st.session_state.theme_mode == "dark"
+    theme_hint = "切换至日间模式" if is_dark else "切换至夜间模式"
 
-    bg_color = "#161b22" if is_dark else "#ffffff"
-    text_color = "#f1f5f9" if is_dark else "#0f172a"
-    border_color = "#262d3d" if is_dark else "#e2e8f0"
-
-    # 两套主题变量值（用于主题切换按钮的 JS 端瞬时切换，避免切换卡顿）
     _dark_vars = json.dumps({
-        "bg-main": "#0b0e14", "bg-card": "#161b22", "bg-input": "#0b0e14",
-        "bg-sidebar": "#11151c", "border-color": "#262d3d",
-        "text-primary": "#f1f5f9", "text-secondary": "#94a3b8", "text-muted": "#64748b",
-        "accent-color": "#3b82f6", "accent-44": "#3b82f644", "accent-55": "#3b82f655",
-        "badge-bg": "#0b0e14", "btn-hover-bg": "rgba(59, 130, 246, 0.1)",
-        "card-shadow": "0 4px 20px rgba(0, 0, 0, 0.25)",
-        "header-grad": "linear-gradient(180deg, #161b22 0%, #11151c 100%)", "btn-bg": "#1f242d",
+        "bg-main": "#100e18", "bg-card": "#181624", "bg-sidebar": "#15131f",
+        "bg-subtle": "#201d2e", "bg-input": "#14121e",
+        "border-color": "#282436", "strong-line": "#37324a",
+        "text-primary": "#eef0f8", "text-secondary": "#a6acc0", "text-muted": "#8189a1",
+        "accent-color": "#8b6cf0", "accent-dark": "#9b80f5", "accent-ink": "#b9a7ff",
+        "accent-44": "rgba(139, 108, 240, 0.30)", "accent-55": "rgba(139, 108, 240, 0.40)",
+        "wash": "#241d3a", "badge-bg": "#14121e", "btn-bg": "#1d1a2a",
+        "btn-hover-bg": "#241d3a", "field-bg": "#14121e", "field-line": "#353048",
+        "focus-ring": "rgba(139, 108, 240, 0.24)",
+        "card-shadow": "0 1px 2px rgba(0, 0, 0, 0.25)",
+        "header-grad": "linear-gradient(180deg, #181624 0%, #15131f 100%)",
+        "success": "#4fbf96", "success-bg": "#15291f",
+        "danger": "#ec7a8e", "danger-bg": "#2c161c",
+        "warning": "#e0a35c", "warning-bg": "#2a2115",
+        "info": "#7fa3ed", "info-bg": "#161f31",
+        "hero-bg1": "#1d1830", "hero-bg2": "#191a2c", "hero-line": "#332b4d",
+        "orbit-glow": "rgba(120, 96, 220, 0.22)",
+        "orbit-line": "rgba(139, 108, 240, 0.35)",
+        "orbit-grid": "rgba(180, 160, 255, 0.09)",
     })
     _light_vars = json.dumps({
-        "bg-main": "#f8fafc", "bg-card": "#ffffff", "bg-input": "#ffffff",
-        "bg-sidebar": "#f1f5f9", "border-color": "#e2e8f0",
-        "text-primary": "#0f172a", "text-secondary": "#475569", "text-muted": "#94a3b8",
-        "accent-color": "#2563eb", "accent-44": "#2563eb44", "accent-55": "#2563eb55",
-        "badge-bg": "#f1f5f9", "btn-hover-bg": "rgba(37, 99, 235, 0.08)",
-        "card-shadow": "0 2px 12px rgba(0, 0, 0, 0.04)",
-        "header-grad": "linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%)", "btn-bg": "#ffffff",
+        "bg-main": "#f7f8fc", "bg-card": "#ffffff", "bg-sidebar": "#ffffff",
+        "bg-subtle": "#f6f5fb", "bg-input": "#ffffff",
+        "border-color": "#e8eaf2", "strong-line": "#dce0ed",
+        "text-primary": "#1b2032", "text-secondary": "#626b81", "text-muted": "#697286",
+        "accent-color": "#6146df", "accent-dark": "#5034ce", "accent-ink": "#5236c4",
+        "accent-44": "rgba(97, 70, 223, 0.27)", "accent-55": "rgba(97, 70, 223, 0.33)",
+        "wash": "#f0ebff", "badge-bg": "#f6f5fb", "btn-bg": "#ffffff",
+        "btn-hover-bg": "#f0ebff", "field-bg": "#ffffff", "field-line": "#dce0ed",
+        "focus-ring": "rgba(97, 70, 223, 0.14)",
+        "card-shadow": "0 1px 2px rgba(27, 32, 50, 0.04)",
+        "header-grad": "linear-gradient(180deg, #ffffff 0%, #f6f5fb 100%)",
+        "success": "#13815e", "success-bg": "#e9f7ef",
+        "danger": "#bd3e58", "danger-bg": "#fff0f2",
+        "warning": "#b26a1b", "warning-bg": "#fdf3e7",
+        "info": "#3c68c8", "info-bg": "#eaf0fe",
+        "hero-bg1": "#f1edff", "hero-bg2": "#edf0ff", "hero-line": "#e6defa",
+        "orbit-glow": "rgba(211, 196, 255, 0.68)",
+        "orbit-line": "rgba(172, 153, 239, 0.62)",
+        "orbit-grid": "rgba(119, 96, 213, 0.11)",
     })
-    vars_value_dark = _dark_vars
-    vars_value_light = _light_vars
-
-    # 用于初始渲染时为 :root 打上当前主题标记，供 JS 端识别"当前是否夜间"
     _initial_mode = "dark" if is_dark else "light"
 
-    # 太阳/月亮 SVG 图标
-    sun_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>"""
-    moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
-    icon_svg = sun_svg if is_dark else moon_svg
+    sun_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.66 6.34l1.41-1.41"></path></svg>"""
+    moon_svg = """<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>"""
+    theme_icon = sun_svg if is_dark else moon_svg
 
     st.iframe(f"""
     <style>html,body{{margin:0;padding:0;overflow:hidden;background:transparent;}}</style>
     <script>
+    (function() {{
         const parentDoc = window.parent.document;
         const root = parentDoc.documentElement;
 
-        // 1. 左上角控制台按钮
-        let sidebarBtn = parentDoc.getElementById('custom-sidebar-toggle-btn');
-        if (!sidebarBtn) {{
-            sidebarBtn = parentDoc.createElement('button');
-            sidebarBtn.id = 'custom-sidebar-toggle-btn';
-            sidebarBtn.innerHTML = `
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right:6px;vertical-align:middle;"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
-                <span>控制台</span>
-            `;
-            parentDoc.body.appendChild(sidebarBtn);
+        let bar = parentDoc.getElementById('ks-topbar');
+        if (!bar) {{
+            bar = parentDoc.createElement('header');
+            bar.id = 'ks-topbar';
+            parentDoc.body.appendChild(bar);
         }}
-        sidebarBtn.style.cssText = `
-            position: fixed;
-            top: 14px;
-            left: 16px;
-            z-index: 999999;
-            background-color: var(--bg-card);
-            color: var(--text-primary);
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            padding: 6px 14px;
-            font-size: 12px;
-            font-weight: 600;
-            letter-spacing: 0.03em;
-            cursor: pointer;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-            display: flex;
-            align-items: center;
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+
+        // 旧版控制台按钮：热更新时移除，避免与新顶栏重复。
+        // 主题按钮可能还存在于旧版 body 上，跳过顶栏内的同名新按钮。
+        const legacySidebarBtn = parentDoc.getElementById('custom-sidebar-toggle-btn');
+        if (legacySidebarBtn) {{ legacySidebarBtn.remove(); }}
+        parentDoc.querySelectorAll('#custom-theme-toggle-btn').forEach(function(el) {{
+            if (!bar.contains(el)) {{ el.remove(); }}
+        }});
+
+        bar.innerHTML = `
+            <div class="ks-tb-left">
+                <button type="button" id="ks-sidebar-toggle" aria-label="打开或收起控制台">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+                </button>
+                <span class="ks-brand-mark">{icon("layers", 17, "#ffffff")}</span>
+                <b class="ks-brand-name">GraphRAG</b>
+                <span class="ks-brand-divider"></span>
+                <span class="ks-brand-label">多模态知识工作台</span>
+            </div>
+            <div class="ks-tb-right">
+                <span class="ks-demo-pill">RAGSDK · 演示工作区</span>
+                <button type="button" id="custom-theme-toggle-btn" title="{theme_hint}" aria-label="{theme_hint}">{theme_icon}</button>
+            </div>
         `;
-        sidebarBtn.onclick = () => {{
+
+        // 侧栏开关：复用 Streamlit 原生按钮，保持布局状态一致
+        const sidebarBtn = parentDoc.getElementById('ks-sidebar-toggle');
+        sidebarBtn.onclick = function() {{
             const selectors = [
-                '[data-testid="stSidebarCollapsedControl"] button',
                 '[data-testid="stSidebarCollapseButton"] button',
-                'button[aria-label="Expand sidebar"]',
+                '[data-testid="stSidebarCollapsedControl"] button',
                 'button[aria-label="Close sidebar"]',
+                'button[aria-label="Expand sidebar"]',
                 '[data-testid="stHeader"] button'
             ];
             for (const selector of selectors) {{
                 const nativeBtn = parentDoc.querySelector(selector);
-                if (nativeBtn) {{
-                    nativeBtn.click();
-                    break;
-                }}
+                if (nativeBtn) {{ nativeBtn.click(); break; }}
             }}
         }};
 
-        // 2. 右上角圆形主题切换按钮
-        let themeBtn = parentDoc.getElementById('custom-theme-toggle-btn');
-        if (!themeBtn) {{
-            themeBtn = parentDoc.createElement('button');
-            themeBtn.id = 'custom-theme-toggle-btn';
-            parentDoc.body.appendChild(themeBtn);
-        }}
-        themeBtn.innerHTML = `{icon_svg}`;
-        themeBtn.title = "{'切换至日间模式' if is_dark else '切换至夜间模式'}";
-        themeBtn.style.cssText = `
-            position: fixed;
-            top: 14px;
-            right: 20px;
-            z-index: 999999;
-            width: 32px;
-            height: 32px;
-            border-radius: 50%;
-            background-color: var(--bg-card);
-            color: var(--text-primary);
-            border: 1px solid var(--border-color);
-            cursor: pointer;
-            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
-            transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 0;
-        `;
-        themeBtn.onmouseover = () => {{
-            themeBtn.style.borderColor = 'var(--accent-color)';
-            themeBtn.style.color = 'var(--accent-color)';
-        }};
-        themeBtn.onmouseout = () => {{
-            themeBtn.style.borderColor = 'var(--border-color)';
-            themeBtn.style.color = 'var(--text-primary)';
-        }};
-
-        // 隐藏触发器按钮
+        // 主题切换：先瞬时切换 CSS 变量，再触发 rerun 同步 session_state
+        // 只在顶栏内查找，避免命中旧版遗留在 body 上的同名按钮
+        const themeBtn = bar.querySelector('#custom-theme-toggle-btn');
         const hideBtn = (function() {{
             const buttons = parentDoc.querySelectorAll('button');
             for (const btn of buttons) {{
@@ -379,19 +359,17 @@ def inject_top_bar_buttons():
             }}
             return null;
         }})();
-
-        themeBtn.onclick = () => {{
-            // 先立即在 JS 端切换 CSS 变量（实现瞬时丝滑切换，不等 rerun）
+        themeBtn.onclick = function() {{
             const isDarkNow = parentDoc.documentElement.getAttribute('data-theme-mode') === 'dark';
             const nextIsDark = !isDarkNow;
-            const darkVars = {vars_value_dark};
-            const lightVars = {vars_value_light};
+            const darkVars = {_dark_vars};
+            const lightVars = {_light_vars};
             const nextVars = nextIsDark ? darkVars : lightVars;
-            for (const k in nextVars) {{ root.style.setProperty('--' + k, nextVars[k]); }}
+            for (const key in nextVars) {{ root.style.setProperty('--' + key, nextVars[key]); }}
             parentDoc.documentElement.setAttribute('data-theme-mode', nextIsDark ? 'dark' : 'light');
-            // 再触发 Streamlit rerun 同步 session_state（状态一致性）
             if (hideBtn) {{ hideBtn.click(); }}
         }};
+    }})();
     </script>
     """, height=1, width=1, tab_index=-1)
 
@@ -502,43 +480,140 @@ footer {
     backdrop-filter: saturate(140%) blur(12px);
     border-bottom: 1px solid var(--border-color);
 }
-
-/* 卡片容器 */
-[data-testid="stVerticalBlockBorderWrapper"] {
-    border: 1px solid var(--border-color) !important;
-    border-radius: 8px !important;
-    box-shadow: var(--card-shadow) !important;
-    background-color: var(--bg-card) !important;
-    padding: 1.25rem !important;
-    margin-bottom: 0.85rem !important;
-    transition: border-color 0.2s ease;
+#ks-topbar .ks-tb-left,
+#ks-topbar .ks-tb-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
 }
-[data-testid="stVerticalBlockBorderWrapper"]:hover {
-    border-color: var(--accent-color) !important;
+#ks-topbar #ks-sidebar-toggle {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
 }
-
-/* 侧边栏样式 */
-[data-testid="stSidebar"] {
-    background-color: var(--bg-sidebar) !important;
-    border-right: 1px solid var(--border-color) !important;
+#ks-topbar #ks-sidebar-toggle:hover {
+    background: var(--wash);
+    color: var(--accent-ink);
+    border-color: var(--accent-44);
 }
-.sidebar-brand {
-    padding-left: 80px;
-    padding-bottom: 1rem;
-    margin-bottom: 1.25rem;
-    border-bottom: 1px solid var(--border-color);
+#ks-topbar .ks-brand-mark {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-grid;
+    place-items: center;
+    color: #fff;
+    background: linear-gradient(155deg, #8566ff, var(--accent-color));
+    box-shadow: 0 2px 5px rgba(97, 70, 223, 0.25);
+    flex: none;
 }
-.sidebar-brand-title {
-    font-size: 0.875rem;
-    font-weight: 700;
+#ks-topbar .ks-brand-name {
+    font-size: 18px;
+    font-weight: 760;
+    letter-spacing: -0.045em;
     color: var(--text-primary);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    white-space: nowrap;
 }
-.sidebar-brand-sub {
-    font-size: 0.72rem;
-    color: var(--text-muted);
-    margin-top: 2px;
+#ks-topbar .ks-brand-divider {
+    width: 1px;
+    height: 16px;
+    background: var(--border-color);
+    margin: 0 2px;
+    flex: none;
+}
+#ks-topbar .ks-brand-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+#ks-topbar .ks-demo-pill {
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    color: var(--accent-ink);
+    background: var(--wash);
+    border: 1px solid var(--accent-44);
+    border-radius: 6px;
+    padding: 4px 8px;
+    white-space: nowrap;
+}
+#ks-topbar #custom-theme-toggle-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    cursor: pointer;
+    color: var(--text-secondary);
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+#ks-topbar #custom-theme-toggle-btn:hover {
+    color: var(--accent-ink);
+    border-color: var(--accent-44);
+    background: var(--wash);
+}
+
+/* ---------- 侧边栏 ---------- */
+[data-testid="stSidebar"] {
+    background: var(--bg-sidebar) !important;
+    border-right: 1px solid var(--border-color) !important;
+    z-index: 999991 !important;
+}
+[data-testid="stSidebarHeader"],
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stSidebarCollapsedControl"] {
+    display: none !important;
+}
+[data-testid="stSidebarContent"] {
+    padding-top: 74px !important;
+    padding-bottom: 22px !important;
+}
+[data-testid="stSidebar"] .stVerticalBlock { gap: 0.55rem !important; }
+[data-testid="stSidebar"] .stMarkdown p,
+[data-testid="stSidebar"] .stMarkdown li {
+    color: var(--text-secondary) !important;
+    font-size: 12px !important;
+}
+[data-testid="stSidebar"] .stMarkdown p strong {
+    color: var(--text-primary) !important;
+    font-size: 12.5px !important;
+    font-weight: 700 !important;
+    letter-spacing: -0.01em;
+}
+[data-testid="stSidebar"] hr {
+    margin: 10px 0 !important;
+}
+[data-testid="stSidebar"] [data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"] {
+    padding: 12px !important;
+    border-radius: 10px !important;
+    background: var(--bg-subtle) !important;
+    box-shadow: none !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpander"] {
+    border-radius: 10px !important;
+    background: var(--bg-subtle) !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {
+    background: var(--bg-subtle) !important;
+    padding: 8px 10px !important;
+    font-size: 12px !important;
+}
+[data-testid="stSidebar"] [data-testid="stExpanderDetails"] {
+    padding: 0 10px 10px !important;
+    background: var(--bg-subtle) !important;
 }
 
 /* Header Dash Card 统一样式 */
@@ -713,17 +788,49 @@ div[data-baseweb="textarea"] textarea::placeholder {
 [data-testid="stMultiselect"] [data-baseweb="select"] {
     background-color: var(--bg-input) !important;
 }
-[data-testid="stMultiselect"] [data-baseweb="select"] > div {
-    background-color: var(--bg-input) !important;
-    border-color: var(--border-color) !important;
+
+/* ---------- 标签页 ---------- */
+[data-testid="stTabs"] { margin-top: 0; }
+[data-testid="stTabs"] > div { border: 0 !important; background: transparent !important; }
+[data-testid="stTabs"] [role="tablist"] {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    min-height: 44px;
+    padding: 0 14px;
+    margin-bottom: 14px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
 }
-[data-testid="stMultiselect"] [data-baseweb="select"] span,
-[data-testid="stMultiselect"] [data-baseweb="select"] div {
-    color: var(--text-primary) !important;
+[data-testid="stTabs"] [role="tablist"]::-webkit-scrollbar { display: none; }
+[data-testid="stTab"] {
+    display: flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 !important;
+    border: 0 !important;
+    border-bottom: 2px solid transparent !important;
+    border-radius: 0 !important;
+    background: transparent !important;
+    color: var(--text-secondary) !important;
+    font-size: 12.5px !important;
+    font-weight: 550 !important;
+    white-space: nowrap;
 }
-[data-testid="stMultiselect"] [data-baseweb="select"] input {
-    color: var(--text-primary) !important;
-    -webkit-text-fill-color: var(--text-primary) !important;
+[data-testid="stTab"]:hover { color: var(--text-primary) !important; }
+[data-testid="stTab"][aria-selected="true"] {
+    color: var(--accent-ink) !important;
+    border-bottom-color: var(--accent-color) !important;
+    font-weight: 650 !important;
+}
+[data-testid="stTab"] p { color: inherit !important; font-size: inherit !important; font-weight: inherit !important; }
+[data-testid="stTabPanel"] {
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
 }
 
 /* ---------- 面板：st.container(border=True) ---------- */
@@ -2441,20 +2548,7 @@ def _invalidate_runtime_config_cache() -> None:
 
 # --------------------------- 侧边栏：服务配置 + 知识库管理 ---------------------------
 with st.sidebar:
-    # 在侧边栏最前端注入按钮强样式（避免 CSS 变量在按钮渲染后才生效导致日间模式仍为黑色）
-    _is_dark = st.session_state.get("theme_mode", "dark") == "dark"
-    _btn_bg = "#1f242d" if _is_dark else "#ffffff"
-    _btn_text = "#f1f5f9" if _is_dark else "#0f172a"
-    _btn_border = "#262d3d" if _is_dark else "#e2e8f0"
     _cfg_ver = _config_widget_version()
-    st.markdown(f"""<style>
-    .stButton button[kind="secondary"] {{
-        background-color: {_btn_bg} !important;
-        color: {_btn_text} !important;
-        border-color: {_btn_border} !important;
-    }}
-    </style>""", unsafe_allow_html=True)
-
     st.markdown(f'{icon_md("settings", 22, "currentColor")}**服务配置**', unsafe_allow_html=True)
     # Replace the old hard-coded localhost value after a deployment change,
     # but preserve an intentional custom address entered by the user.
