@@ -75,6 +75,16 @@ class GraphRetriever(BaseRetriever):
         return self.graph_rag_model.generate([query])[0]
 
 
+def _report_progress(callback, *args):
+    """上报进度；观察者异常只记录日志，不影响图谱构建。"""
+    if callback is None:
+        return
+    try:
+        callback(*args)
+    except Exception as exc:
+        logger.warning("Graph progress callback failed, graph building continues: {}", exc)
+
+
 def _validate_devs_int(devs):
     if not isinstance(devs, list):
         raise ValueError("devs must be list[int]")
@@ -309,6 +319,7 @@ class GraphRAGPipeline:
             **kwargs,
     ) -> list[Document]:
         graph_started = time.perf_counter()
+        on_stage_progress = kwargs.pop("on_stage_progress", None)
         perf_metrics = kwargs.pop("perf_metrics", None)
         joint_extraction = kwargs.pop("joint_extraction", False)
         table_extraction = kwargs.pop("table_extraction", False)
@@ -341,6 +352,13 @@ class GraphRAGPipeline:
                 table_extraction=table_extraction,
             )
             stage_started = time.perf_counter()
+            settled_count = 0
+
+            def on_document_settled():
+                nonlocal settled_count
+                settled_count += 1
+                _report_progress(on_stage_progress, "relation_extraction", settled_count, len(self.docs))
+
             if resume_checkpoint:
                 checkpoint = ExtractionCheckpoint(
                     self.relations_save_path + ".checkpoint",
@@ -357,22 +375,39 @@ class GraphRAGPipeline:
                 logger.info("Graph extraction checkpoint: reused {} records, pending {}/{} documents",
                             len(self.docs) - len(pending_docs), len(pending_docs), len(self.docs))
                 failed_docs = []
+                settled_count = len(self.docs) - len(pending_docs)
+                if on_stage_progress is not None:
+                    _report_progress(on_stage_progress, "relation_extraction", settled_count, len(self.docs))
                 if pending_docs:
                     try:
-                        _, failed_docs = extractor.query(
-                            pending_docs, on_document_complete=checkpoint.add,
-                        )
+                        if on_stage_progress is None:
+                            _, failed_docs = extractor.query(
+                                pending_docs, on_document_complete=checkpoint.add,
+                            )
+                        else:
+                            _, failed_docs = extractor.query(
+                                pending_docs, on_document_complete=checkpoint.add,
+                                on_document_settled=on_document_settled,
+                            )
                     finally:
                         checkpoint.flush()
                 relations = checkpoint.results(self.docs)
             else:
-                relations, failed_docs = extractor.query(self.docs)
+                if on_stage_progress is None:
+                    relations, failed_docs = extractor.query(self.docs)
+                else:
+                    _report_progress(on_stage_progress, "relation_extraction", 0, len(self.docs))
+                    relations, failed_docs = extractor.query(
+                        self.docs, on_document_settled=on_document_settled,
+                    )
             if perf_metrics is not None:
                 perf_metrics["relation_extraction_seconds"] = round(time.perf_counter() - stage_started, 3)
                 perf_metrics["relation_extraction"] = dict(extractor.metrics)
                 perf_metrics["relation_result_count"] = len(relations)
                 perf_metrics["failed_chunk_count"] = len(failed_docs)
             self.docs = []
+            if on_stage_progress is not None:
+                _report_progress(on_stage_progress, "graph_materialized", 0, 1)
             stage_started = time.perf_counter()
             write_to_json(self.relations_save_path, relations, self.encrypt_fn)
             if perf_metrics is not None:
@@ -404,6 +439,8 @@ class GraphRAGPipeline:
             self._setup_graph()
             if perf_metrics is not None:
                 perf_metrics["main_graph_reload_seconds"] = round(time.perf_counter() - stage_started, 3)
+            if on_stage_progress is not None:
+                _report_progress(on_stage_progress, "graph_materialized", 1, 1)
 
             if self.conceptualize:
                 stage_started = time.perf_counter()
@@ -413,7 +450,10 @@ class GraphRAGPipeline:
             logger.info("Graph built successfully")
 
             stage_started = time.perf_counter()
-            self._init_vector_db(batch_size)
+            if on_stage_progress is None:
+                self._init_vector_db(batch_size)
+            else:
+                self._init_vector_db(batch_size, on_stage_progress)
             if perf_metrics is not None:
                 perf_metrics["graph_vector_index_seconds"] = round(time.perf_counter() - stage_started, 3)
             self._clear_rag_model_cache()
@@ -511,14 +551,19 @@ class GraphRAGPipeline:
         except (AttributeError, Exception):
             pass
 
-    def _sync_vector_store_incremental(self, current_texts, vector_store, manifest_path, batch_size, store_name):
+    def _sync_vector_store_incremental(self, current_texts, vector_store, manifest_path, batch_size, store_name,
+                                       event_name=None, on_stage_progress=None):
         manifest = self._load_manifest(manifest_path)
 
         # 只对清单中不存在的文本做增量向量化，避免全量重建和删除存量数据
         new_texts = [t for t in current_texts if t not in manifest]
         if not new_texts:
             logger.info(f"{store_name}: no new texts to embed, skipping.")
+            if on_stage_progress is not None:
+                _report_progress(on_stage_progress, event_name, 0, 0)
             return
+        if on_stage_progress is not None:
+            _report_progress(on_stage_progress, event_name, 0, len(new_texts))
 
         was_disabled = self._disable_auto_save(vector_store)
 
@@ -535,12 +580,13 @@ class GraphRAGPipeline:
             embeddings = self.embedding_model.embed_documents(batch_texts, batch_size=batch_size)
             try:
                 vector_store.add(batch_ids, np.asarray(embeddings))
-                successful_texts.extend(batch_texts)
-                successful_ids.extend(batch_ids)
             except Exception as e:
                 logger.error(f"{store_name}: failed to add vectors for batch starting at {start_index}: {e}")
                 failed = True
                 break
+            successful_texts.extend(batch_texts)
+            successful_ids.extend(batch_ids)
+            _report_progress(on_stage_progress, event_name, len(successful_texts), len(new_texts))
 
         for text, vid in zip(successful_texts, successful_ids):
             manifest[text] = vid
@@ -575,7 +621,7 @@ class GraphRAGPipeline:
             manifest[t] = cid
         self._save_manifest(self.triples_chunks_manifest_path, manifest)
 
-    def _init_vector_db(self, batch_size):
+    def _init_vector_db(self, batch_size, on_stage_progress=None):
         node_names = []
         for node, data in self.graph.get_nodes():
             if not str(node).strip():
@@ -583,8 +629,10 @@ class GraphRAGPipeline:
             node_names.append(str(node))
 
         logger.info("Building node embedding database (incremental)...")
+        node_progress = ("node_vector", on_stage_progress) if on_stage_progress is not None else ()
         self._sync_vector_store_incremental(
-            node_names, self.node_vector_store, self.node_manifest_path, batch_size, "Node embedding"
+            node_names, self.node_vector_store, self.node_manifest_path, batch_size, "Node embedding",
+            *node_progress,
         )
 
         edges = self.graph.get_edges()
@@ -599,8 +647,10 @@ class GraphRAGPipeline:
         self._sync_triples_chunks_store_incremental(triple_names_tmp)
 
         logger.info("Building triple embedding database (incremental)...")
+        triple_progress = ("triple_vector", on_stage_progress) if on_stage_progress is not None else ()
         self._sync_vector_store_incremental(
-            triple_names, self.triples_vector_store, self.triples_manifest_path, batch_size, "Triple embedding"
+            triple_names, self.triples_vector_store, self.triples_manifest_path, batch_size, "Triple embedding",
+            *triple_progress,
         )
 
 

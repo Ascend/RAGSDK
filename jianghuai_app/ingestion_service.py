@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import threading
 import time
 from typing import List, Optional
 
@@ -135,6 +136,33 @@ def _graph_build_warning(graph_metrics: dict, remaining_failed: int,
 _ingest_lock = asyncio.Lock()
 
 
+def _make_stage_observer(progress_id: str, filename: str, retry: bool = False):
+    """把 Pipeline 的真实完成量映射到首轮或重试的独立进度区间。"""
+    ranges = {
+        "relation_extraction": ("抽取实体关系", (0.75, 0.85) if retry else (0.10, 0.55)),
+        "graph_materialized": ("保存知识图谱", (0.85, 0.90) if retry else (0.55, 0.65)),
+        "node_vector": ("构建节点向量", (0.90, 0.94) if retry else (0.65, 0.70)),
+        "triple_vector": ("构建三元组向量", (0.94, 0.98) if retry else (0.70, 0.75)),
+    }
+
+    def observe(stage: str, completed: int, total: int) -> None:
+        stage_range = ranges.get(stage)
+        if stage_range is None:
+            logger.warning("收到未知图谱进度阶段：{}，已跳过该进度事件", stage)
+            return
+        try:
+            label, (start, end) = stage_range
+            fraction = end if total == 0 else start + (end - start) * completed / total
+            _progress_step(
+                progress_id, stage=label, current_file=filename,
+                message=f"{label}：{filename}（{completed}/{total}）",
+                file_fraction=fraction, stage_completed=completed, stage_total=total,
+            )
+        except Exception as exc:
+            logger.warning("更新图谱入库进度失败，不影响入库：{}", exc)
+    return observe
+
+
 async def _ingest_file(parse_result: dict, knowledge_name: str,
                        progress_id: Optional[str] = None) -> dict:
     """入库阶段：存储向量 + 构建知识图谱。
@@ -170,9 +198,10 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         _t_ingest0 = time.time()  # 入库阶段起点（[LV-E2E-INGEST] 的 ingest 分项）
         _progress_step(
             progress_id,
-            stage="抽取实体关系",
+            stage="构建文本向量",
             current_file=filename,
-            message=f"正在抽取实体关系：{filename}",
+            message=f"正在构建文本向量：{filename}",
+            file_fraction=0.02,
         )
         file_obj = parse_result["file_obj"]
         texts = parse_result["texts"]
@@ -220,6 +249,23 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                         "info": "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）",
                     }
             embedding_seconds = 0.0
+            embedded_count = 0
+            embedding_progress_lock = threading.Lock()
+
+            def on_batch_complete(_, batch_len, total):
+                nonlocal embedded_count
+                try:
+                    with embedding_progress_lock:
+                        embedded_count += batch_len
+                        _progress_step(
+                            progress_id, stage="构建文本向量", current_file=filename,
+                            message=f"构建文本向量：{filename}（{embedded_count}/{total}）",
+                            file_fraction=0.02 + 0.08 * embedded_count / total,
+                            stage_completed=embedded_count, stage_total=total,
+                        )
+                except Exception as exc:
+                    logger.warning("更新文本向量进度失败，不影响入库：{}", exc)
+
             # 组合方案：get_embedding 已放大 response_limit_size 至 10MB 上限；
             # 入库路径再显式控制 embedding 批次为 8（embed_documents 默认 32 文本/批）。
             # 高维模型单批响应 ≈ 批数×维度×20.6B：32 批在 8192 维时约 5.2MB 仍安全，
@@ -230,18 +276,23 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
                 nonlocal embedding_seconds
                 start = time.perf_counter()
                 try:
+                    if progress_id:
+                        return emb.embed_documents(
+                            texts, batch_size=bs, on_batch_complete=on_batch_complete,
+                        )
                     return emb.embed_documents(texts, batch_size=bs)
                 finally:
                     embedding_seconds += time.perf_counter() - start
 
-            _progress_step(
-                progress_id,
-                stage="构建向量索引",
-                current_file=filename,
-                message=f"正在写入向量索引：{filename}",
-            )
             stage_started = time.perf_counter()
             knowledge_db.add_file(file_obj, texts, {"dense": embed_fn}, meta_data)
+            _progress_step(
+                progress_id,
+                stage="写入文本索引",
+                current_file=filename,
+                message=f"文本向量已写入：{filename}",
+                file_fraction=0.10,
+            )
             metrics["document_store_seconds"] = round(time.perf_counter() - stage_started, 3)
             metrics["document_embedding_seconds"] = round(embedding_seconds, 3)
 
@@ -273,9 +324,10 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
 
             _progress_step(
                 progress_id,
-                stage="构建知识图谱",
+                stage="抽取实体关系",
                 current_file=filename,
-                message=f"正在构建知识图谱：{filename}",
+                message=f"正在抽取实体关系：{filename}",
+                file_fraction=0.10,
             )
             # Production default: complete tables use deterministic structural
             # extraction; other chunks use one structured request for all three
@@ -292,31 +344,27 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             joint_extraction = use_optimized_extraction
             table_extraction = use_optimized_extraction
             logger.info("[图谱抽取模式] {}", extraction_mode)
+            graph_kwargs = {
+                "lang": Lang.CH, "batch_size": 8, "max_workers": 5,
+                "triple_instructions": applied_prompts,
+                "joint_extraction": joint_extraction, "table_extraction": table_extraction,
+            }
+
+            def run_graph(graph_metrics, retry=False):
+                kwargs = dict(graph_kwargs, perf_metrics=graph_metrics)
+                if progress_id:
+                    kwargs["on_stage_progress"] = _make_stage_observer(progress_id, filename, retry)
+                return pipeline.build_graph(**kwargs)
+
             graph_metrics = {}
-            failed_docs = pipeline.build_graph(
-                lang=Lang.CH,
-                batch_size=8,
-                max_workers=5,
-                triple_instructions=applied_prompts,
-                perf_metrics=graph_metrics,
-                joint_extraction=joint_extraction,
-                table_extraction=table_extraction,
-            )
+            failed_docs = run_graph(graph_metrics)
             metrics["graph_build"] = graph_metrics
             # 尝试再次构建失败的文档， 如果还是失败， 则记录失败文档
             if failed_docs:
                 logger.info(f"构建知识图谱失败的文档：{len(failed_docs)}个")
                 pipeline.set_docs(failed_docs)
                 retry_graph_metrics = {}
-                failed_docs = pipeline.build_graph(
-                    lang=Lang.CH,
-                    batch_size=8,
-                    max_workers=5,
-                    triple_instructions=applied_prompts,
-                    perf_metrics=retry_graph_metrics,
-                    joint_extraction=joint_extraction,
-                    table_extraction=table_extraction,
-                )
+                failed_docs = run_graph(retry_graph_metrics, retry=True)
                 metrics["retry_graph_build"] = retry_graph_metrics
             # 建图已保存新的图谱文件：若缓存仍是本次写者实例，只需同步指纹，
             # 批量入库时后续文件可继续复用；若建图期间缓存已被并发请求换成

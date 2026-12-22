@@ -436,7 +436,7 @@ class LLMRelationExtractor:
             "extraction_method": "joint_structured",
         }
 
-    def _query_joint(self, docs: List[Document], on_document_complete=None):
+    def _query_joint(self, docs: List[Document], on_document_complete=None, on_document_settled=None):
         started = time.perf_counter()
         self.metrics["chunk_count"] = len(docs)
         self.metrics["extraction_task_count"] = len(docs)
@@ -450,6 +450,8 @@ class LLMRelationExtractor:
                 results_by_index[i] = result
                 if result is not None and on_document_complete is not None:
                     on_document_complete(result)
+                if on_document_settled is not None:
+                    on_document_settled()
         failed_docs = [doc for i, doc in enumerate(docs) if results_by_index[i] is None]
         # A rejected joint attempt still schedules the three legacy categories;
         # chunks skipped by the circuit breaker schedule only those categories.
@@ -464,7 +466,7 @@ class LLMRelationExtractor:
         logger.info("[PERF] relation_extraction metrics={}", self.metrics)
         return [result for result in results_by_index if result is not None], failed_docs
 
-    def _query_generic_table(self, docs: List[Document], on_document_complete=None):
+    def _query_generic_table(self, docs: List[Document], on_document_complete=None, on_document_settled=None):
         """Use deterministic table facts; leave uncertain chunks on the selected LLM path."""
         started = time.perf_counter()
         table_results = []
@@ -482,13 +484,16 @@ class LLMRelationExtractor:
             table_results_by_index[index] = result
             if on_document_complete is not None:
                 on_document_complete(result)
+            if on_document_settled is not None:
+                on_document_settled()
         self.metrics["table_chunk_count"] = len(table_results)
         self.metrics["table_relation_count"] = sum(
             len(result["entity_relations"]) for result in table_results
         )
         self.metrics["table_fallback_chunk_count"] = len(llm_docs)
         if llm_docs:
-            llm_results, failed_docs = self._query_standard(llm_docs, on_document_complete)
+            llm_results, failed_docs = self._query_standard(
+                llm_docs, on_document_complete, on_document_settled)
         else:
             llm_results, failed_docs = [], []
         self.metrics["chunk_count"] = len(docs)
@@ -522,17 +527,19 @@ class LLMRelationExtractor:
     def query(
             self, docs: List[Document],
             on_document_complete: Optional[Callable[[dict], None]] = None,
+            on_document_settled: Optional[Callable[[], None]] = None,
     ) -> Tuple[List[dict], List[Document]]:
         if self.table_extraction:
-            return self._query_generic_table(docs, on_document_complete)
-        return self._query_standard(docs, on_document_complete)
+            return self._query_generic_table(docs, on_document_complete, on_document_settled)
+        return self._query_standard(docs, on_document_complete, on_document_settled)
 
     def _query_standard(
             self, docs: List[Document],
             on_document_complete: Optional[Callable[[dict], None]] = None,
+            on_document_settled: Optional[Callable[[], None]] = None,
     ) -> Tuple[List[dict], List[Document]]:
         if self.joint_extraction:
-            return self._query_joint(docs, on_document_complete)
+            return self._query_joint(docs, on_document_complete, on_document_settled)
         extraction_started = time.perf_counter()
         keys = list(self.user_prompts.keys())
         self.metrics["chunk_count"] = len(docs)
@@ -572,9 +579,11 @@ class LLMRelationExtractor:
                 else:
                     outputs[key][i] = (llm_response, relations)
                 completed_counts[i] += 1
-                if (on_document_complete is not None
-                        and completed_counts[i] == len(keys) and i not in failed_indices):
-                    on_document_complete(make_result(i, docs[i]))
+                if completed_counts[i] == len(keys):
+                    if on_document_complete is not None and i not in failed_indices:
+                        on_document_complete(make_result(i, docs[i]))
+                    if on_document_settled is not None:
+                        on_document_settled()
 
         results = []
         failed_docs = []

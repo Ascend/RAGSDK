@@ -224,7 +224,7 @@ class TestGraphRAGPipeline(unittest.TestCase):
         
         # Mock extractor
         mock_extractor = Mock()
-        mock_extractor.query.return_value = [{"entity1": "relation", "entity2": "data"}]
+        mock_extractor.query.return_value = ([{"entity1": "relation", "entity2": "data"}], [])
         mock_extractor_class.return_value = mock_extractor
         
         # Mock merger
@@ -249,8 +249,117 @@ class TestGraphRAGPipeline(unittest.TestCase):
         self.assertEqual(len(pipeline.docs), 0)
         
         # Verify success message
-        mock_logger.info.assert_called_with("Graph built successfully")
+        mock_logger.info.assert_any_call("Graph built successfully")
     
+    def _progress_test_pipeline(self):
+        with patch('mx_rag.graphrag.graphrag_pipeline.check_disk_free_space', return_value=False):
+            pipeline = GraphRAGPipeline(
+                work_dir=self.temp_dir, llm=self.mock_llm,
+                embedding_model=self.mock_embedding_model,
+                rerank_model=self.mock_rerank_model, dim=self.test_dim,
+            )
+        pipeline.build_subgraphs = Mock()
+        pipeline._setup_save_path = Mock()
+        pipeline._setup_graph = Mock()
+        pipeline._init_vector_db = Mock()
+        return pipeline
+
+    def test_build_graph_reports_settled_and_materialized_events(self):
+        pipeline = self._progress_test_pipeline()
+        pipeline.docs = [Document(page_content=str(i)) for i in range(2)]
+        events = []
+        observer = lambda *event: events.append(event)
+        extractor = Mock()
+
+        def query(docs, on_document_settled):
+            for _ in docs:
+                on_document_settled()
+            return [{"file_id": "one"}], []
+
+        extractor.query.side_effect = query
+        with patch('mx_rag.graphrag.graphrag_pipeline.LLMRelationExtractor', return_value=extractor), \
+                patch('mx_rag.graphrag.graphrag_pipeline.GraphMerger'), \
+                patch('mx_rag.graphrag.graphrag_pipeline.write_to_json'):
+            pipeline.build_graph(on_stage_progress=observer, batch_size=8)
+
+        self.assertEqual(events[:4], [
+            ("relation_extraction", 0, 2), ("relation_extraction", 1, 2),
+            ("relation_extraction", 2, 2), ("graph_materialized", 0, 1),
+        ])
+        self.assertIn(("graph_materialized", 1, 1), events)
+        pipeline._init_vector_db.assert_called_once_with(8, observer)
+
+    def test_checkpoint_reuse_is_progress_baseline_without_duplicate_add(self):
+        pipeline = self._progress_test_pipeline()
+        pipeline.docs = [Document(page_content=text) for text in ("old", "new")]
+        events = []
+        extractor = Mock()
+        checkpoint = Mock()
+        checkpoint.contains.side_effect = lambda doc: doc.page_content == "old"
+        checkpoint.results.return_value = []
+
+        def query(docs, on_document_complete, on_document_settled):
+            on_document_complete({"raw_text": "new"})
+            on_document_settled()
+            return [], []
+
+        extractor.query.side_effect = query
+        with patch('mx_rag.graphrag.graphrag_pipeline.LLMRelationExtractor', return_value=extractor), \
+                patch('mx_rag.graphrag.graphrag_pipeline.ExtractionCheckpoint', return_value=checkpoint), \
+                patch('mx_rag.graphrag.graphrag_pipeline.GraphMerger'), \
+                patch('mx_rag.graphrag.graphrag_pipeline.write_to_json'):
+            pipeline.build_graph(resume_checkpoint=True,
+                                 on_stage_progress=lambda *event: events.append(event))
+
+        self.assertEqual(events[:2], [("relation_extraction", 1, 2), ("relation_extraction", 2, 2)])
+        checkpoint.add.assert_called_once_with({"raw_text": "new"})
+        checkpoint.flush.assert_called_once()
+
+    def test_vector_events_stop_at_failed_add_and_report_empty_delta(self):
+        pipeline = object.__new__(GraphRAGPipeline)
+        pipeline._load_manifest = Mock(return_value={})
+        pipeline._disable_auto_save = Mock(return_value=False)
+        pipeline._enable_auto_save_and_flush = Mock()
+        pipeline._save_manifest = Mock()
+        pipeline.embedding_model = Mock()
+        pipeline.embedding_model.embed_documents.side_effect = lambda texts, batch_size: [[0.1]] * len(texts)
+        store = Mock()
+        store.add.side_effect = [None, RuntimeError("add failed")]
+        events = []
+
+        observer = lambda *event: events.append(event)
+
+        pipeline._sync_vector_store_incremental(
+            ["a", "b", "c"], store, "manifest", 2, "Node", "node_vector", observer,
+        )
+        self.assertEqual(events, [("node_vector", 0, 3), ("node_vector", 2, 3)])
+        pipeline._save_manifest.assert_called_once_with("manifest", {"a": 0, "b": 1})
+
+        pipeline._load_manifest.return_value = {"a": 0}
+        events.clear()
+        pipeline._sync_vector_store_incremental(
+            ["a"], store, "manifest", 2, "Node", "node_vector", observer,
+        )
+        self.assertEqual(events, [("node_vector", 0, 0)])
+
+    def test_vector_progress_failure_does_not_stop_remaining_batches(self):
+        pipeline = object.__new__(GraphRAGPipeline)
+        pipeline._load_manifest = Mock(return_value={})
+        pipeline._disable_auto_save = Mock(return_value=False)
+        pipeline._enable_auto_save_and_flush = Mock()
+        pipeline._save_manifest = Mock()
+        pipeline.embedding_model = Mock()
+        pipeline.embedding_model.embed_documents.side_effect = lambda texts, batch_size: [[0.1]] * len(texts)
+        store = Mock()
+        observer = Mock(side_effect=RuntimeError("progress failed"))
+
+        pipeline._sync_vector_store_incremental(
+            ["a", "b", "c"], store, "manifest", 2, "Node", "node_vector", observer,
+        )
+
+        self.assertEqual(store.add.call_count, 2)
+        pipeline._save_manifest.assert_called_once_with("manifest", {"a": 0, "b": 1, "c": 2})
+
     @patch('mx_rag.graphrag.graphrag_pipeline.check_disk_free_space')
     @patch('mx_rag.graphrag.graphrag_pipeline.VectorStorageFactory')
     @patch('mx_rag.graphrag.graphrag_pipeline.VectorStoreWrapper')

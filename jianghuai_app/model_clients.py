@@ -4,7 +4,7 @@ import queue
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from langchain_core.embeddings import Embeddings
 from loguru import logger
@@ -67,7 +67,15 @@ class MultiTEIEmbedding(Embeddings):
     def embed_query(self, text: str) -> List[float]:
         return self._next_client().embed_query(text)
 
-    def embed_documents(self, texts: List[str], batch_size: int = 32) -> List[List[float]]:
+    def embed_documents(self, texts: List[str], batch_size: int = 32,
+                        on_batch_complete: Optional[Callable[[int, int, int], None]] = None,
+                        ) -> List[List[float]]:
+        """并发嵌入文本，并按实际完成的批次上报进度。
+
+        on_batch_complete 的参数依次为 start_index（批次起始下标）、batch_len
+        （本批次新增完成量，非累计值）和 total（文本总数）。多个 worker 会并发调用
+        回调，调用方必须保证线程安全；回调异常只记录日志，不影响嵌入主流程。
+        """
         if not texts:
             return []
         batches = [
@@ -101,6 +109,11 @@ class MultiTEIEmbedding(Embeddings):
                         f"vectors for {len(batch)} texts"
                     )
                 result[start:start + len(batch)] = vectors
+                if on_batch_complete is not None:
+                    try:
+                        on_batch_complete(start, len(batch), len(texts))
+                    except Exception as exc:
+                        logger.warning("Embedding progress callback failed, embedding continues: {}", exc)
                 logger.info(
                     "Embedding batch completed: server={}, model={}, start={}, size={}, elapsed={:.2f}s",
                     self.instances[client_idx]["url"],
