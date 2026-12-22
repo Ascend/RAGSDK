@@ -67,17 +67,33 @@ def _progress_update(progress_id: Optional[str], **updates) -> None:
 
 
 def _progress_step(progress_id: Optional[str], *, stage: str, current_file: str,
-                   message: Optional[str] = None, percent: Optional[float] = None) -> None:
-    """记录当前正在处理的文件与阶段。"""
-    updates = {
-        "status": "running",
-        "stage": stage,
-        "current_file": current_file or "",
-        "message": message or f"{stage}: {current_file}",
-    }
-    if percent is not None:
-        updates["percent"] = min(max(float(percent), 0.0), 0.99)
-    _progress_update(progress_id, **updates)
+                   message: Optional[str] = None, percent: Optional[float] = None,
+                   file_fraction: Optional[float] = None,
+                   stage_completed: Optional[int] = None, stage_total: Optional[int] = None) -> None:
+    """记录阶段与真实完成量；文件内进度在整个任务中保持单调。"""
+    if not progress_id:
+        return
+    with _TASK_PROGRESS_LOCK:
+        rec = _TASK_PROGRESS.get(progress_id)
+        if not rec:
+            return
+        rec.update({
+            "status": "running", "stage": stage, "current_file": current_file or "",
+            "message": message or f"{stage}: {current_file}",
+        })
+        candidate = float(percent) if percent is not None else None
+        total = int(rec.get("total_files", 0))
+        if file_fraction is not None and total > 0:
+            fraction = min(max(float(file_fraction), 0.0), 1.0)
+            file_percent = (int(rec.get("completed_files", 0)) + fraction) / total
+            candidate = file_percent if candidate is None else max(candidate, file_percent)
+        if candidate is not None:
+            rec["percent"] = min(0.98, max(float(rec.get("percent", 0.0)), candidate))
+        if stage_completed is not None:
+            rec["stage_completed"] = int(stage_completed)
+        if stage_total is not None:
+            rec["stage_total"] = int(stage_total)
+        rec["updated_at"] = time.time()
 
 
 def _progress_file_done(progress_id: Optional[str], *, filename: str, success: bool,
@@ -95,6 +111,9 @@ def _progress_file_done(progress_id: Optional[str], *, filename: str, success: b
         total = max(int(rec.get("total_files", 0)), 1)
         rec["percent"] = min(0.98, max(float(rec.get("percent", 0.0)), rec["completed_files"] / total))
         rec["message"] = message
+        rec["current_file"] = ""
+        rec["stage_completed"] = 0
+        rec["stage_total"] = 0
         rec["details"] = (rec.get("details") or []) + [{
             "file": filename,
             "success": success,

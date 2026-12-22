@@ -20,7 +20,7 @@ See the Mulan PSL v2 for more details.
 
 
 import json
-from typing import List
+from typing import Callable, List, Optional
 
 from langchain_core.embeddings import Embeddings
 from loguru import logger
@@ -131,8 +131,15 @@ class TEIEmbedding(Embeddings):
     )
     def embed_documents(self,
                         texts: List[str],
-                        batch_size: int = 32) -> List[List[float]]:
+                        batch_size: int = 32,
+                        on_batch_complete: Optional[Callable[[int, int, int], None]] = None
+                        ) -> List[List[float]]:
+        """嵌入文本并按成功批次上报进度。
 
+        on_batch_complete 的参数依次为 start_index（批次起始下标）、batch_len
+        （本批次新增完成量，非累计值）和 total（文本总数）。当前实现串行调用回调；
+        回调异常只记录日志，不影响后续批次或嵌入结果。
+        """
         texts_len = len(texts)
         result = []
         for start_index in range(0, texts_len, batch_size):
@@ -169,6 +176,13 @@ class TEIEmbedding(Embeddings):
                 logger.error(f"Unexpected error while processing batch starting at {start_index}: {e}")
                 raise TEIEmbeddingError(
                     f"Failed to process TEI response for batch starting at {start_index}: {e}") from e
+
+            if on_batch_complete is not None:
+                try:
+                    on_batch_complete(start_index, len(texts_batch), texts_len)
+                except Exception as exc:
+                    logger.warning("TEI progress callback failed for batch {}, embedding continues: {}",
+                                   start_index, exc)
 
         return result
 

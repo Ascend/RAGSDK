@@ -1816,7 +1816,7 @@ def _register_ingest_progress(progress_id: str, file_names: List[str]) -> None:
 
 
 def _store_ingest_progress_snapshot(progress_id: str, progress: Optional[dict],
-                                    status: str, details: List[dict]) -> None:
+                                    status: str, details: List[dict]) -> Optional[dict]:
     """把已结束的入库批次进度固化到前端，避免后端 progress 清理后总进度归零。"""
     records = _get_ingest_progress_records()
     for item in records:
@@ -1843,15 +1843,31 @@ def _store_ingest_progress_snapshot(progress_id: str, progress: Optional[dict],
                 for d in details
             ],
         }
+        progress_snapshot = {
+            **progress_snapshot, "status": status, "current_file": "", "percent": 1.0,
+            "stage": {"complete": "完成", "warning": "部分完成"}.get(status, "失败"),
+        }
+        if details:
+            # 最终响应是该批次权威结果，覆盖最后一次轮询可能缺失的失败数和明细。
+            progress_snapshot["completed_files"] = len(details)
+            progress_snapshot["failed_files"] = failed
+            progress_snapshot["details"] = [
+                {
+                    "file": d.get("file") or d.get("filename") or "",
+                    "success": d.get("error_info") is None,
+                    "message": d.get("error_info") or d.get("info") or "入库完成",
+                }
+                for d in details
+            ]
         if status == "warning":
-            progress_snapshot = {**progress_snapshot, "status": "warning", "stage": "部分完成",
-                                 "message": "文本已入库，视觉索引未完成"}
-        item["status"] = progress_snapshot.get("status") or status
+            progress_snapshot["message"] = "文本已入库，视觉索引未完成"
+        item["status"] = status
         item["total_files"] = int(progress_snapshot.get("total_files", len(file_names)) or 0)
         item["completed_files"] = int(progress_snapshot.get("completed_files", len(file_names)) or 0)
         item["failed_files"] = int(progress_snapshot.get("failed_files", failed) or 0)
         item["last_progress"] = progress_snapshot
-        break
+        return progress_snapshot
+    return None
 
 
 def _is_ingest_detail(detail: dict, file_names: List[str]) -> bool:
@@ -1878,6 +1894,7 @@ def _summarize_ingest_progress_records(progress_by_id: Optional[dict] = None) ->
     progress_by_id = progress_by_id or {}
     total = 0
     completed = 0
+    effective_completed = 0.0
     failed = 0
     running = 0
     current_messages = []
@@ -1902,6 +1919,16 @@ def _summarize_ingest_progress_records(progress_by_id: Optional[dict] = None) ->
         completed += batch_completed
         failed += batch_failed
         current_file = _normalize_pending_file_name(progress.get("current_file"))
+        if status in {"complete", "warning", "error"}:
+            effective_completed += batch_total
+        elif (status == "running" and current_file and batch_total > 0
+              and progress.get("percent") is not None):
+            file_fraction = min(max(
+                float(progress["percent"]) * batch_total - batch_completed, 0.0,
+            ), 1.0)
+            effective_completed += min(batch_completed + file_fraction, batch_total)
+        else:
+            effective_completed += batch_completed
         if status == "running" and current_file:
             current_messages.append(progress.get("message") or f"{progress.get('stage') or '处理中'}：{current_file}")
         if status == "running":
@@ -1915,6 +1942,7 @@ def _summarize_ingest_progress_records(progress_by_id: Optional[dict] = None) ->
     return {
         "total": total,
         "completed": completed,
+        "effective_completed": effective_completed,
         "failed": failed,
         "running_batches": running,
         "current_messages": current_messages,
@@ -2114,7 +2142,11 @@ def _render_active_ingest_jobs() -> None:
                 job.get("result", {}).get("resp"),
                 job.get("result", {}).get("error"),
             )
-            _store_ingest_progress_snapshot(job.get("progress_id", ""), progress, status, _details)
+            snapshot = _store_ingest_progress_snapshot(
+                job.get("progress_id", ""), progress, status, _details,
+            )
+            if snapshot is not None:
+                progress_by_id[job.get("progress_id", "")] = snapshot
             job["status"] = status
             job["message"] = message
             job["remaining_files"] = remaining
@@ -2144,7 +2176,10 @@ def _render_active_ingest_jobs() -> None:
     if not total:
         return
 
-    percent = min(max(completed / max(total, 1), 0.02 if running_batches else 0.0), 1.0)
+    percent = min(max(
+        float(summary.get("effective_completed", completed)) / max(total, 1),
+        0.02 if running_batches else 0.0,
+    ), 1.0)
     processing = max(total - completed, 0) if running_batches else 0
     current_text = "；".join(summary.get("current_messages", [])[:2])
     text = f"第二阶段入库进度：{completed}/{total} 已完成，处理中 {processing}，失败 {failed}"

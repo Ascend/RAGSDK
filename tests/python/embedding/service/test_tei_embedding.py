@@ -37,6 +37,33 @@ class TestTEIEmbedding(unittest.TestCase):
             self.success = success
             self.data = data
 
+    def test_batch_progress_reports_only_successful_batches(self):
+        events = []
+
+        def mock_post(url, body, headers):
+            inputs = json.loads(body)["inputs"]
+            return self.Result(True, json.dumps([[0.1] for _ in inputs]))
+
+        with patch('mx_rag.utils.url.RequestUtils.post', mock.Mock(side_effect=mock_post)):
+            embed = TEIEmbedding(url='https://localhost:8888/embed', client_param=ClientParam(use_http=True))
+            result = embed.embed_documents(["abc"] * 5, batch_size=2, on_batch_complete=lambda *e: events.append(e))
+        self.assertEqual(len(result), 5)
+        self.assertEqual(events, [(0, 2, 5), (2, 2, 5), (4, 1, 5)])
+
+    def test_batch_progress_failure_does_not_interrupt_embedding(self):
+        def mock_post(url, body, headers):
+            inputs = json.loads(body)["inputs"]
+            return self.Result(True, json.dumps([[0.1] for _ in inputs]))
+
+        with patch('mx_rag.utils.url.RequestUtils.post', mock.Mock(side_effect=mock_post)) as post:
+            embed = TEIEmbedding(url='https://localhost:8888/embed', client_param=ClientParam(use_http=True))
+            result = embed.embed_documents(
+                ["abc"] * 5, batch_size=2,
+                on_batch_complete=mock.Mock(side_effect=RuntimeError("progress failed")),
+            )
+        self.assertEqual(len(result), 5)
+        self.assertEqual(post.call_count, 3)
+
     def test_request_success(self):
         # 测试 /embed接口
         test_embed_length = 1024
@@ -115,6 +142,8 @@ class TestTEIEmbedding(unittest.TestCase):
             embed.embed_documents(texts=texts)
 
     def test_request_failed(self):
+        events = []
+
         def mock_post(*args, **kwargs):
             return TestTEIEmbedding.Result(False, "")
 
@@ -123,9 +152,10 @@ class TestTEIEmbedding(unittest.TestCase):
 
             texts = ['abc'] * 100
             try:
-                encoded_texts = embed.embed_documents(texts=texts)
+                encoded_texts = embed.embed_documents(texts=texts, on_batch_complete=lambda *e: events.append(e))
             except Exception as e:
                 self.assertEqual(f"{e}", "tei get response failed")
+            self.assertEqual(events, [])
 
     def test_request_failed_reports_http_detail(self):
         class FailedResult:

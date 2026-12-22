@@ -396,6 +396,44 @@ class TestLLMRelationExtractor(unittest.TestCase):
         self.assertEqual(extractor.metrics["joint_rejection_reasons"], {})
         self.assertEqual(results[0]["entity_relations"][0]["尾实体"], "不存在的乙")
 
+    def test_joint_settles_successful_and_failed_documents_once(self):
+        extractor = LLMRelationExtractor(self.mock_llm, "<pad>", Lang.CH, joint_extraction=True)
+        extractor._extract_joint_document = Mock(side_effect=[{"raw_text": "good"}, None])
+        docs = [Document(page_content=text, metadata={"source": "one.pdf"}) for text in ("good", "bad")]
+        completed, settled = [], Mock()
+
+        results, failed = extractor.query(docs, completed.append, settled)
+
+        self.assertEqual((len(results), len(failed), len(completed), settled.call_count), (1, 1, 1, 2))
+
+    def test_standard_settles_after_all_categories_including_failure(self):
+        extractor = LLMRelationExtractor(self.mock_llm, "<pad>", Lang.CH)
+        extractor.extract_info_retry = Mock(
+            side_effect=lambda prompt, key: None if "bad" in prompt else (key, []),
+        )
+        docs = [Document(page_content=text, metadata={"source": "one.pdf"}) for text in ("good", "bad")]
+        completed, settled = [], Mock()
+
+        results, failed = extractor.query(docs, completed.append, settled)
+
+        self.assertEqual((len(results), len(failed), len(completed), settled.call_count), (1, 1, 1, 2))
+
+    def test_table_and_prose_share_one_settled_event_per_input(self):
+        table = Document(page_content="| 名称 | 值 |\n| --- | --- |\n| 甲 | 乙 |",
+                         metadata={"source": "table.xlsx"})
+        prose = Document(page_content="plain prose", metadata={"source": "one.pdf"})
+        extractor = LLMRelationExtractor(self.mock_llm, "<pad>", Lang.CH, table_extraction=True)
+        settled = Mock()
+
+        def extract_prose(docs, on_complete, on_settled):
+            on_settled()
+            return [], docs
+
+        extractor._query_standard = Mock(side_effect=extract_prose)
+        results, failed = extractor.query([table, prose], on_document_settled=settled)
+
+        self.assertEqual((len(results), failed, settled.call_count), (1, [prose], 2))
+
     def test_table_and_joint_can_run_together_without_dropping_prose_categories(self):
         table = (
             "| 名称 | 值 |\n| --- | --- |\n| 甲 | 乙 |"
