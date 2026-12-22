@@ -4,8 +4,10 @@ import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
+from mx_rag.graphrag.multimodal.captioner import ImageCaptioner
 from mx_rag.graphrag.multimodal.multimodal_config import MultimodalConfig
 from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
 
@@ -71,6 +73,98 @@ class CaptionConfigTest(unittest.TestCase):
             with patch.object(engine, '_call_service', return_value='') as call:
                 self.assertEqual(asyncio.run(engine.run([['describe','1'],['describe','2']])), ['', ''])
                 self.assertEqual(call.call_count, 1)
+
+    def test_probe_and_each_image_report_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            done = []
+            engine = VLMInferenceEngine(
+                self.config(directory, num_workers_per_server=2),
+                on_item_complete=lambda: done.append(None))
+            engine._call_service = lambda *args: 'caption'
+            paths = [str(i) for i in range(5)]
+            result = asyncio.run(engine.run([['describe', path] for path in paths]))
+            self.assertEqual(result, ['caption'] * 5)
+            self.assertEqual(len(done), 5)
+
+    def test_caption_reports_each_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = [str(Path(directory, f'{i}.png')) for i in range(3)]
+            for image in images:
+                Path(image).write_bytes(b'')
+            events = []
+            captioner = ImageCaptioner(self.config(directory), on_progress=events.append)
+            captioner._generator._call_service = lambda *args: 'caption'
+            captioner.set_vlm_result_dir(str(Path(directory, 'out')))
+            captions = asyncio.run(captioner.caption(images))
+            self.assertEqual([event['type'] for event in events],
+                             ['caption_start'] + ['caption_progress'] * 3 + ['caption_done'])
+            self.assertEqual(events[0]['total'], 3)
+            self.assertEqual([event['completed'] for event in events[1:4]], [1, 2, 3])
+            self.assertEqual(events[-1]['completed'], 3)
+            self.assertEqual(events[-1]['status'], 'success')
+            self.assertEqual(len(captions), 3)
+
+    def test_caption_multi_loop_reports_all_rounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = [str(Path(directory, f'{i}.png')) for i in range(3)]
+            for image in images:
+                Path(image).write_bytes(b'')
+            config = MultimodalConfig(
+                parser_server='http://localhost:8000',
+                vlm_servers=[['http://vlm-1'], ['http://vlm-2']],
+                vlm_model_name='test-vlm', output_folder=directory)
+            events = []
+            captioner = ImageCaptioner(config, on_progress=events.append)
+            captioner._generator._call_service = lambda *args: 'caption'
+            captioner.set_vlm_result_dir(str(Path(directory, 'out')))
+            asyncio.run(captioner.caption(images))
+            self.assertEqual([event['type'] for event in events],
+                             ['caption_start'] + ['caption_progress'] * 6 + ['caption_done'])
+            self.assertEqual(events[0]['total'], 6)
+            self.assertEqual([event['completed'] for event in events[1:7]], [1, 2, 3, 4, 5, 6])
+            self.assertEqual([event['round_index'] for event in events[1:7]], [1, 1, 1, 2, 2, 2])
+
+    def test_failed_probe_reports_caption_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = [str(Path(directory, f'{i}.png')) for i in range(2)]
+            for image in images:
+                Path(image).write_bytes(b'')
+            events = []
+            captioner = ImageCaptioner(self.config(directory), on_progress=events.append)
+            captioner._generator._call_service = lambda *args: ''
+            captioner.set_vlm_result_dir(str(Path(directory, 'out')))
+            self.assertEqual(asyncio.run(captioner.caption(images)), [])
+            self.assertEqual([event['type'] for event in events],
+                             ['caption_start', 'caption_done'])
+            self.assertEqual(events[-1]['completed'], 0)
+            self.assertEqual(events[-1]['status'], 'skipped')
+
+    def test_caption_exception_reports_failed_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = str(Path(directory, '0.png'))
+            Path(image).write_bytes(b'')
+            events = []
+            captioner = ImageCaptioner(self.config(directory), on_progress=events.append)
+            captioner.set_vlm_result_dir(str(Path(directory, 'out')))
+
+            async def fail_run(*args, **kwargs):
+                raise RuntimeError('VLM unavailable')
+
+            captioner._generator.run = fail_run
+            with self.assertRaisesRegex(RuntimeError, 'VLM unavailable'):
+                asyncio.run(captioner.caption([image]))
+            self.assertEqual(events[-1]['type'], 'caption_done')
+            self.assertEqual(events[-1]['status'], 'failed')
+
+    def test_caption_without_callback_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            images = [str(Path(directory, f'{i}.png')) for i in range(2)]
+            for image in images:
+                Path(image).write_bytes(b'')
+            captioner = ImageCaptioner(self.config(directory))
+            captioner._generator._call_service = lambda *args: 'caption'
+            captioner.set_vlm_result_dir(str(Path(directory, 'out')))
+            self.assertEqual(len(asyncio.run(captioner.caption(images))), 2)
 
 if __name__ == '__main__':
     unittest.main()

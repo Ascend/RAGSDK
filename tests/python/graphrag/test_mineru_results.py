@@ -61,7 +61,7 @@ def zip_bytes(markdown=True):
 
 
 def parse_case(tmp_path, monkeypatch, parser_modules, content, enabled=True, save_error=False,
-               failed=False):
+               failed=False, on_event=None):
     config_module, parser_module = parser_modules
     output = tmp_path / 'temporary_output'
     output.mkdir()
@@ -80,7 +80,10 @@ def parse_case(tmp_path, monkeypatch, parser_modules, content, enabled=True, sav
     monkeypatch.setattr(parser_module.requests, 'get', Mock(side_effect=[poll, download]))
     if save_error:
         monkeypatch.setattr(MineruResultStore, 'save', Mock(side_effect=OSError('disk full')))
-    parser = parser_module.DocumentParser(config)
+    if on_event is None:
+        parser = parser_module.DocumentParser(config)
+    else:
+        parser = parser_module.DocumentParser(config, on_event=on_event)
     result = list(parser.parse_stream([str(source)]))[0]
     return result, MineruResultStore(config.mineru_zip_dir), output
 
@@ -97,6 +100,38 @@ def test_exact_zip_survives_cleanup_and_store_restart(tmp_path, monkeypatch, par
     assert archive.read_bytes() == content
     assert metadata['status'] == 'parsed'
     assert metadata['file_name'] == '样例.pdf'
+
+
+def test_parser_emits_real_submit_and_status_events(tmp_path, monkeypatch, parser_modules):
+    events = []
+    result, _, _ = parse_case(tmp_path, monkeypatch, parser_modules, zip_bytes(),
+                              on_event=events.append)
+    assert not result['error']
+    assert [event['type'] for event in events] == ['mineru_submitted', 'mineru_status']
+    assert events[0]['task_id'] == 'task-1'
+    assert events[0]['input_file'].endswith('样例.pdf')
+    assert events[1]['status'] == 'completed'
+    assert events[1]['elapsed'] >= 0
+
+
+def test_parser_emits_failure_event(tmp_path, monkeypatch, parser_modules):
+    events = []
+    result, _, _ = parse_case(tmp_path, monkeypatch, parser_modules, zip_bytes(),
+                              failed=True, on_event=events.append)
+    assert result['error'] == 'failed'
+    assert [event['type'] for event in events] == [
+        'mineru_submitted', 'mineru_status', 'mineru_failed']
+    assert events[-1]['error'] == 'failed'
+
+
+def test_parser_callback_error_does_not_break_parse(tmp_path, monkeypatch, parser_modules):
+    def broken(_event):
+        raise RuntimeError('progress down')
+
+    result, _, _ = parse_case(tmp_path, monkeypatch, parser_modules, zip_bytes(),
+                              on_event=broken)
+    assert not result['error']
+    assert Path(result['md_file']).read_bytes() == b'original content'
 
 
 @pytest.mark.parametrize('content,error_text', [(b'broken zip', 'zip'), (zip_bytes(False), 'markdown')])

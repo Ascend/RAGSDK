@@ -30,6 +30,7 @@ from ..multimodal_processing import (
     _is_mineru_batch_candidate,
     _process_mineru_batch_to_markdown_stream,
 )
+from ..parse_progress import PARSE_HIGH_AUTO, PARSE_HIGH_SESSION, ParseProgressTracker
 from ..runtime import _config_manager
 from ..upload_service import (
     _extract_archive,
@@ -102,6 +103,10 @@ async def upload_file(files: List[UploadFile]= File(...),
         total_files=len(files),
         message=f"准备处理 {len(files)} 个文件",
     )
+    tracker = ParseProgressTracker(
+        progress_id,
+        parse_high=PARSE_HIGH_AUTO if ingest_mode == "auto" else PARSE_HIGH_SESSION,
+    ) if progress_id else None
 
     # 解析 force_reprocess（逗号分隔的文件名 → set，规范化为 basename）
     force_reprocess_set = set()
@@ -192,6 +197,8 @@ async def upload_file(files: List[UploadFile]= File(...),
                     success=False,
                     message=f"解析失败: {e.error_info}",
                 )
+            if tracker is not None:
+                tracker.file_done(f"failed:{file.filename}")
             return {"filename": file.filename, "error_info": f"解析失败: {e.error_info}"}
         except Exception as e:
             logger.exception(f"save upload candidate failed for {file.filename}: {e}")
@@ -202,12 +209,16 @@ async def upload_file(files: List[UploadFile]= File(...),
                     success=False,
                     message=f"解析失败: {e}",
                 )
+            if tracker is not None:
+                tracker.file_done(f"failed:{file.filename}")
             return {"filename": file.filename, "error_info": f"解析失败: {e}"}
 
     async def _parse_saved_candidate(candidate: dict, preprocessed_md_map: Dict[str, str]) -> dict:
         """解析已保存文件；MinerU batch 成功的文件直接使用预处理 md。"""
         if candidate.get("error_info"):
             candidate["_upload_index"] = candidate.get("index", 10 ** 9)
+            if tracker is not None:
+                tracker.file_done(f"failed:{candidate.get('filename', '')}")
             return candidate
 
         filename = candidate["filename"]
@@ -242,6 +253,9 @@ async def upload_file(files: List[UploadFile]= File(...),
                 "_upload_index": candidate.get("index", 10 ** 9),
                 "error_info": f"解析失败: {e}",
             }
+        finally:
+            if tracker is not None:
+                tracker.file_done(candidate.get("file_path") or f"failed:{filename}")
 
     normal_parse_results = []
     if normal_files:
@@ -264,7 +278,12 @@ async def upload_file(files: List[UploadFile]= File(...),
             if item.get("error_info") or item["file_path"] not in mineru_candidate_paths:
                 parse_tasks.append(asyncio.create_task(_parse_saved_candidate(item, {})))
 
-        async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+        mineru_stream = (
+            _process_mineru_batch_to_markdown_stream(mineru_candidates, on_event=tracker.on_event)
+            if tracker is not None
+            else _process_mineru_batch_to_markdown_stream(mineru_candidates)
+        )
+        async for mineru_item in mineru_stream:
             candidate = mineru_item["candidate"]
             md_path = mineru_item.get("md_path")
             preprocessed_md_map = {candidate["file_path"]: md_path} if md_path else {}
@@ -372,7 +391,8 @@ async def upload_file(files: List[UploadFile]= File(...),
 
 async def _run_upload_file_session(task_id: str, candidates: List[dict],
                                    knowledge_name: str, force_reprocess_set: set,
-                                   progress_id: Optional[str] = None) -> None:
+                                   progress_id: Optional[str] = None,
+                                   tracker: Optional[ParseProgressTracker] = None) -> None:
     """后台解析会话：每完成一个文件就放入 pending，供前端确认入库。"""
     result_queue = asyncio.Queue()
     parse_tasks = []
@@ -412,6 +432,9 @@ async def _run_upload_file_session(task_id: str, candidates: List[dict],
                 "_upload_index": candidate.get("index", 10 ** 9),
                 "error_info": f"解析失败: {e}",
             }
+        finally:
+            if tracker is not None:
+                tracker.file_done(candidate.get("file_path") or f"failed:{filename}")
 
     async def _run_and_queue(candidate: dict, preprocessed_md: Optional[str] = None) -> None:
         await result_queue.put(await _parse_candidate(candidate, preprocessed_md))
@@ -433,7 +456,12 @@ async def _run_upload_file_session(task_id: str, candidates: List[dict],
                     parse_tasks.append(task)
                     scheduled_paths.add(item["file_path"])
 
-            async for mineru_item in _process_mineru_batch_to_markdown_stream(mineru_candidates):
+            mineru_stream = (
+                _process_mineru_batch_to_markdown_stream(mineru_candidates, on_event=tracker.on_event)
+                if tracker is not None
+                else _process_mineru_batch_to_markdown_stream(mineru_candidates)
+            )
+            async for mineru_item in mineru_stream:
                 candidate = mineru_item["candidate"]
                 md_path = mineru_item.get("md_path")
                 logger.info(
@@ -512,6 +540,7 @@ async def upload_file_session(files: List[UploadFile] = File(...),
         total_files=len(files),
         message=f"准备流水线解析 {len(files)} 个文件",
     )
+    tracker = ParseProgressTracker(progress_id, parse_high=PARSE_HIGH_SESSION) if progress_id else None
 
     now = time.time()
     with _PENDING_INGEST_LOCK:
@@ -577,6 +606,8 @@ async def upload_file_session(files: List[UploadFile] = File(...),
                 success=False,
                 message=parse_result["error_info"],
             )
+            if tracker is not None:
+                tracker.file_done(f"failed:{filename}")
         except Exception as e:
             logger.exception(f"[/upload_file_session] save failed for {filename}: {e}")
             parse_result = {
@@ -591,10 +622,12 @@ async def upload_file_session(files: List[UploadFile] = File(...),
                 success=False,
                 message=parse_result["error_info"],
             )
+            if tracker is not None:
+                tracker.file_done(f"failed:{filename}")
 
     if candidates:
         asyncio.create_task(_run_upload_file_session(
-            task_id, candidates, knowledge_name, force_reprocess_set, progress_id
+            task_id, candidates, knowledge_name, force_reprocess_set, progress_id, tracker
         ))
     else:
         snapshot = _pending_snapshot(task_id) or {}

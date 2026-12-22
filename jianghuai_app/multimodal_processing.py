@@ -662,7 +662,8 @@ def _is_mineru_batch_candidate(file_path: str) -> bool:
     )
 
 
-def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: str) -> str:
+def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: str,
+                                          on_progress=None) -> str:
     """对单个 MinerU task 输出目录执行图片 caption 合并，返回可用于切分的 md。"""
     if not task_output or not os.path.isdir(task_output):
         return source_md
@@ -677,7 +678,8 @@ def _caption_and_merge_mineru_task_output(config, task_output: str, source_md: s
         return source_md
 
     logger.info(f"pipeline captioning {len(images)} image(s) for MinerU output: {task_output}")
-    captioner = ImageCaptioner(config)
+    captioner = ImageCaptioner(config) if on_progress is None else ImageCaptioner(
+        config, on_progress=on_progress)
     vlm_result_dir = os.path.join(task_output, "vlm_result")
     captioner.set_vlm_result_dir(vlm_result_dir)
     try:
@@ -740,7 +742,7 @@ async def _process_mineru_batch_to_markdown(candidates: List[dict]) -> Dict[str,
     return result
 
 
-async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
+async def _process_mineru_batch_to_markdown_stream(candidates: List[dict], on_event=None):
     """批量调用 MinerU，单文件完成后立即产出 markdown 路径。"""
     if not candidates:
         return
@@ -778,7 +780,14 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
         try:
             from mx_rag.graphrag.multimodal.parser import DocumentParser
 
-            parser = DocumentParser(file_config)
+            def _parser_event(event):
+                source = event.get("input_file", "")
+                candidate = candidates_by_path.get(source) or {}
+                on_event({**event, "file_path": source,
+                          "filename": candidate.get("filename", "")})
+
+            parser = (DocumentParser(file_config, on_event=_parser_event)
+                      if on_event is not None else DocumentParser(file_config))
             for parse_result in parser.parse_stream(file_paths):
                 source_path = parse_result.get("input_file", "")
                 candidate = candidates_by_path.get(source_path)
@@ -793,12 +802,25 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict]):
                     "server": parse_result.get("server", ""),
                     "error": parse_result.get("error", ""),
                 }
+                if on_event is not None:
+                    on_event({
+                        "type": "mineru_completed" if parse_result.get("md_file") else "mineru_failed",
+                        "file_path": source_path,
+                        "filename": candidate.get("filename", ""),
+                        "task_id": parse_result.get("task_id", ""),
+                        "error": parse_result.get("error", ""),
+                    })
                 source_md = parse_result.get("md_file")
                 if source_md:
+                    def _caption_event(event, path=source_path,
+                                       name=candidate.get("filename", "")):
+                        on_event({**event, "file_path": path, "filename": name})
+
                     merged_md = _caption_and_merge_mineru_task_output(
                         file_config,
                         parse_result.get("output_dir", ""),
                         source_md,
+                        on_progress=_caption_event if on_event is not None else None,
                     )
                     target_md = os.path.splitext(source_path)[0] + ".md"
                     try:
