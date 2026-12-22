@@ -30,7 +30,9 @@ from ..resources import get_knowledge_store
 from ..upload_utils import (
     IMAGE_EXTENSIONS,
     MD_INGEST_EXTENSIONS,
+    UploadError,
     _repair_filename_encoding,
+    resolve_under,
     upload_file_dir,
 )
 
@@ -84,12 +86,16 @@ async def check_files_exist(param: CheckFilesExistParam):
     for item in param.files:
         # 修复中文文件名编码错误（与 upload_file 一致）
         filename = _repair_filename_encoding(os.path.basename(item.filename))
-        disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
+        # 同 upload.py：归属判断用 resolve() + is_relative_to()，不用字符串前缀
+        try:
+            disk_path = str(resolve_under(upload_file_dir, filename))
+        except UploadError:
+            disk_path = ""
 
         disk_exists = False
         disk_size_match = False
         disk_size_actual = -1
-        if disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path):
+        if disk_path and os.path.exists(disk_path):
             disk_exists = True
             disk_size_actual = os.path.getsize(disk_path)
             disk_size_match = (disk_size_actual == item.size)

@@ -41,6 +41,7 @@ from ..upload_utils import (
     UploadError,
     _repair_filename_encoding,
     _validate_upload_extension,
+    resolve_under,
     upload_file_dir,
 )
 
@@ -146,9 +147,13 @@ async def upload_file(files: List[UploadFile]= File(...),
             )
 
             # ===== 磁盘复用判断：避免重复文件重复写盘 =====
-            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
-            upload_dir_abs = os.path.abspath(upload_file_dir)
-            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            # 归属判断必须用 resolve() + is_relative_to()，字符串前缀比较会把
+            # /data/files_evil 误判为 /data/files 下的合法上传件。
+            try:
+                disk_path = str(resolve_under(upload_file_dir, filename))
+            except UploadError:
+                disk_path = ""
+            disk_exists = bool(disk_path) and os.path.exists(disk_path)
             disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
             reuse_disk = disk_exists and disk_size_match
 
@@ -537,9 +542,12 @@ async def upload_file_session(files: List[UploadFile] = File(...),
                 current_file=filename,
                 message=f"正在保存文件：{filename}",
             )
-            disk_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
-            upload_dir_abs = os.path.abspath(upload_file_dir)
-            disk_exists = (disk_path.startswith(upload_dir_abs) and os.path.exists(disk_path))
+            # 归属判断用 resolve() + is_relative_to()，避免字符串前缀绕过
+            try:
+                disk_path = str(resolve_under(upload_file_dir, filename))
+            except UploadError:
+                disk_path = ""
+            disk_exists = bool(disk_path) and os.path.exists(disk_path)
             disk_size_match = (disk_exists and os.path.getsize(disk_path) == file.size)
             if disk_exists and disk_size_match:
                 logger.info(f"[/upload_file_session] reuse existing disk file: {disk_path}")
