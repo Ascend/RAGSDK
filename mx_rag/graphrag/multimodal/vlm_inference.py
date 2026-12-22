@@ -19,7 +19,7 @@ See the Mulan PSL v2 for more details.
 """
 
 import asyncio
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from loguru import logger
 from tqdm import tqdm
@@ -33,8 +33,10 @@ from mx_rag.utils import ClientParam
 class VLMInferenceEngine:
     """VLM 推理引擎：服务化（Img2TextLLM）与本地加载双模式，统一返回 ``List[str]``。"""
 
-    def __init__(self, config: MultimodalConfig):
+    def __init__(self, config: MultimodalConfig,
+                 on_item_complete: Optional[Callable[[], None]] = None):
         self._config = config
+        self._on_item_complete = on_item_complete
         self._K = min(config.num_workers_per_server, 64)
         self._timeout = config.timeout
         self._device = config.device
@@ -90,6 +92,15 @@ class VLMInferenceEngine:
         except Exception as e:
             raise RuntimeError(f"Failed to load VLM model from {model_path}: {e}") from e
 
+    def _notify_item(self) -> None:
+        """每张图片完成后上报；回调异常不得影响图片描述结果。"""
+        if self._on_item_complete is None:
+            return
+        try:
+            self._on_item_complete()
+        except Exception as exc:
+            logger.warning("VLM progress callback failed: {}", exc)
+
     # ── 统一入口：双模式分发，返回 List[str] ──
     async def run(self, batch: list, idx: int = 0) -> List[str]:
         if self._use_service:
@@ -115,14 +126,17 @@ class VLMInferenceEngine:
                 "model is vision-capable and the endpoint accepts image_url content.", idx
             )
             return [""] * len(batch)
+        self._notify_item()
 
         # 复制客户端仅用于轮询，并不会限制 asyncio.to_thread 的实际并发。
         # 等待配额不计入 HTTP 超时，避免大文档的图片在模型队列里超时。
         limit = asyncio.Semaphore(len(llm_list))
         async def infer_one(i, sample):
             async with limit:
-                return await asyncio.to_thread(
+                text = await asyncio.to_thread(
                     self._call_service, llm_list[i % len(llm_list)], sample[0], sample[1])
+                self._notify_item()
+                return text
         tasks = [infer_one(i, sample) for i, sample in enumerate(batch[1:], start=1)]
         responses = await asyncio.gather(*tasks) if tasks else []
         return [first] + [r if isinstance(r, str) else "" for r in responses]
@@ -150,6 +164,7 @@ class VLMInferenceEngine:
         for sample in tqdm(batch, desc=f"VLM local inference round {idx}"):
             text = await asyncio.to_thread(self._infer_one_local, sample[0], sample[1])
             results.append(text)
+            self._notify_item()
         return results
 
     def _infer_one_local(self, prompt: str, image_path: str) -> str:

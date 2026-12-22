@@ -26,7 +26,7 @@ import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Dict, Iterator, List, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 import requests
 from loguru import logger
@@ -41,8 +41,10 @@ class DocumentParser:
     # 而不是直接判定整批失败（同一 worker 可能还在处理排队中的后续文件）。
     _QUEUE_POLL_SECONDS = 5.0
 
-    def __init__(self, config: MultimodalConfig):
+    def __init__(self, config: MultimodalConfig,
+                 on_event: Optional[Callable[[Dict[str, object]], None]] = None):
         self._config = config
+        self._on_event = on_event
         self._batch_size = config.batch_size
         self._K = config.num_workers_per_server
         self.parser_server = config.parser_server
@@ -50,6 +52,15 @@ class DocumentParser:
         self._output_folder = config.output_folder
         os.makedirs(self._output_folder, exist_ok=True)
         logger.info("DocumentParser SERVERS: {}", str(self.parser_servers))
+
+    def _emit(self, event: Dict[str, object]) -> None:
+        """上报真实解析事件；进度回调异常不得影响解析结果。"""
+        if self._on_event is None:
+            return
+        try:
+            self._on_event(event)
+        except Exception as exc:
+            logger.warning("MinerU progress callback failed: {}", exc)
 
     def parse(self, file_list: List[str]) -> Tuple[List[str], List[str]]:
         results = list(self.parse_stream(file_list))
@@ -130,6 +141,13 @@ class DocumentParser:
                     result["error"] = "No task_id returned"
                     return result
             logger.debug("Task {} submitted for {} on {}", task_id, input_file, server)
+            self._emit({
+                "type": "mineru_submitted",
+                "input_file": input_file,
+                "task_id": task_id,
+                "server": server,
+                "elapsed": round(time.time() - start_time, 1),
+            })
 
             # Step 2: poll GET /tasks/{task_id} until completed or failed
             # 任务级 deadline：单次 HTTP timeout 无法约束"任务一直 running"，
@@ -147,12 +165,26 @@ class DocumentParser:
                 if current_status != last_status:
                     logger.debug("Task {} status: {}", task_id, current_status)
                     last_status = current_status
+                self._emit({
+                    "type": "mineru_status",
+                    "input_file": input_file,
+                    "task_id": task_id,
+                    "status": str(current_status),
+                    "elapsed": round(time.time() - start_time, 1),
+                })
                 if current_status == "completed":
                     break
                 elif current_status == "failed":
                     error = task_status.get("error", "unknown error")
                     logger.error("Task {} failed for {}: {}", task_id, input_file, error)
                     result["error"] = str(error)
+                    self._emit({
+                        "type": "mineru_failed",
+                        "input_file": input_file,
+                        "task_id": task_id,
+                        "error": str(error),
+                        "elapsed": round(time.time() - start_time, 1),
+                    })
                     return result
                 if time.monotonic() > poll_deadline:
                     result["error"] = (
