@@ -34,10 +34,12 @@ from .upload_utils import (
     UploadError,
     VIDEO_EXTENSIONS,
     _UPLOAD_MAX_FILE_SIZE,
+    _archive_temp_path,
     _is_audio_file,
     _is_image_file,
     _is_video_file,
     _validate_upload_extension,
+    resolve_under,
     upload_file_dir,
 )
 from .long_video import get_long_video_client
@@ -206,11 +208,10 @@ async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
     视频走流式写入，非视频走内存校验后写盘。
     支持文件夹上传：file.filename 可能含相对路径（如 subdir/file.txt），自动创建子目录。
     """
-    # 规范化路径，防止路径穿越（.. 逃逸 upload_file_dir）
-    file_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, file.filename)))
-    upload_dir_abs = os.path.abspath(upload_file_dir)
-    if not file_path.startswith(upload_dir_abs):
-        raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+    # 校验路径归属：resolve() + is_relative_to()，能正确处理 ..、绝对路径
+    # 与符号链接；不能用字符串前缀比较（`/data/files_evil` 会误通过）。
+    target_path = resolve_under(upload_file_dir, file.filename)
+    file_path = str(target_path)
     file_dir = os.path.dirname(file_path)
     if file_dir and not os.path.exists(file_dir):
         os.makedirs(file_dir, exist_ok=True)
@@ -397,20 +398,16 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
         (results, pending_parse_results)：results 为展示用结果列表（含压缩包头部信息）；
         pending_parse_results 为待入库的 parse_result 列表（manual 模式非空，auto 模式为空）。
     """
-    archive_stem = Path(file.filename).stem
-    temp_dir = os.path.join(upload_file_dir, "_temp_archive", archive_stem)
-    os.makedirs(temp_dir, exist_ok=True)
-    archive_path = os.path.join(temp_dir, file.filename)
-
-    # 保存压缩包到临时目录
-    content = await file.read()
-    with open(archive_path, "wb") as f:
-        f.write(content)
-    file.file.close()
-
     results = []
     pending_parse_results = []
+    temp_dir = None
     try:
+        temp_dir, archive_path = _archive_temp_path(file.filename)
+        content = await file.read()
+        with open(archive_path, "wb") as f:
+            f.write(content)
+        file.file.close()
+
         # 安全校验 + 递归解压（支持嵌套压缩包与目录结构，安全限制跨层累计）
         _recursive_extract(archive_path, temp_dir, 0)
 
@@ -454,10 +451,8 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
                         message=f"正在解析压缩包内文件：{fn}",
                     )
                     # 拷贝到上传目录（与 _upload_file_from_path 步骤2一致）
-                    dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, fn)))
-                    upload_dir_abs = os.path.abspath(upload_file_dir)
-                    if not dest_path.startswith(upload_dir_abs):
-                        return {"filename": fn, "error_info": "解析失败: Invalid file path"}
+                    # 压缩包内文件名同样不可信：统一走 resolve_under 做路径归属校验
+                    dest_path = str(resolve_under(upload_file_dir, fn))
                     dest_dir = os.path.dirname(dest_path)
                     if dest_dir and not os.path.exists(dest_dir):
                         os.makedirs(dest_dir, exist_ok=True)
@@ -519,8 +514,13 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
         logger.exception(f"解压压缩包 {file.filename} 失败: {e}")
         results.append({"file": file.filename, "info": None, "error_info": f"解压失败: {e}"})
     finally:
-        # 清理临时解压目录
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        try:
+            file.file.close()
+        except Exception:
+            pass
+        # 清理临时解压目录（含读取/写盘/临时目录初始化失败路径）
+        if temp_dir:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
     return results, pending_parse_results
 
@@ -537,10 +537,7 @@ async def _upload_file_from_path(src_path: str, knowledge_name: str, original_na
         _validate_upload_extension(filename)
 
         # 2. 拷贝到上传目录
-        dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, filename)))
-        upload_dir_abs = os.path.abspath(upload_file_dir)
-        if not dest_path.startswith(upload_dir_abs):
-            raise UploadError(HTTPStatus.BAD_REQUEST, "Invalid file path")
+        dest_path = str(resolve_under(upload_file_dir, filename))
         dest_dir = os.path.dirname(dest_path)
         if dest_dir and not os.path.exists(dest_dir):
             os.makedirs(dest_dir, exist_ok=True)

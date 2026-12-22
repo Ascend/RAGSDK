@@ -96,6 +96,32 @@ class DeleteMergedSubgraphGuardTests(unittest.IsolatedAsyncioTestCase):
             # shared 仍被 a_b.md 引用，必须保留
             self.assertIn("shared", remaining)
 
+    async def test_historical_merged_graph_name_with_space_is_accepted(self):
+        """历史图谱名带空格时也要允许删除并刷新快照。"""
+        from jianghuai_app.routes.graph_management import (
+            DeleteMergedSubgraphParam,
+            delete_merged_subgraph,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pipeline = _build_pipeline(tmp)
+            with patch(
+                "jianghuai_app.routes.graph_management.get_pipeline",
+                return_value=pipeline,
+            ):
+                response = await delete_merged_subgraph(
+                    DeleteMergedSubgraphParam(
+                        knowledge_name="kb",
+                        file_name="a b.md",
+                        merged_graph_name="历史 图谱",
+                    )
+                )
+
+            self.assertEqual(response.status_code, 200)
+            self.assertTrue(os.path.isdir(
+                os.path.join(tmp, "subgraphs", pipeline.graph_name)
+            ))
+
     async def test_nothing_matched_returns_404_instead_of_fake_success(self):
         """名字匹配不到任何节点/边时不能返回 200。"""
         from jianghuai_app.routes.graph_management import (

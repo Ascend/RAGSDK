@@ -1,6 +1,7 @@
 """压缩包格式识别、文件名修复与安全递归解压。"""
 
 import os
+import stat
 import tarfile
 import zipfile
 from http import HTTPStatus
@@ -57,6 +58,35 @@ def _repair_archive_filename(name: str) -> str:
     return name
 
 
+def _is_safe_member_path(name: str, dest_dir: str) -> bool:
+    """判断压缩包成员名解析后是否仍在解压目录内。
+
+    用 resolve() + is_relative_to() 而非 normpath + startswith：
+    前者是路径段级比较，后者会把 dest_evil 误判为 dest 的子路径。
+    """
+    if not name or "\x00" in name:
+        return False
+    base = Path(dest_dir).resolve()
+    try:
+        candidate = (base / name).resolve()
+    except (OSError, ValueError):
+        return False
+    return candidate.is_relative_to(base)
+
+
+def _zip_member_role(info: zipfile.ZipInfo) -> str:
+    """根据 external_attr 判断 zip 条目类型：link / dir / file。
+
+    zipfile 没有 islink()，符号链接靠 Unix 模式位标识（高 16 位）。
+    """
+    mode = (info.external_attr >> 16) & 0xFFFF
+    if mode and stat.S_ISLNK(mode):
+        return "link"
+    if info.is_dir():
+        return "dir"
+    return "file"
+
+
 def _safe_extract_zip(archive_path: str, dest_dir: str, stats: dict = None):
     """安全解压 ZIP：校验文件数、总大小（跨层累计）、防路径穿越。
 
@@ -87,9 +117,12 @@ def _safe_extract_zip(archive_path: str, dest_dir: str, stats: dict = None):
                 if fixed != member.filename:
                     logger.info(f"zip member filename repaired: {member.filename} → {fixed}")
                     member.filename = fixed
-            # 防路径穿越：跳过绝对路径和 .. 逃逸
-            member_path = os.path.normpath(member.filename)
-            if member_path.startswith("..") or os.path.isabs(member_path):
+            # 解压前先剔除非普通文件：符号链接/硬件链接成员的名字可能完全正常，
+            # 但指向目录外；只查 .. 和绝对路径拦不住。
+            if _zip_member_role(member) == "link":
+                logger.warning(f"跳过链接类压缩包成员: {member.filename}")
+                continue
+            if not _is_safe_member_path(member.filename, dest_dir):
                 logger.warning(f"跳过可疑路径的压缩包成员: {member.filename}")
                 continue
             zf.extract(member, dest_dir)
@@ -118,9 +151,15 @@ def _safe_extract_tar(archive_path: str, dest_dir: str, stats: dict = None):
         stats["file_count"] += len(members)
         stats["total_size"] += total_size
         for member in members:
-            # 防路径穿越
-            member_path = os.path.normpath(member.name)
-            if member_path.startswith("..") or os.path.isabs(member_path):
+            # 解压前先剔除非普通文件：tar 符号链接成员的名字可以是正常相对路径，
+            # 但指向任意位置；后续普通成员再以它为前缀写入即绕过名字检查。
+            if member.issym() or member.islnk():
+                logger.warning(f"跳过链接类压缩包成员: {member.name}")
+                continue
+            if not (member.isfile() or member.isdir()):
+                logger.warning(f"跳过非普通文件压缩包成员: {member.name}")
+                continue
+            if not _is_safe_member_path(member.name, dest_dir):
                 logger.warning(f"跳过可疑路径的压缩包成员: {member.name}")
                 continue
             try:

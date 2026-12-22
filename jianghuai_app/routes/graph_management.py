@@ -2,8 +2,10 @@
 
 import json
 import os
+import re
 import tempfile
 from http import HTTPStatus
+from pathlib import Path
 from typing import List, Optional
 
 from fastapi import APIRouter
@@ -100,6 +102,42 @@ class MergeSubgraphsParam(BaseModel):
     merged_graph_name: str = "merged_graph"
 
 
+# 合并图谱名允许的字符集：字母、数字、下划线、点、连字符、中文与空格。
+# 名字会直接拼入 {subgraphs_dir}/{name}_subgraph.json，因此必须排除路径
+# 分隔符（/ \\）、控制字符、NUL；放任 .. 也能穿越目录，单独拦截。
+# 中文与空格必须允许：`list_merged_graphs` 把 `document_name` 原样回传，
+# 历史数据里可能存在中文名或带空格的名字，收紧会让这些图谱无法删除。
+_GRAPH_NAME_RE = re.compile(r"^[\w.\-\u4e00-\u9fff ]{1,128}$")
+
+
+def _validate_graph_name(name: str) -> str:
+    """校验用户可控的图谱名，避免拼入文件路径时穿越目录。"""
+    if not isinstance(name, str) or not _GRAPH_NAME_RE.fullmatch(name):
+        raise ValueError(
+            "merged_graph_name 仅允许字母、数字、下划线、点、连字符、中文与空格，长度 1～128"
+        )
+    if ".." in name:
+        raise ValueError("merged_graph_name 不能包含 ..")
+    return name
+
+
+def _graph_snapshot_path(pipeline, graph_name: str):
+    """拼接合并图谱快照路径，并对最终路径做一次归属校验。
+
+    与 `resolve_under()` 同一口径：用 `Path.resolve()` + `is_relative_to()`，
+    不用字符串前缀比较。
+
+    本函数**不创建目录**，避免在校验失败（返回 400）的路径上留下空目录。
+    调用方在确认校验通过、准备写盘前自行 `os.makedirs(..., exist_ok=True)`。
+    """
+    subgraphs_root = Path(pipeline.work_dir) / "subgraphs"
+    base = subgraphs_root.resolve()
+    candidate = (base / pipeline.graph_name / f"{graph_name}_subgraph.json").resolve()
+    if not candidate.is_relative_to(base):
+        raise ValueError("merged_graph_name 会写到子图目录之外")
+    return str(candidate)
+
+
 def _merge_nodelink_into_graph(target_graph: NetworkxGraph, subgraph_data: dict,
                                 source_file: str, strategy: str = "exact") -> int:
     """将子图谱的 node-link JSON 数据合并到目标图谱，返回去重实体数。"""
@@ -160,6 +198,16 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
         return JSONResponse(
             status_code=HTTPStatus.BAD_REQUEST,
             content={"error": "至少选择2个子图谱进行合并"},
+        )
+
+    # 图谱名会拼入 {subgraphs_dir}/{name}_subgraph.json，先做字符白名单校验，
+    # 避免 ../ 或路径分隔符把快照写到子图目录之外。
+    try:
+        _validate_graph_name(param.merged_graph_name)
+    except ValueError as e:
+        return JSONResponse(
+            status_code=HTTPStatus.BAD_REQUEST,
+            content={"error": str(e)},
         )
 
     source_pipeline = get_pipeline(param.source_knowledge_name)
@@ -248,13 +296,9 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
             # 主图已落盘；后续快照/注册/索引重建失败时返回可区分的错误信息
             try:
                 # 子图快照保持明文，供只读可视化接口直接读取；主图谱按配置加密
-                target_subgraph_dir = os.path.join(
-                    target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name
-                )
-                os.makedirs(target_subgraph_dir, exist_ok=True)
-                merged_subgraph_path = os.path.join(
-                    target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json"
-                )
+                # 保存合并后的子图谱文件（node-link JSON 供可视化）
+                merged_subgraph_path = _graph_snapshot_path(target_pipeline, param.merged_graph_name)
+                os.makedirs(os.path.dirname(merged_subgraph_path), exist_ok=True)
                 target_pipeline.graph.save(merged_subgraph_path)
                 logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
 
@@ -371,13 +415,9 @@ async def merge_subgraphs(param: MergeSubgraphsParam):
             ),
             decrypt_fn=target_pipeline.decrypt_fn,
         )
-        target_subgraph_dir = os.path.join(
-            target_pipeline.work_dir, "subgraphs", target_pipeline.graph_name
-        )
-        os.makedirs(target_subgraph_dir, exist_ok=True)
-        merged_subgraph_path = os.path.join(
-            target_subgraph_dir, f"{param.merged_graph_name}_subgraph.json"
-        )
+        # 保存合并后的子图谱文件（node-link JSON 供可视化）
+        merged_subgraph_path = _graph_snapshot_path(target_pipeline, param.merged_graph_name)
+        os.makedirs(os.path.dirname(merged_subgraph_path), exist_ok=True)
         # 子图快照保持明文，供只读可视化接口直接读取
         target_graph.save(merged_subgraph_path)
         logger.info(f"merged graph saved as subgraph: {merged_subgraph_path}")
@@ -550,6 +590,21 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
     logger.info(f"delete merged subgraph: {param.file_name} from {param.knowledge_name}, "
                 f"merged_graph={param.merged_graph_name}")
     pipeline = get_pipeline(param.knowledge_name)
+
+    # 校验必须先于任何破坏性操作：_remove_file_from_merged_graph 与
+    # pipeline.graph.save 会修改并落盘主图，若校验放到它们之后再返回 400，
+    # 调用方会看到"删除失败"而数据已变更，且向量索引未重建（与主图不一致）。
+    snapshot_path = None
+    if param.merged_graph_name:
+        try:
+            _validate_graph_name(param.merged_graph_name)
+            snapshot_path = _graph_snapshot_path(pipeline, param.merged_graph_name)
+        except ValueError as e:
+            return JSONResponse(
+                status_code=HTTPStatus.BAD_REQUEST,
+                content={"error": str(e)},
+            )
+
     try:
         pipeline._setup_graph()
     except Exception as e:
@@ -607,11 +662,9 @@ async def delete_merged_subgraph(param: DeleteMergedSubgraphParam):
     pipeline.graph.save(pipeline.graph_save_path)
 
     # 同步刷新合并图谱副本快照（若指定且存在），保证可视化展示与主图一致
-    if param.merged_graph_name:
-        snapshot_path = os.path.join(
-            pipeline.work_dir, "subgraphs", pipeline.graph_name,
-            f"{param.merged_graph_name}_subgraph.json",
-        )
+    if snapshot_path:
+        # 目录创建放在校验通过、主图已保存之后，避开 400 路径的副作用
+        os.makedirs(os.path.dirname(snapshot_path), exist_ok=True)
         if os.path.exists(snapshot_path):
             try:
                 pipeline.graph.save(snapshot_path)
