@@ -329,9 +329,10 @@ class TestGraphRAGPipeline(unittest.TestCase):
 
         observer = lambda *event: events.append(event)
 
-        pipeline._sync_vector_store_incremental(
-            ["a", "b", "c"], store, "manifest", 2, "Node", "node_vector", observer,
-        )
+        with self.assertRaises(RuntimeError):
+            pipeline._sync_vector_store_incremental(
+                ["a", "b", "c"], store, "manifest", 2, "Node", "node_vector", observer,
+            )
         self.assertEqual(events, [("node_vector", 0, 3), ("node_vector", 2, 3)])
         pipeline._save_manifest.assert_called_once_with("manifest", {"a": 0, "b": 1})
 

@@ -19,8 +19,13 @@ See the Mulan PSL v2 for more details.
 """
 
 import concurrent.futures
+import hashlib
+import json
 import math
+import os
 import re
+import tempfile
+import threading
 import time
 from collections import Counter
 from typing import Any, Callable, List, Optional, Set, Tuple
@@ -39,6 +44,85 @@ from mx_rag.reranker.reranker import Reranker
 from mx_rag.retrievers import FullTextRetriever
 from mx_rag.storage.document_store import Docstore, MxDocument
 from mx_rag.utils.common import validate_params
+
+
+_TRIPLE_MANIFEST_LOCKS = {}
+_TRIPLE_MANIFEST_LOCKS_GUARD = threading.Lock()
+
+
+def get_triple_manifest_lock(manifest_path: str) -> threading.RLock:
+    """Return a process-wide reentrant lock for a manifest path."""
+    key = os.path.abspath(manifest_path) if manifest_path else "__default_triple_manifest__"
+    with _TRIPLE_MANIFEST_LOCKS_GUARD:
+        lock = _TRIPLE_MANIFEST_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _TRIPLE_MANIFEST_LOCKS[key] = lock
+        return lock
+
+
+def atomic_write_json(path: str, payload) -> None:
+    """Atomically replace a JSON file via a sibling temporary file."""
+    directory = os.path.dirname(os.path.abspath(path))
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=f".{os.path.basename(path)}.",
+        suffix=".tmp",
+        dir=directory,
+    )
+    os.close(fd)
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError as exc:
+                logger.warning("failed to remove temporary manifest {}: {}", tmp_path, exc)
+
+
+def triple_index_state_path(manifest_path: str) -> str:
+    return f"{manifest_path}.state.json"
+
+
+def _manifest_file_signature(manifest_path: str):
+    try:
+        stat = os.stat(manifest_path)
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def compute_triples_signature(triple_names) -> str:
+    """Order-independent digest of the current triple texts."""
+    digest = hashlib.sha256()
+    for name in sorted(str(name) for name in triple_names):
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def write_triple_index_state(manifest_path: str, manifest_count: int,
+                             index_total: int, triples_signature: str) -> None:
+    """Write a lightweight consistency sentinel for a triple manifest."""
+    if not manifest_path:
+        return
+    signature = _manifest_file_signature(manifest_path)
+    if signature is None:
+        return
+    state = {
+        "version": 1,
+        "manifest_signature": list(signature),
+        "manifest_count": int(manifest_count),
+        "index_total": int(index_total),
+        "triples_signature": triples_signature,
+    }
+    try:
+        atomic_write_json(triple_index_state_path(manifest_path), state)
+    except OSError as exc:
+        logger.warning("failed to write triple index state {}: {}", manifest_path, exc)
 
 
 class GraphRAGModel(QABaseModel):
@@ -85,7 +169,8 @@ class GraphRAGModel(QABaseModel):
         batch_size=4,
         similarity_tail_threshold=0.3,
         min_number_texts=3,
-        entity_extract_prompt: str = ""
+        entity_extract_prompt: str = "",
+        triples_manifest_path: str = "",
     ):
         """
         Initialize the GraphRAGModel with required components and configuration.
@@ -97,6 +182,7 @@ class GraphRAGModel(QABaseModel):
         self.triples_vector_store = triples_vector_store
         self.vector_store_concept = vector_store_concept
         self.triples_chunks_store = triples_chunks_store
+        self.triples_manifest_path = triples_manifest_path
 
         self.reranker = reranker
         self.subgraph = None
@@ -117,6 +203,13 @@ class GraphRAGModel(QABaseModel):
         self.tail_nodes = []
         self.relations = []
         self._triple_database_initialized = False
+        self._triple_database_manifest_signature = None
+        self._triple_manifest_cache = {}
+        self._triple_manifest_cache_signature = None
+        self._triple_parts_cache = {}
+        self._triple_parts_cache_signature = None
+        self._triple_names_digest = None
+        self._triple_names_digest_key = None
         self._initialize_databases()
 
     @staticmethod
@@ -250,17 +343,83 @@ class GraphRAGModel(QABaseModel):
         return 1.0 / (1.0 + math.exp(-steepness * (raw_score - midpoint)))
 
     def query_to_triples_by_semantic(self, query, top_k=5):
-        self._build_triple_embedding_database()
+        self._build_triple_embedding_database(allow_rebuild=False)
         if not self.triple_names:
             return [[], [], []], []
         query_embedding = np.asarray(self._safe_embed_func([query]))
         scores, idx = self.triples_vector_store.search(query_embedding, top_k)
-        retrieved_id = [i for i in idx[0] if i != -1]
-        head_nodes = [self.head_nodes[i] for i in retrieved_id]
-        relations = [self.relations[i] for i in retrieved_id]
-        tail_nodes = [self.tail_nodes[i] for i in retrieved_id]
+        raw_scores = list(scores[0]) if scores is not None and len(scores) else []
+        ids_row = list(idx[0]) if idx is not None and len(idx) else []
 
-        return  [head_nodes, relations, tail_nodes], scores[0]
+        # Keep ids and scores paired from the start: filtering -1 from ids only
+        # would shift scores and associate a hit with another triple.
+        pairs = []
+        if len(ids_row) != len(raw_scores):
+            logger.warning(
+                "triple vector search returned {} ids but {} scores; missing scores default to 0.0",
+                len(ids_row), len(raw_scores),
+            )
+        for position, raw_id in enumerate(ids_row):
+            try:
+                vector_id = int(raw_id)
+            except (TypeError, ValueError):
+                logger.warning("triple vector search returned non-integer id {!r}", raw_id)
+                continue
+            if vector_id == -1:
+                continue
+            if position < len(raw_scores):
+                try:
+                    score = float(raw_scores[position])
+                except (TypeError, ValueError):
+                    logger.warning("triple vector search returned non-numeric score {!r}", raw_scores[position])
+                    score = 0.0
+            else:
+                score = 0.0
+            pairs.append((vector_id, score))
+
+        # 向量 id 由 manifest 分配，可能是删除/重建后的稀疏值；不能再直接当作
+        # head_nodes/relations/tail_nodes 的列表下标使用。
+        parts_by_id = self._triple_parts_by_vector_id()
+        if parts_by_id is None:
+            logger.warning("triple manifest is unreadable; skip semantic triple mapping")
+            return [[], [], []], []
+        head_nodes = []
+        relations = []
+        tail_nodes = []
+        selected_scores = []
+
+        if parts_by_id:
+            for vector_id, score in pairs:
+                parts = parts_by_id.get(vector_id)
+                if parts is None:
+                    continue
+                head, relation, tail = parts
+                head_nodes.append(head)
+                relations.append(relation)
+                tail_nodes.append(tail)
+                selected_scores.append(score)
+            if len(selected_scores) != len(pairs):
+                logger.warning(
+                    "triple index/graph drift: kept {}/{} semantic ids",
+                    len(selected_scores), len(pairs),
+                )
+        else:
+            # 兼容未传 triples_manifest_path 的旧 SDK 调用；三个列表必须同时
+            # 可索引，任一列表偏短都不能按下标取值，否则仍会抛 IndexError。
+            size = min(len(self.head_nodes), len(self.relations), len(self.tail_nodes))
+            for vector_id, score in pairs:
+                if not 0 <= vector_id < size:
+                    logger.warning(
+                        "triple index/graph drift: ignore out-of-range id {} (size={})",
+                        vector_id, size,
+                    )
+                    continue
+                head_nodes.append(self.head_nodes[vector_id])
+                relations.append(self.relations[vector_id])
+                tail_nodes.append(self.tail_nodes[vector_id])
+                selected_scores.append(score)
+
+        return [head_nodes, relations, tail_nodes], selected_scores
 
     def query_to_triples_by_bm25(self, query, top_k=5):
         self._build_triple_chunk_database()
@@ -825,6 +984,210 @@ class GraphRAGModel(QABaseModel):
             self.tail_nodes.append(v)
             self.relations.append(relation)
 
+    def _triple_manifest_signature(self):
+        return _manifest_file_signature(self.triples_manifest_path) if self.triples_manifest_path else None
+
+    def _load_triple_manifest(self):
+        """Load text -> vector_id mapping.
+
+        Returns None when the manifest exists but cannot be read/parsed, so a
+        transient IO or corruption issue never triggers a destructive rebuild.
+        Returns {} when the manifest legitimately does not exist yet.
+        """
+        if not self.triples_manifest_path:
+            return {}
+        try:
+            stat = os.stat(self.triples_manifest_path)
+        except FileNotFoundError:
+            self._triple_manifest_cache = {}
+            self._triple_manifest_cache_signature = None
+            return {}
+        except OSError as exc:
+            logger.warning(
+                "failed to stat triple manifest {}: {}; skipping rebuild",
+                self.triples_manifest_path, exc,
+            )
+            return None
+        signature = (stat.st_mtime_ns, stat.st_size)
+        if signature == self._triple_manifest_cache_signature:
+            return self._triple_manifest_cache
+        try:
+            with open(self.triples_manifest_path, "r", encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            logger.warning(
+                "failed to load triple manifest {}: {}; skipping rebuild",
+                self.triples_manifest_path, exc,
+            )
+            return None
+        if not isinstance(raw, dict):
+            logger.warning(
+                "invalid triple manifest {}: expected dict; skipping rebuild",
+                self.triples_manifest_path,
+            )
+            return None
+        manifest = {}
+        for text, value in raw.items():
+            try:
+                manifest[str(text)] = int(value)
+            except (TypeError, ValueError):
+                logger.warning("ignore invalid triple manifest entry: {!r}", text)
+        self._triple_manifest_cache = manifest
+        self._triple_manifest_cache_signature = signature
+        return manifest
+
+    def _save_triple_manifest(self, manifest, index_total=None) -> None:
+        if not self.triples_manifest_path:
+            return
+        with get_triple_manifest_lock(self.triples_manifest_path):
+            atomic_write_json(self.triples_manifest_path, manifest)
+            self._triple_manifest_cache = dict(manifest)
+            self._triple_manifest_cache_signature = self._triple_manifest_signature()
+            if index_total is None:
+                state_path = triple_index_state_path(self.triples_manifest_path)
+                if os.path.exists(state_path):
+                    try:
+                        os.remove(state_path)
+                    except OSError as exc:
+                        logger.warning("failed to remove triple index state {}: {}", state_path, exc)
+            else:
+                write_triple_index_state(
+                    self.triples_manifest_path,
+                    len(manifest),
+                    index_total,
+                    self._get_triples_signature(),
+                )
+
+    def _get_triples_signature(self) -> str:
+        key = (id(self.triple_names), len(self.triple_names))
+        if self._triple_names_digest_key != key:
+            self._triple_names_digest = compute_triples_signature(self.triple_names)
+            self._triple_names_digest_key = key
+        return self._triple_names_digest
+
+    def _triple_parts_by_text(self) -> dict:
+        return {
+            text: (str(head), str(relation), str(tail))
+            for text, head, relation, tail in zip(
+                self.triple_names, self.head_nodes, self.relations, self.tail_nodes
+            )
+        }
+
+    def _triple_parts_by_vector_id(self):
+        """Return a cached reverse index vector_id -> triple parts."""
+        self._collect_triple_names()
+        cache_key = (
+            self._triple_manifest_signature(),
+            self._get_triples_signature(),
+            len(self.triple_names),
+        )
+        if cache_key == self._triple_parts_cache_signature:
+            return self._triple_parts_cache
+        manifest = self._load_triple_manifest()
+        if manifest is None:
+            return None
+        if not manifest:
+            self._triple_parts_cache = {}
+            self._triple_parts_cache_signature = cache_key
+            return self._triple_parts_cache
+        current = self._triple_parts_by_text()
+        parts = {
+            vector_id: current[text]
+            for text, vector_id in manifest.items()
+            if text in current
+        }
+        self._triple_parts_cache = parts
+        self._triple_parts_cache_signature = cache_key
+        return parts
+
+    def _get_triple_vector_ids(self):
+        """读取向量库中的实际 id；底层存储不支持时返回 None。"""
+        get_all_ids = getattr(self.triples_vector_store, "get_all_ids", None)
+        if not callable(get_all_ids):
+            underlying = getattr(self.triples_vector_store, "vector_store", None)
+            get_all_ids = getattr(underlying, "get_all_ids", None)
+        if not callable(get_all_ids):
+            return None
+        try:
+            return [int(i) for i in get_all_ids()]
+        except Exception as exc:
+            logger.warning("failed to read triple vector ids: {}", exc)
+            return None
+
+    def _triple_index_state_matches(self, signature, manifest_count: int,
+                                   index_total: int, triples_signature: str) -> bool:
+        if signature is None or not self.triples_manifest_path:
+            return False
+        state_path = triple_index_state_path(self.triples_manifest_path)
+        try:
+            with open(state_path, "r", encoding="utf-8") as handle:
+                state = json.load(handle)
+        except (OSError, json.JSONDecodeError, ValueError):
+            return False
+        if not isinstance(state, dict) or state.get("version") != 1:
+            return False
+        try:
+            return (
+                list(state.get("manifest_signature", [])) == list(signature)
+                and int(state.get("manifest_count")) == int(manifest_count)
+                and int(state.get("index_total")) == int(index_total)
+                and state.get("triples_signature") == triples_signature
+            )
+        except (TypeError, ValueError):
+            return False
+
+    def _triple_index_needs_rebuild(self, manifest) -> bool:
+        if manifest is None:
+            return False
+        if not self.triples_manifest_path:
+            return self.triples_vector_store.ntotal() != len(self.triple_names)
+        current_texts = set(self.triple_names)
+        current_manifest = {
+            text: vector_id for text, vector_id in manifest.items() if text in current_texts
+        }
+        if len(current_manifest) != len(self.triple_names):
+            return True
+        expected_ids = set(current_manifest.values())
+        # manifest 里不同三元组不能复用同一个向量 id，否则召回会错位。
+        if len(expected_ids) != len(current_manifest):
+            return True
+        total = self.triples_vector_store.ntotal()
+        if total != len(expected_ids):
+            return True
+        signature = self._triple_manifest_signature()
+        triples_signature = self._get_triples_signature()
+        if self._triple_index_state_matches(
+            signature, len(manifest), total, triples_signature
+        ):
+            return False
+        actual_ids = self._get_triple_vector_ids()
+        if actual_ids is not None and (
+            len(actual_ids) != len(expected_ids) or set(actual_ids) != expected_ids
+        ):
+            return True
+        write_triple_index_state(
+            self.triples_manifest_path,
+            len(manifest),
+            total,
+            triples_signature,
+        )
+        return False
+
+    def _rebuild_triple_vector_store(self) -> None:
+        logger.warning(
+            "Triple embedding index is inconsistent with the current graph; rebuilding "
+            "(triples={}, index_rows={})",
+            len(self.triple_names), self.triples_vector_store.ntotal(),
+        )
+        with get_triple_manifest_lock(self.triples_manifest_path):
+            self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
+            self._save_triple_manifest(
+                {text: index for index, text in enumerate(self.triple_names)},
+                index_total=self.triples_vector_store.ntotal(),
+            )
+            self._triple_parts_cache = {}
+            self._triple_parts_cache_signature = None
+
     def _build_node_database(self) -> None:
         """
         Builds or updates the node embedding database efficiently.
@@ -867,27 +1230,54 @@ class GraphRAGModel(QABaseModel):
             ) for head_node, relation, tail_node in zip(self.head_nodes, self.relations, self.tail_nodes)],
             document_id=0)
 
-    def _build_triple_embedding_database(self) -> None:
+    def _build_triple_embedding_database(self, allow_rebuild=True) -> None:
         """
         Builds or updates the triple embedding database on demand.
         """
-        if self._triple_database_initialized:
+        manifest_signature = self._triple_manifest_signature()
+        if (
+            self._triple_database_initialized
+            and manifest_signature == self._triple_database_manifest_signature
+        ):
             return
 
         self._build_triple_chunk_database()
-        if not self.triple_names:
-            # 与全文库保持一致：清理陈旧向量后直接返回，避免空索引检索。
-            if self.triples_vector_store.ntotal() != 0:
-                logger.info("Clearing stale triple embedding database...")
-                self.triples_vector_store.clear()
-                self.triples_vector_store.save()
-            self._triple_database_initialized = True
-            return
+        with get_triple_manifest_lock(self.triples_manifest_path):
+            if not self.triple_names:
+                # 与全文库保持一致：清理陈旧向量后直接返回，避免空索引检索。
+                if self.triples_vector_store.ntotal() != 0:
+                    logger.info("Clearing stale triple embedding database...")
+                    self.triples_vector_store.clear()
+                    self.triples_vector_store.save()
+                if self.triples_manifest_path:
+                    self._save_triple_manifest({}, index_total=0)
+                self._triple_database_initialized = True
+                self._triple_database_manifest_signature = self._triple_manifest_signature()
+                return
 
-        if self.triples_vector_store.ntotal() != len(self.triple_names):
-            logger.info("Building triple embedding database...")
-            self._embed_to_vector_db(self.triple_names, self.triples_vector_store)
-        self._triple_database_initialized = True
+            manifest = self._load_triple_manifest()
+            if manifest is None:
+                logger.warning(
+                    "triple manifest is unreadable; skipping index validation/rebuild"
+                )
+                self._triple_database_initialized = True
+                self._triple_database_manifest_signature = manifest_signature
+                return
+            if self._triple_index_needs_rebuild(manifest):
+                if allow_rebuild:
+                    self._rebuild_triple_vector_store()
+                else:
+                    logger.warning(
+                        "triple embedding index is inconsistent with manifest; "
+                        "skip rebuild during query"
+                    )
+            self._triple_database_initialized = True
+            self._triple_database_manifest_signature = self._triple_manifest_signature()
+
+    def rebuild_triple_vector_index(self) -> None:
+        """Explicitly rebuild the triple index and its manifest."""
+        self._triple_database_initialized = False
+        self._build_triple_embedding_database(allow_rebuild=True)
 
     def _build_concept_database(self) -> None:
         """

@@ -82,6 +82,10 @@ class VectorStoreWrapper:
         # distances, indices
         return self.vector_store.search(query_vectors.tolist(), top_k)[:2]
 
+    def get_all_ids(self) -> List[int]:
+        """Get all vector ids currently stored in the index."""
+        return self.vector_store.get_all_ids()
+
     def ntotal(self) -> int:
         """
         Get the number of vectors in the index.
