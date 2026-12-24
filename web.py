@@ -2866,7 +2866,7 @@ with st.sidebar:
                     st.session_state["llm_configs"] = updated_llm
                     _invalidate_runtime_config_cache()
                     st.success("LLM 配置已保存并生效")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_reset:
             if st.button("恢复默认", key="reset_llm", use_container_width=True):
@@ -2924,7 +2924,7 @@ with st.sidebar:
                     st.session_state["qllm_config"] = {**qc, **data}
                     _invalidate_runtime_config_cache()
                     st.success("检索问答模型配置已保存并生效")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_r2a:
             if st.button("恢复默认", key="reset_qllm", use_container_width=True):
@@ -3153,7 +3153,7 @@ with st.sidebar:
                     st.session_state["mm_parser_servers"] = normalized_parser_servers or [""]
                     _invalidate_runtime_config_cache()
                     st.success("已保存")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_r3:
             if st.button("恢复默认", key="reset_mm", use_container_width=True):
@@ -3241,7 +3241,7 @@ with st.sidebar:
                     st.session_state["long_video_config"] = lv_data
                     _invalidate_runtime_config_cache()
                     st.success("长视频理解配置已保存并生效")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_rlv:
             if st.button("清空长视频配置", key="reset_lv", use_container_width=True):
@@ -3254,7 +3254,7 @@ with st.sidebar:
                     _invalidate_runtime_config_cache()
                     st.success("长视频理解配置已清空（回退旧视频分支）")
                     st.rerun()
-                elif resp:
+                elif resp is not None:
                     st.error(f"清空失败: {resp.text[:200]}")
 
         # ===== 音频解析服务配置（ASR 语音转写）=====
@@ -3316,7 +3316,7 @@ with st.sidebar:
                     st.session_state["audio_config"] = {**ac, **data}
                     _invalidate_runtime_config_cache()
                     st.success("音频解析配置已保存并生效")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_r3a:
             if st.button("恢复默认", key="reset_audio", use_container_width=True):
@@ -3366,7 +3366,7 @@ with st.sidebar:
                 if resp and resp.status_code < 300:
                     st.session_state["chunk_config"] = cc
                     st.success("切分配置已保存")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_r4:
             if st.button("恢复默认", key="reset_chunk", use_container_width=True):
@@ -3418,7 +3418,7 @@ with st.sidebar:
                     if prompt_type in st.session_state["prompts_config"]:
                         st.session_state["prompts_config"][prompt_type][prompt_field] = new_text
                     st.success("Prompt 已保存")
-                elif resp:
+                elif resp is not None:
                     st.error(f"保存失败: {resp.text[:200]}")
         with col_r5:
             if st.button("恢复默认", key="reset_prompt", use_container_width=True):
@@ -3477,8 +3477,13 @@ with st.sidebar:
                     "配置导入成功: " + ", ".join(result.get("imported", []))
                 )
                 st.rerun()
-            elif resp:
-                st.error(f"导入失败: {resp.text[:300]}")
+            elif resp is not None:
+                # 后端 400 返回 {"error": "..."}，直接取 error 字段，否则原文
+                try:
+                    detail = resp.json().get("error") or resp.text
+                except (ValueError, AttributeError):
+                    detail = resp.text
+                st.error(f"导入失败（未写入任何配置）: {detail[:300]}")
 
     # 全局操作结果反馈（经 session_state 传递，st.rerun() 后仍可见）
     if "global_reset_msg" in st.session_state:

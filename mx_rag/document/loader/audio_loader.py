@@ -1,4 +1,6 @@
 import base64
+import math
+import os
 import re
 from typing import Iterator
 
@@ -19,13 +21,23 @@ from tqdm import tqdm
 from mx_rag.llm import AudioTextLLM
 
 
+AUDIO_TARGET_SAMPLE_RATE = 16000
+# 默认上限覆盖 24 小时音频按最小合法切片（1s、无重叠）产生的 86400 片；
+# 可通过构造参数 max_audio_chunks、配置项 audio.max_audio_chunks 或环境变量覆盖。
+DEFAULT_MAX_AUDIO_CHUNKS = 100000
+MAX_AUDIO_CHUNKS = DEFAULT_MAX_AUDIO_CHUNKS
+MAX_AUDIO_CHUNKS_ENV = "MX_RAG_MAX_AUDIO_CHUNKS"
+
+
 class AudioLoader(BaseLoader):
     def __init__(self, file_path: str, vlm: AudioTextLLM, batch_size: int = 5,
-                 segment_duration: float = 10.0, overlap_duration: float = 2.0):
+                 segment_duration: float = 10.0, overlap_duration: float = 2.0,
+                 max_audio_chunks: int | None = None):
         self.file_path = file_path
         self.batch_size = batch_size
         self.segment_duration = segment_duration
         self.overlap_duration = overlap_duration
+        self.max_audio_chunks = max_audio_chunks
         self.vlm = vlm
 
     def audiosegment_to_np(self, audio: AudioSegment) -> np.ndarray:
@@ -57,6 +69,76 @@ class AudioLoader(BaseLoader):
         return audio_np, target_sr
 
 
+    def _resolve_max_audio_chunks(self) -> int:
+        value = self.max_audio_chunks
+        if value is None:
+            raw = os.environ.get(MAX_AUDIO_CHUNKS_ENV)
+            if raw not in (None, ""):
+                try:
+                    value = int(raw)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"环境变量 {MAX_AUDIO_CHUNKS_ENV}={raw!r} 不合法：必须为正整数"
+                    ) from exc
+            else:
+                value = DEFAULT_MAX_AUDIO_CHUNKS
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"音频切片上限 max_audio_chunks={value!r} 不合法：必须为正整数")
+        return value
+
+    def _probe_audio_duration_seconds(self) -> float | None:
+        """Best-effort metadata-only probe used to reject huge inputs before decoding."""
+        try:
+            with av.open(str(self.file_path)) as container:
+                if not container.streams.audio:
+                    return None
+                stream = container.streams.audio[0]
+                duration = None
+                if stream.duration is not None and stream.time_base is not None:
+                    duration = float(stream.duration * stream.time_base)
+                elif container.duration is not None:
+                    duration = float(container.duration / av.time_base)
+                if duration is not None and math.isfinite(duration) and duration > 0:
+                    return duration
+        except Exception:
+            return None
+        return None
+
+    @staticmethod
+    def _slice_sample_params(sample_rate: int, segment_duration: float, overlap_duration: float):
+        seg_samples = int(segment_duration * sample_rate)
+        overlap_samples = int(overlap_duration * sample_rate)
+        if seg_samples <= 0:
+            raise ValueError(
+                f"音频切片时长 segment_duration={segment_duration} 在当前采样率 {sample_rate} 下"
+                "不足一个采样点，请增大该值"
+            )
+        if overlap_samples < 0 or overlap_samples >= seg_samples:
+            raise ValueError(
+                f"音频切片重叠时长 overlap_duration={overlap_duration} 不合法："
+                f"按采样率 {sample_rate} 换算后必须小于切片时长，请检查「音频解析」配置"
+            )
+        step = seg_samples - overlap_samples
+        if step <= 0:
+            raise ValueError(
+                f"音频切片步长不合法（step={step}）：segment_duration={segment_duration} "
+                f"与 overlap_duration={overlap_duration} 相减后必须大于 0"
+            )
+        return seg_samples, overlap_samples, step
+
+    @staticmethod
+    def _raise_too_many_chunks(duration_seconds, step_samples, expected_chunks,
+                               max_chunks, segment_duration, overlap_duration,
+                               sample_rate):
+        step_seconds = step_samples / sample_rate
+        raise ValueError(
+            f"音频切片数过多：音频时长 {duration_seconds:.2f} 秒，按 "
+            f"segment_duration={segment_duration} / overlap_duration={overlap_duration} "
+            f"计算步长 {step_seconds:g} 秒（{step_samples} 个采样点），预计切出 {expected_chunks} 片，"
+            f"超过上限 {max_chunks}；请调大 segment_duration、调小 overlap_duration 或调大 "
+            f"max_audio_chunks（环境变量 {MAX_AUDIO_CHUNKS_ENV}）"
+        )
+
     def slice_audio_file(self,
         segment_duration: float = None,
         overlap_duration: float = None,
@@ -71,6 +153,47 @@ class AudioLoader(BaseLoader):
             segment_duration = self.segment_duration
         if overlap_duration is None:
             overlap_duration = self.overlap_duration
+        # 先按原始浮点值校验，避免非法配置在解码整段音频后才被拒绝；
+        # 同时拦住 int() 截断后变成 0 的小负数 overlap。
+        if (
+            isinstance(segment_duration, bool)
+            or not isinstance(segment_duration, (int, float))
+            or not math.isfinite(segment_duration)
+            or segment_duration <= 0
+        ):
+            raise ValueError(
+                f"音频切片时长 segment_duration={segment_duration} 不合法：必须为大于 0 的数字，"
+                "请检查「音频解析」配置"
+            )
+        if (
+            isinstance(overlap_duration, bool)
+            or not isinstance(overlap_duration, (int, float))
+            or not math.isfinite(overlap_duration)
+            or overlap_duration < 0
+            or overlap_duration >= segment_duration
+        ):
+            raise ValueError(
+                f"音频切片重叠时长 overlap_duration={overlap_duration} 不合法：必须在 "
+                f"[0, segment_duration={segment_duration}) 内（即小于切片时长），"
+                "请检查「音频解析」配置"
+            )
+        max_audio_chunks = self._resolve_max_audio_chunks()
+        # 先按目标采样率校验换算后的步长，并尽量用音频元数据预估切片数，
+        # 避免超长音频或极小步长在解码完整音频后才失败。
+        _, _, pre_step = self._slice_sample_params(
+            AUDIO_TARGET_SAMPLE_RATE, segment_duration, overlap_duration
+        )
+        probed_duration = self._probe_audio_duration_seconds()
+        if probed_duration is not None:
+            estimated_total = max(
+                1, math.ceil(probed_duration * AUDIO_TARGET_SAMPLE_RATE)
+            )
+            estimated_chunks = (estimated_total + pre_step - 1) // pre_step
+            if estimated_chunks > max_audio_chunks:
+                self._raise_too_many_chunks(
+                    probed_duration, pre_step, estimated_chunks, max_audio_chunks,
+                    segment_duration, overlap_duration, AUDIO_TARGET_SAMPLE_RATE,
+                )
         # 读取原始音频：.mp4 走 pyav 提取音轨（无需外部 ffmpeg），
         # 其余音频格式（.mp3/.wav/.aac 等）走 pydub 统一转码
         if Path(self.file_path).suffix.lower() == ".mp4":
@@ -81,18 +204,24 @@ class AudioLoader(BaseLoader):
         if len(audio_np.shape) > 1:
             audio_np = audio_np.mean(axis=1)
 
-        seg_samples = int(segment_duration * sr)
-        overlap_samples = int(overlap_duration * sr)
-        step = seg_samples - overlap_samples
+        seg_samples, _, step = self._slice_sample_params(
+            sr, segment_duration, overlap_duration
+        )
+        total_len = len(audio_np)
+        if total_len == 0:
+            return []
+        expected_chunks = (total_len + step - 1) // step
+        if expected_chunks > max_audio_chunks:
+            self._raise_too_many_chunks(
+                total_len / sr, step, expected_chunks, max_audio_chunks,
+                segment_duration, overlap_duration, sr,
+            )
 
         chunks = []
-        start = 0
-        total_len = len(audio_np)
-        while start < total_len:
+        for start in range(0, total_len, step):
             end = start + seg_samples
             chunk = audio_np[start: min(end, total_len)]
             chunks.append((chunk, sr))
-            start += step
         return chunks
 
     def audio_np_to_base64(self, audio_np: np.ndarray, sr: int) -> str:
