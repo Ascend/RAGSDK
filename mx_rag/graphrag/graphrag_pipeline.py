@@ -201,106 +201,118 @@ class GraphRAGPipeline:
     def clear_docs(self):
         self.docs = []
 
+    @staticmethod
+    def _file_id_matches(file_id: str, file_name: str) -> bool:
+        """Match a stored file_id against a bare filename or an exact path."""
+        return file_id == file_name or os.path.basename(file_id) == file_name
+
     def delete_file(self, file_name: str, save_graph: bool = True):
+        """Remove one file's graph/vector/manifest data without touching other files."""
         self._clear_rag_model_cache()
-        # delete edges
-        all_edges = self.graph.get_edges()
-        remove_list = []
         removed_triple_names = set()
         removed_triple_names_tmp = set()
+        edge_updates = []
+        edge_removals = []
 
-        logger.info(f"edges count is {len(all_edges)} before delete")
-        for edge in all_edges:
-            if 'file_id' in edge[2] and file_name in edge[2]['file_id']:
-                if file_name == edge[2]['file_id']:
-                    remove_list.append([edge[0], edge[1]])
-                    if edge[2].get('relation') != 'text_conclude':
-                        u, v, data = edge[0], edge[1], edge[2]
-                        removed_triple_names.add(str(u) + " " + str(data['relation']) + " " + str(v))
-                        removed_triple_names_tmp.add(str(u) + "->&" + str(data['relation']) + "->&" + str(v))
-                else:
-                    new_file_id_list = edge[2]['file_id'].split(',')
-                    new_file_id_list = [file for file in new_file_id_list if file != file_name]
-                    new_file_id = ','.join(new_file_id_list)
-                    self.graph.edit_edge(edge[0], edge[1], 'file_id', new_file_id, "")
+        for u, v, data in self.graph.get_edges():
+            file_ids = [item.strip() for item in str(data.get("file_id", "")).split(",") if item.strip()]
+            if not any(self._file_id_matches(item, file_name) for item in file_ids):
+                continue
+            remaining = [item for item in file_ids if not self._file_id_matches(item, file_name)]
+            if remaining:
+                edge_updates.append((u, v, ",".join(remaining)))
+                continue
+            if data.get("relation") != "text_conclude":
+                relation = data.get("relation")
+                removed_triple_names.add(f"{u} {relation} {v}")
+                removed_triple_names_tmp.add(f"{u}->&{relation}->&{v}")
+            edge_removals.append((u, v))
 
-        for edge in remove_list:
-            self.graph.remove_edge(edge[0], edge[1])
+        node_updates = []
+        removed_node_names = []
+        for node, attrs in self.graph.get_nodes():
+            file_ids = [item.strip() for item in str(attrs.get("file_id", "")).split(",") if item.strip()]
+            if not any(self._file_id_matches(item, file_name) for item in file_ids):
+                continue
+            remaining = [item for item in file_ids if not self._file_id_matches(item, file_name)]
+            if remaining:
+                node_updates.append((node, ",".join(remaining)))
+            else:
+                node_updates.append((node, ""))
+                removed_node_names.append(str(node))
 
-        new_all_edges = self.graph.get_edges()
-        logger.info(f"edges count is {len(new_all_edges)} after delete")
+        removed_edges = set(edge_removals)
+        remaining_in_degree = defaultdict(int)
+        remaining_out_degree = defaultdict(int)
+        for u, v, _data in self.graph.get_edges():
+            if (u, v) in removed_edges:
+                continue
+            remaining_out_degree[str(u)] += 1
+            remaining_in_degree[str(v)] += 1
+        nodes_to_remove = [
+            node for node in removed_node_names
+            if remaining_in_degree.get(node, 0) == 0 and remaining_out_degree.get(node, 0) == 0
+        ]
 
-        logger.info(f"node count is {len(list(self.graph.get_nodes()))} before delete")
-        nodes_to_remove = [node for node in self.graph.get_nodes()
-                           if self.graph.in_degree(node) == 0 and self.graph.out_degree(node) == 0]
-        node_list = self.graph.get_nodes()
-
-        for node in node_list:
-            if 'file_id' in node and file_name in node['file_id']:
-                new_file_id_list = node['file_id'].split(',')
-                new_file_id_list = [file for file in new_file_id_list if file != file_name]
-                new_file_id = ','.join(new_file_id_list)
-                self.graph.edit_edge(node, 'file_id', new_file_id, "")
-
-        for i in nodes_to_remove:
-            self.graph.remove_node(i)
-
-        if save_graph:
-            self.graph.save(self.graph_save_path)
-
-        logger.info(f"node count is {len(list(self.graph.get_nodes()))} after delete")
-
-        # 维护 node manifest 和 node_vector_store，删除已移除节点的向量
+        # Delete vectors before mutating the graph or manifests. If a vector
+        # deletion fails, the graph and manifest remain retryable on the next
+        # delete_file() call.
         if nodes_to_remove and os.path.exists(self.node_manifest_path):
             node_manifest = self._load_manifest(self.node_manifest_path)
             removed_node_ids = []
             for node in nodes_to_remove:
-                node_str = str(node)
-                vid = node_manifest.pop(node_str, None)
-                if vid is not None:
-                    removed_node_ids.append(vid)
+                vector_id = node_manifest.get(str(node))
+                if vector_id is not None:
+                    removed_node_ids.append(vector_id)
             if removed_node_ids:
-                try:
-                    self.node_vector_store.delete(removed_node_ids)
-                    logger.info(f"Deleted {len(removed_node_ids)} node vectors.")
-                except Exception as e:
-                    logger.warning(f"Failed to delete node vectors: {e}")
-            self._save_manifest(self.node_manifest_path, node_manifest)
+                self.node_vector_store.delete(removed_node_ids)
+                for node in nodes_to_remove:
+                    node_manifest.pop(str(node), None)
+                self._save_manifest(self.node_manifest_path, node_manifest)
 
-        # 维护 triple manifests 和向量/文档库，删除已移除 triple 对应的数据
         if removed_triple_names:
             if os.path.exists(self.triples_manifest_path):
                 triples_manifest = self._load_manifest(self.triples_manifest_path)
                 removed_triple_ids = []
-                for t in removed_triple_names:
-                    vid = triples_manifest.pop(t, None)
-                    if vid is not None:
-                        removed_triple_ids.append(vid)
+                for triple in removed_triple_names:
+                    vector_id = triples_manifest.get(triple)
+                    if vector_id is not None:
+                        removed_triple_ids.append(vector_id)
                 if removed_triple_ids:
-                    try:
-                        self.triples_vector_store.delete(removed_triple_ids)
-                        logger.info(f"Deleted {len(removed_triple_ids)} triple vectors.")
-                    except Exception as e:
-                        logger.warning(f"Failed to delete triple vectors: {e}")
-                self._save_manifest(self.triples_manifest_path, triples_manifest)
+                    self.triples_vector_store.delete(removed_triple_ids)
+                    for triple in removed_triple_names:
+                        triples_manifest.pop(triple, None)
+                    self._save_manifest(self.triples_manifest_path, triples_manifest)
 
-            # triples_chunks_store: 通过 manifest 中记录的 chunk ID 直接调用 delete_by_ids 删除
             if os.path.exists(self.triples_chunks_manifest_path):
                 chunks_manifest = self._load_manifest(self.triples_chunks_manifest_path)
                 removed_chunk_ids = []
-                for t in removed_triple_names_tmp:
-                    cid = chunks_manifest.pop(t, None)
-                    if cid is not None:
-                        removed_chunk_ids.append(cid)
+                for triple in removed_triple_names_tmp:
+                    chunk_id = chunks_manifest.get(triple)
+                    if chunk_id is not None:
+                        removed_chunk_ids.append(chunk_id)
                 if removed_chunk_ids:
-                    try:
-                        self.triples_chunks_store.delete_by_ids(removed_chunk_ids)
-                        logger.info(f"Deleted {len(removed_chunk_ids)} triple chunks by ids.")
-                    except Exception as e:
-                        logger.warning(f"Failed to delete triple chunks by ids: {e}")
-                self._save_manifest(self.triples_chunks_manifest_path, chunks_manifest)
+                    self.triples_chunks_store.delete_by_ids(removed_chunk_ids)
+                    for triple in removed_triple_names_tmp:
+                        chunks_manifest.pop(triple, None)
+                    self._save_manifest(self.triples_chunks_manifest_path, chunks_manifest)
 
-            logger.info(f"Removed {len(removed_triple_names)} triples from manifests and stores.")
+        for u, v, file_id_value in edge_updates:
+            self.graph.update_edge_attribute(u, v, "file_id", file_id_value)
+        for u, v in edge_removals:
+            self.graph.remove_edge(u, v)
+        for node, file_id_value in node_updates:
+            self.graph.update_node_attribute(node, "file_id", file_id_value)
+        for node in nodes_to_remove:
+            self.graph.remove_node(node)
+
+        if save_graph:
+            self.graph.save(self.graph_save_path)
+
+        logger.info(
+            f"Removed file data for {file_name}: "
+            f"nodes={len(nodes_to_remove)}, triples={len(removed_triple_names)}"
+        )
 
     @validate_params(
         lang=dict(
@@ -571,18 +583,22 @@ class GraphRAGPipeline:
         new_ids = list(range(max_existing_id + 1, max_existing_id + 1 + len(new_texts)))
         successful_texts = []
         successful_ids = []
-        failed = False
-
+        failure = None
 
         for start_index in range(0, len(new_texts), batch_size):
             batch_texts = new_texts[start_index: start_index + batch_size]
             batch_ids = new_ids[start_index: start_index + batch_size]
-            embeddings = self.embedding_model.embed_documents(batch_texts, batch_size=batch_size)
             try:
+                embeddings = self.embedding_model.embed_documents(
+                    batch_texts, batch_size=batch_size
+                )
                 vector_store.add(batch_ids, np.asarray(embeddings))
             except Exception as e:
-                logger.error(f"{store_name}: failed to add vectors for batch starting at {start_index}: {e}")
-                failed = True
+                logger.error(
+                    f"{store_name}: failed to embed/add vectors for batch "
+                    f"starting at {start_index}: {e}"
+                )
+                failure = e
                 break
             successful_texts.extend(batch_texts)
             successful_ids.extend(batch_ids)
@@ -594,10 +610,12 @@ class GraphRAGPipeline:
         self._enable_auto_save_and_flush(vector_store, was_disabled)
         self._save_manifest(manifest_path, manifest)
 
-        if failed:
-            logger.error(f"{store_name}: embedding partially failed, saved {len(successful_texts)} successful entries, will retry remaining on next run.")
-        else:
-            logger.info(f"{store_name}: embedded {len(new_texts)} new texts.")
+        if failure is not None:
+            raise RuntimeError(
+                f"{store_name}: vector sync failed after "
+                f"{len(successful_texts)} successful entries"
+            ) from failure
+        logger.info(f"{store_name}: embedded {len(new_texts)} new texts.")
 
     def _sync_triples_chunks_store_incremental(self, triple_names_tmp):
         # 通过 manifest 跟踪已入库的 triple，只对库中不包含的元素做增量入库
@@ -615,7 +633,7 @@ class GraphRAGPipeline:
             logger.info(f"Triple chunks store: incrementally added {len(new_texts)} new documents.")
         except Exception as e:
             logger.error(f"Triple chunks store: failed to add documents: {e}")
-            return
+            raise RuntimeError("Triple chunks store sync failed") from e
 
         for t, cid in zip(new_texts, inserted_ids):
             manifest[t] = cid

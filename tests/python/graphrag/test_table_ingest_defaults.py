@@ -41,7 +41,7 @@ class TableIngestDefaultsTest(unittest.TestCase):
         database = Mock()
         pipeline = Mock()
         pipeline.set_docs.side_effect = ValueError('too many chunks')
-        parsed = dict(filename='test.xls', file_obj=Path('/tmp/test.xls'), texts=['text'],
+        parsed = dict(filename='test.xls', file_obj=Path('test.xls'), texts=['text'],
                       meta_data=[{}], docs=[object()] * 1025, force_reprocess=True)
         with patch.object(service, 'get_embedding'), patch.object(service, 'get_knowledge_db', return_value=database), patch.object(service, 'get_pipeline', return_value=pipeline):
             result = asyncio.run(service._ingest_file(parsed, 'test'))

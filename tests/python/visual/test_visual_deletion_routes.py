@@ -37,6 +37,8 @@ def test_delete_original_image_maps_to_ingested_markdown(monkeypatch, tmp_path):
                             "cleanup_errors": [],
                         })
     monkeypatch.setattr(deletion, "upload_file_dir", str(tmp_path))
+    monkeypatch.setattr(deletion, "_clear_ingest_markers",
+                        lambda knowledge, name: calls.append(("marker", name)))
     (tmp_path / "photo.png").write_bytes(b"image")
 
     response = asyncio.run(deletion.delete_file("demo", "photo.png"))
@@ -44,6 +46,8 @@ def test_delete_original_image_maps_to_ingested_markdown(monkeypatch, tmp_path):
     assert calls[0] == ("visual", ["photo.png", "photo.md"])
     assert ("db", "photo.md") in calls
     assert ("graph", "photo.md") in calls
+    assert ("marker", "photo.png") in calls
+    assert ("marker", "photo.md") in calls
     assert body["deleted"]["removed_disk_files"] == ["photo.png"]
     assert not (tmp_path / "photo.png").exists()
 

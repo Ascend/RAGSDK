@@ -1,7 +1,9 @@
 """解析结果写入向量库并构建知识图谱的入库服务。"""
 
 import asyncio
+import hashlib
 import os
+import shutil
 import threading
 import time
 from typing import List, Optional
@@ -18,7 +20,8 @@ from .model_clients import get_embedding
 from .pipelines import get_pipeline, refresh_pipeline_cache
 from .resources import get_knowledge_db
 from .runtime import _config_manager
-from .upload_utils import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS
+from .subgraphs import _safe_filename
+from .upload_utils import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, upload_file_dir
 
 
 # 嵌入模型输入长度兜底上限（字符数）：
@@ -83,6 +86,121 @@ def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
             nm["part_index"] = idx
             new_meta.append(nm)
     return new_texts, new_meta
+
+
+def _ingest_state_paths(knowledge_name: str, doc_name: str) -> tuple:
+    kb_key = hashlib.sha256(knowledge_name.encode("utf-8")).hexdigest()[:16]
+    doc_key = hashlib.sha256(doc_name.encode("utf-8")).hexdigest()
+    base = os.path.join(upload_file_dir, "_ingest_state", kb_key)
+    return base, os.path.join(base, f"{doc_key}.ingesting"), os.path.join(base, f"{doc_key}.ok")
+
+
+def _ingest_state(knowledge_name: str, doc_name: str) -> str:
+    """Return ready / partial / unknown for one document."""
+    _base, started, ready = _ingest_state_paths(knowledge_name, doc_name)
+    if os.path.exists(ready):
+        return "ready"
+    if os.path.exists(started):
+        return "partial"
+    return "unknown"
+
+
+def _mark_ingest_started(knowledge_name: str, doc_name: str) -> None:
+    base, started, ready = _ingest_state_paths(knowledge_name, doc_name)
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(started, "w", encoding="utf-8") as handle:
+            handle.write(doc_name)
+        if os.path.exists(ready):
+            os.remove(ready)
+    except OSError as exc:
+        logger.warning(f"failed to write ingest start marker for {doc_name}: {exc}")
+
+
+def _mark_ingest_ready(knowledge_name: str, doc_name: str) -> None:
+    base, started, ready = _ingest_state_paths(knowledge_name, doc_name)
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(ready, "w", encoding="utf-8") as handle:
+            handle.write(doc_name)
+        if os.path.exists(started):
+            os.remove(started)
+    except OSError as exc:
+        logger.warning(f"failed to write ingest ready marker for {doc_name}: {exc}")
+
+
+def _clear_knowledge_ingest_markers(knowledge_name: str) -> None:
+    """Remove all ingest markers for one knowledge base (file/kb deletion)."""
+    base = _ingest_state_paths(knowledge_name, "_")[0]
+    shutil.rmtree(base, ignore_errors=True)
+
+
+def _ensure_ingest_complete(metrics: dict) -> None:
+    remaining = int((metrics or {}).get("remaining_failed_chunk_count", 0) or 0)
+    if remaining > 0:
+        raise RuntimeError(
+            f"图谱抽取仍有 {remaining} 个失败 chunk，不能标记入库完成"
+        )
+
+
+def _clear_ingest_markers(knowledge_name: str, doc_name: str) -> None:
+    _base, started, ready = _ingest_state_paths(knowledge_name, doc_name)
+    for path in (started, ready):
+        try:
+            if os.path.exists(path):
+                os.remove(path)
+        except OSError as exc:
+            logger.warning(f"failed to remove ingest marker {path}: {exc}")
+
+
+def _remove_document_subgraph(pipeline, doc_name: str) -> None:
+    subgraph_path = os.path.join(
+        pipeline.work_dir,
+        "subgraphs",
+        pipeline.graph_name,
+        f"{_safe_filename(doc_name)}_subgraph.json",
+    )
+    if os.path.exists(subgraph_path):
+        os.remove(subgraph_path)
+
+
+def _rollback_ingest(knowledge_name: str, doc_name: str) -> dict:
+    """Best-effort removal of one document's chunk/graph/index data."""
+    steps = {}
+    try:
+        knowledge_db = get_knowledge_db(knowledge_name)
+        if knowledge_db.check_document_exist(doc_name):
+            knowledge_db.delete_file(doc_name)
+            steps["chunks"] = "ok"
+        else:
+            steps["chunks"] = "absent"
+    except Exception as exc:
+        steps["chunks"] = f"failed: {exc}"
+        logger.warning(f"rollback chunks failed for {doc_name}: {exc}")
+
+    pipeline = None
+    try:
+        pipeline = get_pipeline(knowledge_name)
+        pipeline.delete_file(doc_name)
+        steps["graph"] = "ok"
+    except Exception as exc:
+        steps["graph"] = f"failed: {exc}"
+        logger.warning(f"rollback graph failed for {doc_name}: {exc}")
+
+    if pipeline is not None:
+        try:
+            _remove_document_subgraph(pipeline, doc_name)
+            steps["subgraph"] = "ok"
+        except Exception as exc:
+            steps["subgraph"] = f"failed: {exc}"
+            logger.warning(f"rollback subgraph failed for {doc_name}: {exc}")
+    else:
+        steps["subgraph"] = "skipped: pipeline unavailable"
+
+    if not any(str(value).startswith("failed:") for value in steps.values()):
+        _clear_ingest_markers(knowledge_name, doc_name)
+    logger.warning(f"ingest rollback result for {doc_name}: {steps}")
+    return steps
 
 
 def _graph_build_warning(graph_metrics: dict, remaining_failed: int,
@@ -209,12 +327,39 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         docs = parse_result["docs"]
         input_chunk_count = len(docs)
         input_text_character_count = sum(len(text) for text in texts)
+
+        # 上次进程被强杀或写库异常会留下 partial 标记；先清理本次文档的残渣，
+        # 再走正常入库，避免重复节点/三元组叠加。
+        if _ingest_state(knowledge_name, file_obj.name) == "partial":
+            logger.warning(f"[自愈] rollback partial ingest before retry: {filename}")
+            try:
+                rollback_steps = await asyncio.to_thread(
+                    _rollback_ingest, knowledge_name, file_obj.name
+                )
+            except Exception as rollback_exc:
+                rollback_steps = {"rollback": f"failed: {rollback_exc}"}
+                logger.exception(f"partial pre-clean failed for {filename}: {rollback_exc}")
+            if any(str(value).startswith("failed:") for value in rollback_steps.values()):
+                _progress_file_done(
+                    progress_id,
+                    filename=filename,
+                    success=False,
+                    message=f"上次入库残渣清理失败: {filename}",
+                )
+                return {
+                    "file": filename,
+                    "info": None,
+                    "error_info": f"上次入库残渣清理失败: {rollback_steps}",
+                    "metrics": {"rollback": rollback_steps},
+                }
         # 嵌入长度兜底：超长片段按行分片（信息零丢失），meta_data 同步扩展；
         # 正常片段不受影响，避免嵌入请求 400 整体失败。
         # 注意：必须在此处（_do_ingest 定义之前）处理并赋值——若在闭包内
         # 执行 "texts, meta_data = ..." 赋值，Python 会将其判为闭包局部变量，
         # 赋值前读取即抛 UnboundLocalError（cannot access local variable 'texts'）。
         # texts, meta_data = _guard_embed_texts(texts, meta_data)
+
+        ingest_progress = {"started": False, "rollback_needed": False}
 
         def _do_ingest():
             """同步入库操作（在线程池中执行，不阻塞事件循环）。"""
@@ -230,24 +375,31 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
             pipeline = get_pipeline(knowledge_name)
             pipeline.set_docs(docs)
             doc_exists = knowledge_db.check_document_exist(file_obj.name)
+            if parse_result.get("force_reprocess"):
+                # set_docs 校验通过后才允许删除既有数据，避免新输入被拒时先丢旧文档。
+                logger.warning(
+                    f"force_reprocess=True, delete existing document before re-ingest: "
+                    f"knowledge={knowledge_name}, document={file_obj.name}"
+                )
+                ingest_progress["rollback_needed"] = True
+                rollback_steps = _rollback_ingest(knowledge_name, file_obj.name)
+                if any(str(value).startswith("failed:") for value in rollback_steps.values()):
+                    raise RuntimeError(f"重新处理前清理失败: {rollback_steps}")
+                ingest_progress["rollback_needed"] = False
+                doc_exists = False
             if doc_exists:
-                if parse_result.get("force_reprocess"):
-                    logger.warning(
-                        f"force_reprocess=True, delete existing document before re-ingest: "
-                        f"knowledge={knowledge_name}, document={file_obj.name}"
-                    )
-                    knowledge_db.delete_file(file_obj.name)
-                else:
-                    logger.warning(
-                        f"document already exists before ingest, skip duplicate add_file: "
-                        f"knowledge={knowledge_name}, document={file_obj.name}"
-                    )
-                    return {
-                        **metrics,
-                        "document_embedding_seconds": 0.0,
-                        "skipped": True,
-                        "info": "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）",
-                    }
+                logger.warning(
+                    f"document already exists before ingest, skip duplicate add_file: "
+                    f"knowledge={knowledge_name}, document={file_obj.name}"
+                )
+                return {
+                    **metrics,
+                    "document_embedding_seconds": 0.0,
+                    "skipped": True,
+                    "info": "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）",
+                }
+            _mark_ingest_started(knowledge_name, file_obj.name)
+            ingest_progress["started"] = True
             embedding_seconds = 0.0
             embedded_count = 0
             embedding_progress_lock = threading.Lock()
@@ -415,71 +567,91 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
 
         try:
             metrics = await asyncio.to_thread(_do_ingest)
-            if metrics and metrics.get("skipped"):
-                info = metrics.get("info") or f"文件已跳过：{filename}"
-                _progress_file_done(
-                    progress_id,
-                    filename=filename,
-                    success=True,
-                    message=info,
-                )
-                return {
-                    "file": filename,
-                    "info": info,
-                    "error_info": None,
-                    "skipped": True,
-                    "metrics": metrics,
-                }
-            logger.info(f"ingest file {filename} to knowledge successfully")
-            # 长视频端到端观测（仅视频文件携带锚点时打印；含人工确认等待的完整口径）
-            _lv_start_ts = parse_result.get("lv_e2e_start_ts")
-            if _lv_start_ts is not None:
-                _t_now = time.time()
-                _lv_parse_done = parse_result.get("lv_parse_done_ts", _lv_start_ts)
-                logger.info(
-                    f"[LV-E2E-INGEST] file={filename}, "
-                    f"total_sec(进入LV-Service到入库完成的总耗时)={_t_now - _lv_start_ts:.1f}, "
-                    f"parse_sec(解析阶段:LV-Service分段+VLM段描述+切分准备)={_lv_parse_done - _lv_start_ts:.1f}, "
-                    f"confirm_wait_sec(解析完成到开始入库的等待,manual模式含人工确认间隔,auto模式≈0)={_t_ingest0 - _lv_parse_done:.1f}, "
-                    f"ingest_sec(入库阶段:文本embedding+向量写入+知识图谱构建)={_t_now - _t_ingest0:.1f}"
-                )
-            metrics["ingest_total_seconds"] = round(time.perf_counter() - ingest_started, 3)
-            logger.info("[PERF] ingest file={} knowledge={} metrics={}", filename, knowledge_name, metrics)
-            visual_warning = bool(metrics.get("visual_index_error"))
-            graph_warning = str(metrics.get("graph_warning") or "")
-            if visual_warning or graph_warning:
-                warning_summary = "，".join(
-                    part for part in (
-                        "视觉索引未完成" if visual_warning else "",
-                        "图谱构建不完整" if graph_warning else "",
-                    ) if part
-                )
-                progress_message = f"文本入库完成（{warning_summary}）：{filename}"
-            else:
-                progress_message = f"入库完成：{filename}"
-            _progress_file_done(
-                progress_id,
-                filename=filename,
-                success=True,
-                message=progress_message,
-            )
-            info = f"upload file:{filename} successfully"
-            if visual_warning:
-                info += "；文本已入库，但媒体视觉索引未完成，需检查失败原因并在修复后回填"
-            if graph_warning:
-                info += f"；警告：{graph_warning}"
-            return {
-                "file": filename,
-                "info": info,
-                "error_info": None,
-                "metrics": metrics or {},
-            }
+            if not (metrics and metrics.get("skipped")):
+                _ensure_ingest_complete(metrics)
         except Exception as e:
             logger.exception(f"ingest stage failed for {filename}: {e}")
+            if ingest_progress["started"] or ingest_progress["rollback_needed"]:
+                try:
+                    rollback_steps = await asyncio.to_thread(
+                        _rollback_ingest, knowledge_name, file_obj.name
+                    )
+                except Exception as rollback_exc:
+                    rollback_steps = {"rollback": f"failed: {rollback_exc}"}
+                    logger.exception(f"rollback failed for {filename}: {rollback_exc}")
+            else:
+                rollback_steps = {"skipped": "no writes committed"}
             _progress_file_done(
                 progress_id,
                 filename=filename,
                 success=False,
                 message=f"入库失败: {e}",
             )
-            return {"file": filename, "info": None, "error_info": f"入库失败: {e}"}
+            return {
+                "file": filename,
+                "info": None,
+                "error_info": f"入库失败: {e}",
+                "metrics": {"rollback": rollback_steps},
+            }
+
+        if metrics and metrics.get("skipped"):
+            info = metrics.get("info") or f"文件已跳过：{filename}"
+            _progress_file_done(
+                progress_id,
+                filename=filename,
+                success=True,
+                message=info,
+            )
+            return {
+                "file": filename,
+                "info": info,
+                "error_info": None,
+                "skipped": True,
+                "metrics": metrics,
+            }
+
+        logger.info(f"ingest file {filename} to knowledge successfully")
+        # 长视频端到端观测（仅视频文件携带锚点时打印；含人工确认等待的完整口径）
+        _lv_start_ts = parse_result.get("lv_e2e_start_ts")
+        if _lv_start_ts is not None:
+            _t_now = time.time()
+            _lv_parse_done = parse_result.get("lv_parse_done_ts", _lv_start_ts)
+            logger.info(
+                f"[LV-E2E-INGEST] file={filename}, "
+                f"total_sec(进入LV-Service到入库完成的总耗时)={_t_now - _lv_start_ts:.1f}, "
+                f"parse_sec(解析阶段:LV-Service分段+VLM段描述+切分准备)={_lv_parse_done - _lv_start_ts:.1f}, "
+                f"confirm_wait_sec(解析完成到开始入库的等待,manual模式含人工确认间隔,auto模式≈0)={_t_ingest0 - _lv_parse_done:.1f}, "
+                f"ingest_sec(入库阶段:文本embedding+向量写入+知识图谱构建)={_t_now - _t_ingest0:.1f}"
+            )
+        metrics["ingest_total_seconds"] = round(time.perf_counter() - ingest_started, 3)
+        _mark_ingest_ready(knowledge_name, file_obj.name)
+        logger.info("[PERF] ingest file={} knowledge={} metrics={}", filename, knowledge_name, metrics)
+        visual_warning = bool(metrics.get("visual_index_error"))
+        graph_warning = str(metrics.get("graph_warning") or "")
+        if visual_warning or graph_warning:
+            warning_summary = "，".join(
+                part for part in (
+                    "视觉索引未完成" if visual_warning else "",
+                    "图谱构建不完整" if graph_warning else "",
+                ) if part
+            )
+            progress_message = f"文本入库完成（{warning_summary}）：{filename}"
+        else:
+            progress_message = f"入库完成：{filename}"
+        _progress_file_done(
+            progress_id,
+            filename=filename,
+            success=True,
+            message=progress_message,
+        )
+        info = f"upload file:{filename} successfully"
+        if visual_warning:
+            info += "；文本已入库，但媒体视觉索引未完成，需检查失败原因并在修复后回填"
+        if graph_warning:
+            info += f"；警告：{graph_warning}"
+        return {
+            "file": filename,
+            "info": info,
+            "error_info": None,
+            "metrics": metrics or {},
+        }

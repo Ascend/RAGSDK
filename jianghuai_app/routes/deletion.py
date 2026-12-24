@@ -7,12 +7,13 @@ from fastapi import APIRouter
 from loguru import logger
 from starlette.responses import JSONResponse
 
-from ..pipelines import get_pipeline, remove_pipeline_cache
+from ..ingestion_service import _clear_ingest_markers, _clear_knowledge_ingest_markers
 from ..media_lifecycle import (
     delete_visual_files,
     drop_visual_knowledge,
     source_file_candidates,
 )
+from ..pipelines import get_pipeline, remove_pipeline_cache
 from ..resources import (
     get_all_vector_store,
     get_chunk_store,
@@ -64,6 +65,7 @@ async def delete_graph(knowledge_name: str="test"):
         # 用半清理状态的存储重建 Pipeline；finally 保证异常路径也不会留下旧实例。
         remove_pipeline_cache(knowledge_name)
 
+    _clear_knowledge_ingest_markers(knowledge_name)
     return JSONResponse({"message": "ok"})
 
 
@@ -139,6 +141,8 @@ async def delete_file(knowledge_name: str, file_name: str):
         except Exception as e:
             logger.debug(f"clear triples chunks store skipped: {e}")
         pipeline._init_vector_db(batch_size=8)
+        for marker_name in sorted({file_name, document_file}):
+            _clear_ingest_markers(knowledge_name, marker_name)
     finally:
         # 向量索引重建完再失效缓存；finally 保证图谱已改写但后续步骤抛错时
         # 也不会把持有旧图的实例继续留在缓存里。
