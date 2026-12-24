@@ -21,7 +21,12 @@ from .ingest import (
     _progress_file_done,
     _progress_step,
 )
-from .ingestion_service import _ingest_file, _ingest_state
+from .ingestion_service import (
+    _ingest_file,
+    _ingest_state,
+    _split_long_documents,
+    get_embedding_long_split_limit,
+)
 from .multimodal_processing import (
     _check_multimodal_needed,
     _get_multimodal_config,
@@ -151,6 +156,20 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
             )
 
         _annotate_media_documents(docs, original_path)
+
+        # 超长片段必须在准备 texts/meta_data 前拆分，保证 docs、texts、meta_data
+        # 和图谱 raw_text 使用同一批片段；否则只拆嵌入文本会造成图谱与向量不一致。
+        docs_before_long_split = len(docs)
+        split_limit = get_embedding_long_split_limit()
+        parse_metrics["long_chunk_split_limit_chars"] = split_limit
+        docs, split_doc_count = _split_long_documents(docs, split_limit)
+        if split_doc_count:
+            logger.warning(
+                "[超长片段拆分] file={}, {} 段中 {} 段超长，拆分后共 {} 段",
+                filename, docs_before_long_split, split_doc_count, len(docs),
+            )
+            parse_metrics["long_chunk_split_doc_count"] = split_doc_count
+            parse_metrics["chunk_count_before_long_split"] = docs_before_long_split
 
         # 5. 验证埋点
         _log_split_chunks(docs)

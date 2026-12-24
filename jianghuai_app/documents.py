@@ -2,6 +2,7 @@
 
 import os
 import json
+import re
 from pathlib import Path
 
 from loguru import logger
@@ -146,6 +147,14 @@ def _log_split_chunks(docs: list):
     logger.info(f"包含图片描述的片段数量: {image_caption_count}")
 
 
+def _looks_like_base64_payload(text: str) -> bool:
+    """识别 ImageLoader 降级产生的 base64 图片载荷，避免二次拆分产生海量片段。"""
+    compact = re.sub(r"\s+", "", text or "")
+    if len(compact) < 256:
+        return False
+    return re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", compact) is not None
+
+
 def _annotate_media_documents(docs: list, original_path: str = "") -> None:
     """Attach source provenance before text/metadata is handed to ingestion."""
     original = Path(original_path)
@@ -153,11 +162,19 @@ def _annotate_media_documents(docs: list, original_path: str = "") -> None:
         asset_path = str(original.resolve())
         ref_id = f"image_{MediaAssetStore.sha256_file(original)}{original.suffix.lower()}"
         for doc in docs:
+            raw_content = doc.page_content or ""
+            payload_probe = raw_content
+            if payload_probe.startswith("图片证据：") and "\n" in payload_probe:
+                payload_probe = payload_probe.split("\n", 1)[1]
+            is_base64_payload = _looks_like_base64_payload(payload_probe)
             doc.metadata.update(type="image", source_type="image", ref_id=ref_id,
                                 asset_path=asset_path, image_reference=original.name)
+            if is_base64_payload:
+                doc.metadata["content_kind"] = "image_base64"
+                doc.metadata["split_policy"] = "atomic"
             marker = f"图片证据：ref://{ref_id}\n"
-            if doc.page_content and not doc.page_content.startswith(marker):
-                doc.page_content = marker + doc.page_content
+            if raw_content and not raw_content.startswith(marker):
+                doc.page_content = marker + raw_content
         return
     _annotate_image_evidence(docs)
     if original_path and Path(original_path).suffix.lower() in {".aac", ".acc", ".mp3", ".wav"}:

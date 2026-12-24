@@ -148,3 +148,24 @@ def test_visual_answer_settings_and_query_length_validation(monkeypatch, tmp_pat
                         lambda *args, **kwargs: pytest.fail("超长问题不应开始召回"))
     with pytest.raises(ValueError, match="最长"):
         visual_qa.run_multimodal_query("demo", tmp_path / "unused", query="问" * 4001)
+
+def test_linked_context_keeps_all_parts_of_matched_segment():
+    chunks = [
+        SimpleNamespace(page_content=f"part-{index}", metadata={"segment_index": 2})
+        for index in range(5)
+    ]
+
+    class Store:
+        def search_by_document_id(self, _document_id):
+            return chunks
+
+    contexts = visual_qa.load_linked_contexts(
+        [{**_match(source_type="video", segment_index=2), "knowledge_name": "demo"}],
+        chunk_store=Store(),
+    )
+
+    assert contexts == [{
+        "citation_id": 1,
+        "source_file": "movie.mp4",
+        "content": "part-0\npart-1\npart-2\npart-3\npart-4",
+    }]
