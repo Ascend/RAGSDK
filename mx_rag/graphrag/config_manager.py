@@ -135,6 +135,8 @@ DEFAULT_AUDIO_CONFIG: Dict[str, Any] = {
     "batch_size": 1,
     "segment_duration": 10.0,
     "overlap_duration": 2.0,
+    # 单个音频允许切出的最大片段数；覆盖 24h 音频按 1s 切片产生的 86400 片
+    "max_audio_chunks": 100000,
     "max_tokens": 1024,
     "temperature": 0.1,
     "timeout": 300,
@@ -236,6 +238,7 @@ _VALIDATORS: Dict[str, Any] = {
     "max_retries": lambda v: isinstance(v, int) and 0 <= v <= 10,
     "merge_type": lambda v: v in ("replace", "append"),
     "batch_size": lambda v: isinstance(v, int) and 1 <= v <= 32,
+    "max_audio_chunks": lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 1000000,
     "segment_duration": lambda v: isinstance(v, (int, float)) and 1.0 <= v <= 600.0,
     "overlap_duration": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 300.0,
     # token 允许为空串（留空使用全局 token），非空时仅限制长度
@@ -478,6 +481,77 @@ class ConfigManager:
             self._runtime_cache = current
             logger.info(f"Runtime config section '{section}' saved to {self._config_file}")
             return deepcopy(current)
+
+    def import_runtime_config(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """原子导入多段运行时配置：全量校验通过后才一次性落盘。
+
+        与逐段调用 save_runtime_config 的区别：后者每存一段就写一次盘，
+        中途某段校验失败时，前面的段已经生效，会留下「部分生效」的混合态。
+        本方法先在内存副本上合并并校验全部段，任一失败则抛 ValueError，
+        磁盘一个字节都不改 —— 用户看到的语义是「这次导入完全没生效」。
+
+        Args:
+            data: {section: section_config} 形式的待导入配置
+
+        Returns:
+            更新后的完整运行时配置
+
+        Raises:
+            ValueError: 任一段校验失败时抛出，消息带 section 名
+        """
+        with self._lock:
+            candidate = self.load_runtime_config()
+
+            # ① 在内存副本上合并全部待导入段（不碰磁盘、不碰 cache）
+            merged_sections: List[str] = []
+            for section, section_data in data.items():
+                candidate[section] = deepcopy(section_data)
+                if section == "multimodal" and isinstance(candidate[section], dict):
+                    candidate[section]["enabled"] = True
+                _normalize_section_urls(section, candidate[section])
+                merged_sections.append(section)
+
+            # ② 逐段校验；任一段失败直接抛出，磁盘保持原样
+            for section in merged_sections:
+                try:
+                    self._validate_runtime(candidate, section)
+                except ValueError as e:
+                    raise ValueError(f"[{section}] {e}") from e
+
+            # ③ 全部通过，一次性写盘
+            with open(self._config_file, "w", encoding="utf-8") as f:
+                json.dump(candidate, f, ensure_ascii=False, indent=2)
+
+            self._runtime_cache = candidate
+            logger.info(
+                f"Runtime config atomically imported: sections={merged_sections}"
+            )
+            return deepcopy(candidate)
+
+    def validate_runtime_config(self, data: Dict[str, Any]) -> List[str]:
+        """预校验多段运行时配置（不落盘、不改 cache）。
+
+        Returns:
+            通过校验的 section 名列表
+
+        Raises:
+            ValueError: 任一段校验失败时抛出
+        """
+        with self._lock:
+            candidate = self.load_runtime_config()
+            merged: List[str] = []
+            for section, section_data in data.items():
+                candidate[section] = deepcopy(section_data)
+                if section == "multimodal" and isinstance(candidate[section], dict):
+                    candidate[section]["enabled"] = True
+                _normalize_section_urls(section, candidate[section])
+                merged.append(section)
+            for section in merged:
+                try:
+                    self._validate_runtime(candidate, section)
+                except ValueError as e:
+                    raise ValueError(f"[{section}] {e}") from e
+            return merged
 
     def reset_runtime_config(self, section: Optional[str] = None) -> Dict[str, Any]:
         """恢复运行时配置默认值。
@@ -738,11 +812,17 @@ class ConfigManager:
                         raise ValueError(f"audio.{field} 格式不合法: {ac.get(field)}")
             if "token" in ac and not _VALIDATORS["token"](ac.get("token", "")):
                 raise ValueError(f"audio.token 格式不合法: {ac.get('token')}")
-            for field in ["batch_size", "segment_duration", "overlap_duration", "max_tokens", "temperature", "timeout"]:
+            for field in ["batch_size", "max_audio_chunks", "segment_duration", "overlap_duration", "max_tokens", "temperature", "timeout"]:
                 if field in ac:
                     v = _VALIDATORS.get(field)
                     if v and not v(ac[field]):
                         raise ValueError(f"audio.{field} 值不合法: {ac[field]}")
+            segment_duration = ac.get("segment_duration", DEFAULT_AUDIO_CONFIG["segment_duration"])
+            overlap_duration = ac.get("overlap_duration", DEFAULT_AUDIO_CONFIG["overlap_duration"])
+            if segment_duration <= 0:
+                raise ValueError("audio.segment_duration 必须大于 0")
+            if overlap_duration < 0 or overlap_duration >= segment_duration:
+                raise ValueError("audio.overlap_duration 必须在 [0, segment_duration) 内")
 
         elif section == "query_llm":
             qc = config.get("query_llm", {})
@@ -782,21 +862,10 @@ class ConfigManager:
     def save_chunk_config(self, data: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         """保存文档切分配置，校验后写入磁盘。"""
         with self._lock:
-            # 校验
-            for group_name, params in data.items():
-                if not isinstance(params, dict):
-                    raise ValueError(f"chunk_config.{group_name} 必须为字典")
-                for field in ["chunk_size", "chunk_overlap"]:
-                    if field in params:
-                        validator = _VALIDATORS.get(field)
-                        if validator and not validator(params[field]):
-                            raise ValueError(f"chunk_config.{group_name}.{field} 值不合法: {params[field]}")
+            self.validate_chunk_config(data)
 
             current = self.load_chunk_config()
             self._deep_merge(current, data)
-            for group_name, params in current.items():
-                if params.get("chunk_overlap", 0) >= params.get("chunk_size", 1):
-                    raise ValueError(f"chunk_config.{group_name}: chunk_overlap 必须小于 chunk_size")
 
             with open(self._chunk_config_file, "w", encoding="utf-8") as f:
                 json.dump(current, f, ensure_ascii=False, indent=2)
@@ -804,6 +873,28 @@ class ConfigManager:
             self._chunk_cache = current
             logger.info(f"Chunk config saved to {self._chunk_config_file}")
             return deepcopy(current)
+
+    def validate_chunk_config(self, data: Dict[str, Dict[str, Any]]) -> None:
+        """校验文档切分配置（不落盘）。
+
+        Raises:
+            ValueError: 校验失败时抛出
+        """
+        for group_name, params in data.items():
+            if not isinstance(params, dict):
+                raise ValueError(f"chunk_config.{group_name} 必须为字典")
+            for field in ["chunk_size", "chunk_overlap"]:
+                if field in params:
+                    validator = _VALIDATORS.get(field)
+                    if validator and not validator(params[field]):
+                        raise ValueError(f"chunk_config.{group_name}.{field} 值不合法: {params[field]}")
+
+        current = self.load_chunk_config()
+        merged = deepcopy(current)
+        self._deep_merge(merged, data)
+        for group_name, params in merged.items():
+            if params.get("chunk_overlap", 0) >= params.get("chunk_size", 1):
+                raise ValueError(f"chunk_config.{group_name}: chunk_overlap 必须小于 chunk_size")
 
     def reset_chunk_config(self) -> Dict[str, Dict[str, Any]]:
         """恢复切分配置默认值。"""
@@ -867,6 +958,14 @@ class ConfigManager:
             self._prompts_cache = None
             logger.info("Prompts config reset to defaults")
             return self.load_prompts()
+
+    def validate_prompts(self, data: Dict[str, Dict[str, str]]) -> List[str]:
+        """预校验自定义 Prompt（不落盘、不改 cache）。
+
+        Returns:
+            警告列表（缺少必要变量的项）
+        """
+        return self._validate_prompts(self._filter_prompts(data))
 
     def _validate_prompts(self, data: Dict[str, Dict[str, str]]) -> List[str]:
         """校验自定义 Prompt 包含必要变量占位符。

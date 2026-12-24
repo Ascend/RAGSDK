@@ -65,6 +65,7 @@ async def _process_audio_to_documents(file_path: str, file_size: int) -> str:
             batch_size=int(audio_cfg.get("batch_size", 5)),
             segment_duration=float(audio_cfg.get("segment_duration", 10.0)),
             overlap_duration=float(audio_cfg.get("overlap_duration", 2.0)),
+            max_audio_chunks=audio_cfg.get("max_audio_chunks"),
         )
         docs = loader.load()
         if not docs:

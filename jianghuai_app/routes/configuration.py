@@ -92,42 +92,64 @@ async def export_config():
 
 @router.post("/import_config")
 async def import_config(param: ImportConfigParam):
-    """导入完整配置文件。
+    """导入完整配置文件（原子操作）。
 
     兼容旧版仅包含运行时服务配置的 ragsdk_config.json；新版额外支持
     splitters/chunk_config 与 prompts/prompt_config。
+
+    原子性：先对全部待导入段做完整校验，任一失败则整份配置**一个字节都不写入**，
+    避免出现「音频段被拒、但 LLM 段已生效」这类部分生效的混合态。
     """
-    valid_runtime_sections = {"app", "llm", "reranker", "embedding", "multimodal", "video", "audio", "query_llm"}
-    imported = []
-    warnings = []
+    # 用 tuple 而非 set：保持固定顺序，导入日志与错误信息（哪一段先被校验到）可复现
+    valid_runtime_sections = (
+        "app", "llm", "reranker", "embedding",
+        "multimodal", "video", "audio", "query_llm",
+    )
     try:
         cfg = param.config
-        for section in valid_runtime_sections:
-            if section in cfg:
-                _config_manager.save_runtime_config(section, cfg[section])
-                imported.append(section)
 
+        runtime_payload = {
+            section: cfg[section]
+            for section in valid_runtime_sections
+            if section in cfg
+        }
         chunk_cfg = cfg.get("splitters", cfg.get("chunk_config"))
-        if chunk_cfg is not None:
-            _config_manager.save_chunk_config(chunk_cfg)
-            imported.append("splitters")
-
         prompts_cfg = cfg.get("prompts", cfg.get("prompt_config"))
-        if prompts_cfg is not None:
-            _, prompt_warnings = _config_manager.save_prompts(prompts_cfg)
-            warnings.extend(prompt_warnings)
-            imported.append("prompts")
 
-        if not imported:
+        if not runtime_payload and chunk_cfg is None and prompts_cfg is None:
             return JSONResponse(
                 status_code=HTTPStatus.BAD_REQUEST,
                 content={"error": "未识别到可导入的配置项"},
             )
 
+        # ① 全量预校验：任何一段不合法都在这里抛出，此时磁盘尚未被改动
+        if runtime_payload:
+            _config_manager.validate_runtime_config(runtime_payload)
+        if chunk_cfg is not None:
+            _config_manager.validate_chunk_config(chunk_cfg)
+        prompt_warnings = []
+        if prompts_cfg is not None:
+            prompt_warnings = _config_manager.validate_prompts(prompts_cfg)
+
+        # ② 全部通过，才开始写盘
+        imported = []
+        warnings = []
+        if runtime_payload:
+            _config_manager.import_runtime_config(runtime_payload)
+            imported.extend(runtime_payload.keys())
+        if chunk_cfg is not None:
+            _config_manager.save_chunk_config(chunk_cfg)
+            imported.append("splitters")
+        if prompts_cfg is not None:
+            _, prompt_warnings = _config_manager.save_prompts(prompts_cfg)
+            warnings.extend(prompt_warnings)
+            imported.append("prompts")
+
         clear_pipeline_cache()
         logger.info(f"[配置变更] import_config imported={imported}")
         return JSONResponse(content={"message": "ok", "imported": imported, "warnings": warnings})
     except ValueError as e:
+        logger.warning(f"[配置变更] import_config 整体拒绝（未写入任何配置）: {e}")
         return JSONResponse(status_code=HTTPStatus.BAD_REQUEST, content={"error": str(e)})
 
 
