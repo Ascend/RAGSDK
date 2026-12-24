@@ -48,7 +48,14 @@ from mx_rag.graphrag.graphs.opengauss_graph import OpenGaussGraph
 from mx_rag.graphrag.graph_conceptualizer import GraphConceptualizer
 from mx_rag.graphrag.concept_clustering import ConceptCluster
 from mx_rag.graphrag.concept_embedding import ConceptEmbedding
-from mx_rag.graphrag.graph_rag_model import GraphRAGModel
+from mx_rag.graphrag.graph_rag_model import (
+    GraphRAGModel,
+    atomic_write_json,
+    compute_triples_signature,
+    get_triple_manifest_lock,
+    triple_index_state_path,
+    write_triple_index_state,
+)
 from mx_rag.graphrag.vector_stores.vector_store_wrapper import VectorStoreWrapper
 from mx_rag.document import LoaderMng
 from mx_rag.llm import Text2TextLLM
@@ -526,8 +533,7 @@ class GraphRAGPipeline:
         return safe
 
     def _save_manifest(self, path, manifest):
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(manifest, f, ensure_ascii=False)
+        atomic_write_json(path, manifest)
 
     def _load_manifest(self, path):
         if os.path.exists(path):
@@ -565,57 +571,89 @@ class GraphRAGPipeline:
 
     def _sync_vector_store_incremental(self, current_texts, vector_store, manifest_path, batch_size, store_name,
                                        event_name=None, on_stage_progress=None):
-        manifest = self._load_manifest(manifest_path)
+        with get_triple_manifest_lock(manifest_path):
+            manifest = self._load_manifest(manifest_path)
 
-        # 只对清单中不存在的文本做增量向量化，避免全量重建和删除存量数据
-        new_texts = [t for t in current_texts if t not in manifest]
-        if not new_texts:
-            logger.info(f"{store_name}: no new texts to embed, skipping.")
+            # 只对清单中不存在的文本做增量向量化，避免全量重建和删除存量数据
+            new_texts = [t for t in current_texts if t not in manifest]
+            if not new_texts:
+                logger.info(f"{store_name}: no new texts to embed, skipping.")
+                if on_stage_progress is not None:
+                    _report_progress(on_stage_progress, event_name, 0, 0)
+                self._write_triple_index_state_if_needed(
+                    manifest_path, vector_store, manifest, current_texts
+                )
+                return
             if on_stage_progress is not None:
-                _report_progress(on_stage_progress, event_name, 0, 0)
+                _report_progress(on_stage_progress, event_name, 0, len(new_texts))
+
+            was_disabled = self._disable_auto_save(vector_store)
+
+            max_existing_id = max(manifest.values()) if manifest else -1
+            new_ids = list(range(max_existing_id + 1, max_existing_id + 1 + len(new_texts)))
+            successful_texts = []
+            successful_ids = []
+            failure = None
+
+            for start_index in range(0, len(new_texts), batch_size):
+                batch_texts = new_texts[start_index: start_index + batch_size]
+                batch_ids = new_ids[start_index: start_index + batch_size]
+                try:
+                    embeddings = self.embedding_model.embed_documents(
+                        batch_texts, batch_size=batch_size
+                    )
+                    vector_store.add(batch_ids, np.asarray(embeddings))
+                except Exception as e:
+                    logger.error(
+                        f"{store_name}: failed to embed/add vectors for batch "
+                        f"starting at {start_index}: {e}"
+                    )
+                    failure = e
+                    break
+                successful_texts.extend(batch_texts)
+                successful_ids.extend(batch_ids)
+                _report_progress(on_stage_progress, event_name, len(successful_texts), len(new_texts))
+
+            for text, vid in zip(successful_texts, successful_ids):
+                manifest[text] = vid
+
+            self._enable_auto_save_and_flush(vector_store, was_disabled)
+            self._save_manifest(manifest_path, manifest)
+            self._write_triple_index_state_if_needed(
+                manifest_path, vector_store, manifest, current_texts
+            )
+
+            if failure is not None:
+                raise RuntimeError(
+                    f"{store_name}: vector sync failed after "
+                    f"{len(successful_texts)} successful entries"
+                ) from failure
+            logger.info(f"{store_name}: embedded {len(new_texts)} new texts.")
+
+    def _write_triple_index_state_if_needed(self, manifest_path, vector_store, manifest, current_texts):
+        triple_manifest_path = getattr(self, "triples_manifest_path", None)
+        if not manifest_path or manifest_path != triple_manifest_path:
             return
-        if on_stage_progress is not None:
-            _report_progress(on_stage_progress, event_name, 0, len(new_texts))
-
-        was_disabled = self._disable_auto_save(vector_store)
-
-        max_existing_id = max(manifest.values()) if manifest else -1
-        new_ids = list(range(max_existing_id + 1, max_existing_id + 1 + len(new_texts)))
-        successful_texts = []
-        successful_ids = []
-        failure = None
-
-        for start_index in range(0, len(new_texts), batch_size):
-            batch_texts = new_texts[start_index: start_index + batch_size]
-            batch_ids = new_ids[start_index: start_index + batch_size]
-            try:
-                embeddings = self.embedding_model.embed_documents(
-                    batch_texts, batch_size=batch_size
-                )
-                vector_store.add(batch_ids, np.asarray(embeddings))
-            except Exception as e:
-                logger.error(
-                    f"{store_name}: failed to embed/add vectors for batch "
-                    f"starting at {start_index}: {e}"
-                )
-                failure = e
+        total = None
+        for attr_name in ("ntotal", "get_ntotal"):
+            attr = getattr(vector_store, attr_name, None)
+            if callable(attr):
+                try:
+                    total = int(attr())
+                    break
+                except Exception:
+                    total = None
+            elif isinstance(attr, int):
+                total = attr
                 break
-            successful_texts.extend(batch_texts)
-            successful_ids.extend(batch_ids)
-            _report_progress(on_stage_progress, event_name, len(successful_texts), len(new_texts))
-
-        for text, vid in zip(successful_texts, successful_ids):
-            manifest[text] = vid
-
-        self._enable_auto_save_and_flush(vector_store, was_disabled)
-        self._save_manifest(manifest_path, manifest)
-
-        if failure is not None:
-            raise RuntimeError(
-                f"{store_name}: vector sync failed after "
-                f"{len(successful_texts)} successful entries"
-            ) from failure
-        logger.info(f"{store_name}: embedded {len(new_texts)} new texts.")
+        if total is None:
+            total = len(manifest)
+        write_triple_index_state(
+            manifest_path,
+            len(manifest),
+            total,
+            compute_triples_signature(current_texts),
+        )
 
     def _sync_triples_chunks_store_incremental(self, triple_names_tmp):
         # 通过 manifest 跟踪已入库的 triple，只对库中不包含的元素做增量入库
@@ -640,6 +678,9 @@ class GraphRAGPipeline:
         self._save_manifest(self.triples_chunks_manifest_path, manifest)
 
     def _init_vector_db(self, batch_size, on_stage_progress=None):
+        # 图谱或 manifest 变化后必须让 GraphRAGModel 重新收集三元组/加载映射，
+        # 不能继续复用旧的稀疏 id 下标缓存。
+        self._clear_rag_model_cache()
         node_names = []
         for node, data in self.graph.get_nodes():
             if not str(node).strip():
@@ -687,8 +728,12 @@ class GraphRAGPipeline:
             self.triples_vector_store.drop_collection()
 
         for manifest_path in (self.node_manifest_path, self.triples_manifest_path, self.triples_chunks_manifest_path):
-            if os.path.exists(manifest_path):
+            if manifest_path and os.path.exists(manifest_path):
                 os.remove(manifest_path)
+        if self.triples_manifest_path:
+            state_path = triple_index_state_path(self.triples_manifest_path)
+            if os.path.exists(state_path):
+                os.remove(state_path)
 
     @validate_params(
         question=dict(validator=lambda x: isinstance(x, str) and 0 < len(x) <= TEXT_MAX_LEN,
@@ -884,7 +929,8 @@ class GraphRAGPipeline:
             retrieval_top_k=retrieval_top_k,
             reranker_top_k=reranker_top_k,
             subgraph_depth=subgraph_depth,
-            entity_extract_prompt=entity_extract_prompt
+            entity_extract_prompt=entity_extract_prompt,
+            triples_manifest_path=self.triples_manifest_path,
         )
         self._rag_model_cache = {cache_key: rag_model}
         return rag_model
