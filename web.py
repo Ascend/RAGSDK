@@ -2048,26 +2048,45 @@ def _summarize_confirm_response(resp, error: Optional[str]) -> tuple:
     details = data.get("details", [])
     remaining = data.get("remaining_files", [])
     task_running = data.get("task_status") == "running"
+
+    def _metrics(detail):
+        metrics = detail.get("metrics")
+        return metrics if isinstance(metrics, dict) else {}
+
+    def _multimodal_fallback(detail):
+        metrics = _metrics(detail)
+        parse_metrics = metrics.get("parse")
+        fallback = parse_metrics.get("multimodal_fallback") if isinstance(parse_metrics, dict) else None
+        if not fallback:
+            fallback = metrics.get("multimodal_fallback")
+        return str(fallback).strip() if fallback else ""
+
     fail_details = [d for d in details if d.get("error_info")]
     partial = [d for d in details if not d.get("error_info")
-               and ((d.get("metrics") or {}).get("visual_index_error")
-                    or (d.get("metrics") or {}).get("graph_warning"))]
+               and (_metrics(d).get("visual_index_error")
+                    or _metrics(d).get("graph_warning")
+                    or _multimodal_fallback(d))]
     success_count = len(details) - len(fail_details) - len(partial)
     msg = f"入库完成：{success_count}/{len(details)} 个文件成功"
     if fail_details:
         msg += "；失败：" + "；".join(
             f"{d.get('file', '')}: {d.get('error_info')}" for d in fail_details
         )
-    visual_partial = [d for d in partial if (d.get("metrics") or {}).get("visual_index_error")]
-    graph_partial = [d for d in partial if (d.get("metrics") or {}).get("graph_warning")]
+    visual_partial = [d for d in partial if _metrics(d).get("visual_index_error")]
+    graph_partial = [d for d in partial if _metrics(d).get("graph_warning")]
+    fallback_partial = [(d, _multimodal_fallback(d)) for d in partial if _multimodal_fallback(d)]
     if visual_partial:
         msg += "；文本已入库，视觉索引未完成：" + "；".join(
-            f"{d.get('file', '')}（{d['metrics']['visual_index_error']}）" for d in visual_partial
+            f"{d.get('file', '')}（{_metrics(d)['visual_index_error']}）" for d in visual_partial
         ) + "。修复后可回填视觉索引。"
     if graph_partial:
         msg += "；文本已入库，但图谱构建不完整：" + "；".join(
-            f"{d.get('file', '')}（{d['metrics']['graph_warning']}）" for d in graph_partial
+            f"{d.get('file', '')}（{_metrics(d)['graph_warning']}）" for d in graph_partial
         ) + "。请按告警提示处理。"
+    if fallback_partial:
+        msg += "；多模态解析已降级为普通解析：" + "；".join(
+            f"{d.get('file', '')}（{reason}）" for d, reason in fallback_partial
+        ) + "。请检查降级原因。"
     status = "error" if fail_details else "warning" if partial else "complete"
     return status, msg, details, remaining, task_running
 
@@ -4638,6 +4657,9 @@ def _render_parse_preview(files_info, skipped_files=None, task_id=None):
         if f.get("skipped"):
             st.info(f"`{fname}`：{f.get('info', '文件已在知识库中存在，已跳过')}")
             continue
+        fallback_reason = str(f.get("multimodal_fallback") or "").strip()
+        if fallback_reason:
+            st.warning(f"`{fname}`：多模态解析已降级为普通解析（{fallback_reason}）。")
         if task_id:
             occurrence = occurrences.get(fname, 0)
             occurrences[fname] = occurrence + 1

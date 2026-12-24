@@ -4,13 +4,15 @@ import asyncio
 import os
 import re
 import shutil
+import uuid
 from copy import deepcopy
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from loguru import logger
 from mx_rag.graphrag.multimodal import MultimodalConfig
+from mx_rag.graphrag.multimodal.multimodal_config import DEFAULT_OUTPUT_FOLDER
 
 from .runtime import _config_manager, _log_config_if_changed
 from .upload_utils import IMAGE_EXTENSIONS, MINERU_BATCH_EXTENSIONS, _is_audio_file
@@ -49,8 +51,18 @@ def _consumer_timeout(multimodal_config, candidate_count: int) -> int:
     return int(multimodal_config.max_wait) + http_budget + caption_budget
 
 
-def _get_multimodal_config():
-    """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例"""
+def _configured_output_root(mm_cfg: dict, override: Optional[str] = None) -> str:
+    root = override or mm_cfg.get("output_folder") or DEFAULT_OUTPUT_FOLDER
+    return os.path.abspath(root)
+
+
+def _get_multimodal_config(run_subfolder_prefix: Optional[str] = None,
+                           output_root: Optional[str] = None):
+    """从 ConfigManager 读取多模态配置，创建 MultimodalConfig 实例。
+
+    ``run_subfolder_prefix`` 非空时，在配置的输出根目录下创建本次运行专用的
+    子目录，并让 MultimodalConfig 只扫描这个新目录，避免历史批次残留污染后续请求。
+    """
     mm_cfg = _config_manager.get_multimodal_config()
     parser_servers = [
         server for server in (mm_cfg.get("parser_servers") or [mm_cfg.get("parser_server")])
@@ -70,20 +82,20 @@ def _get_multimodal_config():
         "vlm_timeout": mm_cfg.get("vlm_timeout"),
         "max_wait": mm_cfg.get("max_wait", 1800),
     })
-    output_folder = mm_cfg.get("output_folder")
-    # SecDirCheck 要求 output_folder 必须为绝对路径，将相对路径转换为绝对路径
-    if output_folder and not os.path.isabs(output_folder):
-        output_folder = os.path.abspath(output_folder)
-    # MultimodalConfig 仅在 output_folder 为空时创建默认目录，自定义路径需预先创建
-    # 否则 SecDirCheck 会因目录不存在抛出 PathNotDirException
-    if output_folder:
-        os.makedirs(output_folder, exist_ok=True)
     if not mm_cfg.get("enabled", False):
         raise ValueError("多模态解析未启用，请先在服务配置中启用并保存多模态解析配置")
     if not parser_servers:
         raise ValueError("MinerU 解析服务未配置，请先填写 MinerU 服务URL并保存")
     if not mm_cfg.get("vlm_servers") or not mm_cfg.get("vlm_model_name"):
         raise ValueError("VLM 服务未配置，请先填写 VLM 服务URL和模型名称并保存")
+    output_folder = _configured_output_root(mm_cfg, output_root)
+    if run_subfolder_prefix:
+        output_folder = os.path.join(
+            output_folder, f"{run_subfolder_prefix}_{uuid.uuid4().hex[:8]}"
+        )
+    # MultimodalConfig 构造时会执行 SecDirCheck；只扫描本次运行的新目录，
+    # 不扫描共享 output_folder 下的历史批次残留。
+    os.makedirs(output_folder, exist_ok=True)
     return MultimodalConfig(
         parser_server=mm_cfg.get("parser_server") or parser_servers[0],
         parser_servers=parser_servers,
@@ -212,7 +224,7 @@ async def _process_image_to_md(file_path):
     返回：生成的 .md 文件路径；失败时返回 None
     """
     try:
-        multimodal_config = _get_multimodal_config()
+        multimodal_config = _get_multimodal_config(run_subfolder_prefix="image_vlm")
         # 延迟导入，避免服务启动时即加载多模态依赖
         from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
         from mx_rag.graphrag.prompts.multimodal_prompt import (
@@ -438,10 +450,16 @@ def _replace_caption_preserving_image_reference(markdown: str, image_reference: 
     return markdown.replace(reference, evidence.rstrip("\n"), 1)
 
 
-async def _generate_image_semantic_description(file_path: str) -> str:
-    """为独立图片生成整图语义描述，用于补齐 MinerU 表格解析缺失的图片说明。"""
+async def _generate_image_semantic_description(file_path: str,
+                                               multimodal_config=None) -> str:
+    """为独立图片生成整图语义描述，用于补齐 MinerU 表格解析缺失的图片说明。
+
+    传入 ``multimodal_config`` 时复用调用方已隔离的配置，避免再次对共享
+    ``output_folder`` 执行递归 SecDirCheck。
+    """
     try:
-        multimodal_config = _get_multimodal_config()
+        if multimodal_config is None:
+            multimodal_config = _get_multimodal_config(run_subfolder_prefix="image_vlm")
         from mx_rag.graphrag.multimodal.vlm_inference import VLMInferenceEngine
 
         prompt = (
@@ -563,24 +581,21 @@ async def _process_image_via_mineru(file_path: str):
         成功时返回生成的 .md 文件绝对路径；失败时返回 None（由调用方降级到 VLM）
     """
     try:
-        multimodal_config = _get_multimodal_config()
-        # 图片解析专用输出目录，与文档解析输出隔离，避免文件污染
         mm_cfg = _config_manager.get_multimodal_config()
-        image_output_folder = mm_cfg.get(
-            "image_output_folder",
-            os.path.join(multimodal_config.output_folder, "images"),
+        configured_image_root = mm_cfg.get("image_output_folder")
+        if configured_image_root:
+            image_output_root = os.path.abspath(configured_image_root)
+        else:
+            image_output_root = os.path.join(_configured_output_root(mm_cfg), "images")
+        # 图片解析专用输出目录；每次运行再分配独立子目录，避免历史输出污染
+        multimodal_config = _get_multimodal_config(
+            run_subfolder_prefix="image_parse",
+            output_root=image_output_root,
         )
-        image_output_folder = os.path.abspath(image_output_folder)
-        os.makedirs(image_output_folder, exist_ok=True)
-
-        # 构造图片解析专用 config（仅覆盖 output_folder，其余参数复用）
-        from copy import deepcopy
-        image_config = deepcopy(multimodal_config)
-        image_config.output_folder = image_output_folder
 
         # 复用 DocumentParser（MinerU 客户端，已封装任务提交/轮询/下载/解压）
         from mx_rag.graphrag.multimodal.parser import DocumentParser
-        parser = DocumentParser(image_config)
+        parser = DocumentParser(multimodal_config)
         # parse() 汇总整个输出目录；独立图片只能使用本次任务返回的 Markdown。
         results = await asyncio.to_thread(list, parser.parse_stream([file_path]))
         result = next((item for item in results if item.get("input_file") == file_path), {})
@@ -611,7 +626,9 @@ async def _process_image_via_mineru(file_path: str):
         # MinerU 偶发把图片箭头/编号误转成 Mermaid flowchart，属于检索噪声。
         cleaned_content = _remove_mineru_flowchart_noise(cleaned_content)
 
-        semantic_description = await _generate_image_semantic_description(file_path)
+        semantic_description = await _generate_image_semantic_description(
+            file_path, multimodal_config=multimodal_config
+        )
         if semantic_description and semantic_description not in cleaned_content:
             cleaned_content = f"{semantic_description}\n\n{cleaned_content.strip()}"
 
@@ -747,10 +764,8 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict], on_ev
     if not candidates:
         return
 
-    import uuid as _uuid
-
     try:
-        multimodal_config = _get_multimodal_config()
+        multimodal_config = _get_multimodal_config(run_subfolder_prefix="batch_parse")
     except Exception as e:
         logger.error(f"batch MinerU config unavailable, fallback to normal parsing: {e}")
         for candidate in candidates:
@@ -763,10 +778,7 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict], on_ev
             }
         return
 
-    batch_output = os.path.join(
-        multimodal_config.output_folder, f"batch_parse_{_uuid.uuid4().hex[:8]}"
-    )
-    os.makedirs(batch_output, exist_ok=True)
+    batch_output = multimodal_config.output_folder
     file_paths = [item["file_path"] for item in candidates]
     logger.info(f"batch MinerU parsing {len(file_paths)} file(s), output={batch_output}")
 

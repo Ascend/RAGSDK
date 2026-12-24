@@ -1,10 +1,12 @@
 """Check caption request settings and bounded work against the real inference engine."""
 import asyncio
+import os
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from mx_rag.graphrag.multimodal.captioner import ImageCaptioner
@@ -29,6 +31,34 @@ class CaptionConfigTest(unittest.TestCase):
                 config = processing._get_multimodal_config()
             self.assertEqual(config.vlm_max_tokens, 768)
             self.assertEqual(config.vlm_temperature, .2)
+
+    def test_multimodal_run_subfolders_are_isolated(self):
+        from jianghuai_app import multimodal_processing as processing
+        with tempfile.TemporaryDirectory() as directory:
+            settings = dict(enabled=True, parser_server='http://localhost:8000',
+                            vlm_servers=[['http://localhost:8001/v1/chat/completions']],
+                            vlm_model_name='test-vlm', output_folder=directory)
+
+            def fake_config(**kwargs):
+                return SimpleNamespace(output_folder=kwargs['output_folder'])
+
+            with patch.object(processing._config_manager, 'get_multimodal_config',
+                              return_value=settings), \
+                    patch.object(processing, 'MultimodalConfig', side_effect=fake_config):
+                first = processing._get_multimodal_config(run_subfolder_prefix='batch_parse')
+                second = processing._get_multimodal_config(run_subfolder_prefix='batch_parse')
+                image = processing._get_multimodal_config(
+                    run_subfolder_prefix='image_parse',
+                    output_root=os.path.join(directory, 'images'),
+                )
+
+            self.assertNotEqual(first.output_folder, second.output_folder)
+            for config in (first, second):
+                prefix = os.path.join(os.path.abspath(directory), 'batch_parse_')
+                self.assertTrue(config.output_folder.startswith(prefix))
+                self.assertTrue(os.path.isdir(config.output_folder))
+            image_root = os.path.join(os.path.abspath(directory), 'images')
+            self.assertTrue(image.output_folder.startswith(os.path.join(image_root, 'image_parse_')))
 
     def test_fresh_config_leaves_room_for_input(self):
         from mx_rag.graphrag.config_manager import DEFAULT_MULTIMODAL_CONFIG, DEFAULT_QUERY_LLM_CONFIG

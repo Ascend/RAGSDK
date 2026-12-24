@@ -26,6 +26,7 @@ from mx_rag.utils.file_check import SecDirCheck
 
 SUPPORTED_IMAGE_EXTENSIONS = ["jpg", "jpeg", "png", "PNG"]
 MAX_FILE_SIZE_10M = 100 * 1024 * 1024
+DEFAULT_OUTPUT_FOLDER = os.path.join(os.path.dirname(__file__), "multimodal_output")
 # MinerU 解析输出目录的文件数上限：一个复杂 PDF 可能输出数百个图片+md 文件，
 # 且 output_folder 为共享目录不会自动清理，512 过小，调整为 10000
 MAX_OUTPUT_FILE_NUM = 10000
@@ -71,7 +72,7 @@ class MultimodalConfig:
             raise ValueError("mineru_zip_dir must be a non-empty path")
         self.mineru_zip_dir = os.path.abspath(os.path.expanduser(self.mineru_zip_dir))
         if not self.output_folder:
-            self.output_folder = os.path.join(os.path.dirname(__file__), "multimodal_output")
+            self.output_folder = DEFAULT_OUTPUT_FOLDER
             os.makedirs(self.output_folder, 0o750, exist_ok=True)
         SecDirCheck(self.output_folder, MAX_FILE_SIZE_10M, max_file_num=MAX_OUTPUT_FILE_NUM).check()
         if self.parser_servers is None:

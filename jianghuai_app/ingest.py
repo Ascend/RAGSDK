@@ -157,6 +157,10 @@ def _preview_parse_result(parse_result: dict) -> dict:
         "error_info": parse_result.get("error_info"),
         "skipped": parse_result.get("skipped", False),
     }
+    metrics = parse_result.get("metrics") or {}
+    fallback = metrics.get("multimodal_fallback") if isinstance(metrics, dict) else None
+    if fallback:
+        item["multimodal_fallback"] = str(fallback)
     if not item["error_info"] and not item["skipped"] and parse_result.get("docs"):
         item["chunks"] = [
             {"page_content": d.page_content, "metadata": d.metadata}

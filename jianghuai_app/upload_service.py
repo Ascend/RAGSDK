@@ -123,7 +123,14 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
                         f"original={file_path}, md={preprocessed_md}")
             file_path, docs = preprocessed_md, None
         else:
-            file_path, docs = await _process_multimodal_upload(file_path, file_size)
+            multimodal_fallback = {}
+            file_path, docs = await _process_multimodal_upload(
+                file_path, file_size, fallback_info=multimodal_fallback
+            )
+            fallback_reason = multimodal_fallback.get("reason")
+            if fallback_reason:
+                parse_metrics["multimodal_fallback"] = fallback_reason
+                logger.warning(f"[{filename}] 多模态解析已降级为普通解析: {fallback_reason}")
             # 长视频端到端锚点接取：进入 LV-Service 的时刻（视频分支才有；文档/图片分支为 None）
             _lv_start_ts = _LV_PARSE_START_TS.pop(original_path, None) or _LV_PARSE_START_TS.pop(file_path, None)
             if _lv_start_ts is not None:
@@ -269,11 +276,17 @@ async def _save_upload_file_to_disk(file: UploadFile, file_ext: str):
     return file_path, file_size
 
 
-async def _process_multimodal_upload(file_path: str, file_size: int):
+async def _process_multimodal_upload(file_path: str, file_size: int,
+                                     fallback_info: Optional[dict] = None):
     """多模态预处理：视频直接返回 Document 列表；图片/文档返回更新后的 file_path。
 
     返回 (file_path, docs)，docs 非 None 表示已直接生成（视频分支），跳过后续 Loader。
+    ``fallback_info`` 非 None 时，若多模态解析失败并降级为普通 Loader，会写入
+    ``{"reason": "..."}`` 供上层记录 multimodal_fallback 指标。
     """
+    def _record_fallback(reason: str) -> None:
+        if fallback_info is not None:
+            fallback_info["reason"] = str(reason)
     if not _check_multimodal_needed(file_path):
         return file_path, None
 
@@ -351,25 +364,17 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
                 return md_path, None
         # 终极兜底：ImageLoader base64 入库
         logger.warning("image-to-markdown failed, fallback to ImageLoader (base64)")
+        _record_fallback("图片多模态解析失败，已降级为 ImageLoader base64")
         return file_path, None
 
     # 文档分支：Mineru 解析 + VLM caption
     #    multimodal_prepare.extract 是同步阻塞操作，用 to_thread 避免阻塞事件循环
     try:
-        multimodal_config = _get_multimodal_config()
-        # 使用 per-file 子目录避免 output_folder 累积文件触发 SecDirCheck 限制（max 512 files）
-        # 同时避免并发解析互相污染结果
-        import uuid as _uuid
-        from copy import deepcopy as _deepcopy
-        per_file_output = os.path.join(
-            multimodal_config.output_folder, f"parse_{_uuid.uuid4().hex[:8]}"
-        )
-        os.makedirs(per_file_output, exist_ok=True)
+        # 每次解析使用独立子目录；MultimodalConfig 只扫描该新目录，历史残留不会污染本次解析
+        multimodal_config = _get_multimodal_config(run_subfolder_prefix="parse")
+        per_file_output = multimodal_config.output_folder
         try:
-            file_config = _deepcopy(multimodal_config)
-            file_config.output_folder = per_file_output
-
-            multimodal_prepare = MultimodalPrepare(file_config)
+            multimodal_prepare = MultimodalPrepare(multimodal_config)
             await asyncio.to_thread(multimodal_prepare.extract, [file_path])
             output_folder = per_file_output
             md_files = [str(p) for p in Path(output_folder).rglob("*.md")]
@@ -413,11 +418,13 @@ async def _process_multimodal_upload(file_path: str, file_size: int):
                 logger.info(f"multimodal markdown copied to: {target_md}")
                 return target_md, None
             logger.warning("multimodal parsing produced no markdown, fallback to normal parsing")
+            _record_fallback("多模态解析未产生 Markdown，已降级为普通 Loader")
         finally:
             # 清理 per-file 临时目录，防止长期累积触发 SecDirCheck 限制
             shutil.rmtree(per_file_output, ignore_errors=True)
     except Exception as e:
         logger.error(f"multimodal parsing failed, fallback to normal parsing: {e}")
+        _record_fallback(f"多模态解析失败，已降级为普通 Loader: {e}")
     return file_path, None
 
 
