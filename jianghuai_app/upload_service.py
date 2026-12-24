@@ -21,7 +21,7 @@ from .ingest import (
     _progress_file_done,
     _progress_step,
 )
-from .ingestion_service import _ingest_file
+from .ingestion_service import _ingest_file, _ingest_state
 from .multimodal_processing import (
     _check_multimodal_needed,
     _get_multimodal_config,
@@ -65,6 +65,14 @@ _LV_PARSE_START_TS: dict = {}
 # 可通过环境变量 PARSE_CONCURRENCY 调整
 PARSE_CONCURRENCY = int(os.environ.get("PARSE_CONCURRENCY", "4"))
 _parse_semaphore = asyncio.Semaphore(PARSE_CONCURRENCY)
+
+
+def _should_skip_existing_ingest(knowledge_name: str, doc_name: str,
+                                 force_reprocess: bool = False) -> bool:
+    """Skip only healthy/legacy docs; partial ingest must be retried."""
+    if force_reprocess:
+        return False
+    return _ingest_state(knowledge_name, doc_name) != "partial"
 
 
 # ── 分阶段并行：解析阶段（可并行）与入库阶段（需串行） ──
@@ -174,11 +182,19 @@ async def _parse_file_from_disk(file_path: str, file_size: int, knowledge_name: 
                         f"db_exists={db_exists}, "
                         f"force_reprocess={force_reprocess}")
             if db_exists:
-                logger.warning(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
-                               f"exists in knowledge db, skip ingest")
-                result["skipped"] = True
-                result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
-                return result
+                doc_name = os.path.basename(file_path)
+                if _should_skip_existing_ingest(knowledge_name, doc_name, force_reprocess):
+                    logger.warning(f"[_parse_file_from_disk] file {doc_name} "
+                                   f"exists in knowledge db, skip ingest")
+                    result["skipped"] = True
+                    result["info"] = "文件已在知识库中存在，已跳过处理（如需重新处理，请在上传时勾选确认）"
+                    return result
+                logger.warning(
+                    f"[_parse_file_from_disk] partial ingest detected for {doc_name}; "
+                    "will clean residue and retry instead of skipping"
+                )
+                force_reprocess = True
+                result["force_reprocess"] = True
             logger.info(f"[_parse_file_from_disk] file {os.path.basename(file_path)} "
                         f"not in knowledge db, proceed to ingest")
         else:

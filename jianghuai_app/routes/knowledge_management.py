@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from starlette.responses import JSONResponse
 
 from ..constants import DEFAULT_USER_ID
+from ..ingestion_service import _clear_knowledge_ingest_markers
 from ..pipelines import get_pipeline, remove_pipeline_cache
 from ..media_lifecycle import drop_visual_knowledge
 from ..resources import (
@@ -86,6 +87,7 @@ async def delete_knowledge_base(knowledge_name: str):
         chunk_store.drop_collection()
         # 从 pipeline 缓存移除
         remove_pipeline_cache(knowledge_name)
+        _clear_knowledge_ingest_markers(knowledge_name)
         logger.info(f"knowledge base deleted: {knowledge_name}")
     except Exception as e:
         logger.error(f"delete knowledge base failed: {e}")
