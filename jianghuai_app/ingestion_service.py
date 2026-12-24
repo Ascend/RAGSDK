@@ -8,6 +8,7 @@ import threading
 import time
 from typing import List, Optional
 
+from langchain_core.documents import Document
 from loguru import logger
 
 from mx_rag.utils import Lang
@@ -24,20 +25,40 @@ from .subgraphs import _safe_filename
 from .upload_utils import IMAGE_EXTENSIONS, VIDEO_EXTENSIONS, upload_file_dir
 
 
-# 嵌入模型输入长度兜底上限（字符数）：
-# 当前嵌入模型 bge-large-zh-v1.5 最大上下文 512 tokens，中文最坏约 1 token/字符，
-# 取 450 字符留有裕量。正常切分片段（chunk_size + 标题，一般 <450 字符）不受影响。
-# 超长片段（用户配置 chunk_size 较大 / 历史数据 / 超大表格代码块残留）先按行分片
-# 信息零丢失地适配嵌入模型上限，避免嵌入请求被服务端 400 拒绝导致整个文件入库失败
-# （tei get response failed）。
-_EMBED_MAX_TEXT_CHARS = 450
+# 超长 chunk 二次拆分默认关闭，实际生效值来自 embedding.max_input_chars。
+# 0 表示关闭；需要时由部署方显式配置字符上限（例如 450）。
+_DEFAULT_EMBED_MAX_INPUT_CHARS = 0
+_MAX_EMBED_INPUT_CHARS = 1_000_000
+
+
+def get_embedding_long_split_limit() -> int:
+    """读取 embedding.max_input_chars；0 表示关闭超长 chunk 二次拆分。"""
+    try:
+        cfg = _config_manager.get_embedding_config() or {}
+    except Exception as exc:
+        logger.warning(
+            "读取 embedding.max_input_chars 失败，默认关闭二次拆分: {}", exc,
+        )
+        return _DEFAULT_EMBED_MAX_INPUT_CHARS
+    if not isinstance(cfg, dict):
+        logger.warning("embedding 配置格式异常，默认关闭二次拆分")
+        return _DEFAULT_EMBED_MAX_INPUT_CHARS
+    value = cfg.get("max_input_chars", _DEFAULT_EMBED_MAX_INPUT_CHARS)
+    if (isinstance(value, bool) or not isinstance(value, int)
+            or value < 0 or value > _MAX_EMBED_INPUT_CHARS):
+        logger.warning(
+            "embedding.max_input_chars 配置非法({})，默认关闭二次拆分",
+            value,
+        )
+        return _DEFAULT_EMBED_MAX_INPUT_CHARS
+    return value
 
 
 def _split_long_text(text: str, max_chars: int) -> List[str]:
     """按行边界把超长文本切成 ≤max_chars 的片段（行保持完整）；单行超长时按字符硬切。
 
     与 splitter 的按行切分保持一致：表格行/代码行不拆散，仅文本超长时按行分组，
-    拼接各段可还原原文本（信息零丢失）。
+    片段包含原文本全部字符；单行硬切片段之间不会额外插入换行。
     """
     parts = []
     buf = []
@@ -45,12 +66,19 @@ def _split_long_text(text: str, max_chars: int) -> List[str]:
     for line in text.split("\n"):
         line_len = len(line) + 1  # +1 计入行间换行符
         if len(line) > max_chars:
-            # 单行超长（无行边界可用）：先清空缓冲，再按字符硬切（唯一的信息丢失点）
-            if buf:
-                parts.append("\n".join(buf))
-                buf = []
-                buf_len = 0
-            for i in range(0, len(line), max_chars):
+            # 单行超长：优先把已有短行和首个字符片段放在同一个 chunk，避免产生只有标题的空壳块。
+            buffered = "\n".join(buf) if buf else ""
+            buf = []
+            buf_len = 0
+            rest_start = 0
+            if buffered:
+                first_len = max_chars - len(buffered) - 1
+                if first_len > 0:
+                    parts.append(buffered + "\n" + line[:first_len])
+                    rest_start = first_len
+                else:
+                    parts.append(buffered)
+            for i in range(rest_start, len(line), max_chars):
                 parts.append(line[i:i + max_chars])
             continue
         if buf and buf_len + line_len > max_chars:
@@ -70,15 +98,21 @@ def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
     返回 (new_texts, new_meta)，两者长度一致（meta_data 随分片同步扩展，
     并加 part_index 标记分片序号便于追溯）。不修改入参。
     """
+    max_chars = get_embedding_long_split_limit()
+    if max_chars <= 0:
+        return list(texts), list(meta_data)
     new_texts = []
     new_meta = []
     for t, m in zip(texts, meta_data):
-        if len(t) <= _EMBED_MAX_TEXT_CHARS:
+        metadata = m or {}
+        if (len(t) <= max_chars
+                or metadata.get("split_policy") == "atomic"
+                or metadata.get("content_kind") == "image_base64"):
             new_texts.append(t)
             new_meta.append(m)
             continue
-        parts = _split_long_text(t, _EMBED_MAX_TEXT_CHARS)
-        logger.warning(f"[嵌入长度保护] 文本长度 {len(t)} 超过上限 {_EMBED_MAX_TEXT_CHARS}，"
+        parts = _split_long_text(t, max_chars)
+        logger.warning(f"[嵌入长度保护] 文本长度 {len(t)} 超过上限 {max_chars}，"
                        f"已按行分片为 {len(parts)} 段（信息零丢失，避免嵌入模型 400 拒绝）")
         for idx, part in enumerate(parts):
             new_texts.append(part)
@@ -86,6 +120,98 @@ def _guard_embed_texts(texts: List[str], meta_data: List[dict]) -> tuple:
             nm["part_index"] = idx
             new_meta.append(nm)
     return new_texts, new_meta
+
+
+def _continuation_context_prefix(content: str, metadata: Optional[dict],
+                                 max_chars: Optional[int] = None) -> str:
+    """提取标题和图片证据续段提示，供后续分片复用，避免续段丢失上下文。"""
+    metadata = metadata or {}
+    headings = []
+    saw_heading = False
+    for line in (content or "").splitlines():
+        if not line.strip():
+            if saw_heading:
+                continue
+            break
+        if line.startswith("#"):
+            headings.append(line.rstrip())
+            saw_heading = True
+            continue
+        break
+    parts = []
+    if headings:
+        heading_text = "\n".join(headings)
+        if max_chars and len(heading_text) > max(64, max_chars // 4):
+            heading_text = headings[-1][:max(64, max_chars // 4)]
+        parts.append(heading_text)
+    source_type = str(metadata.get("source_type") or metadata.get("type") or "").lower()
+    image_reference = str(metadata.get("image_reference") or "").strip()
+    ref_id = str(metadata.get("ref_id") or "").strip()
+    if source_type == "image" and (image_reference or ref_id):
+        parts.append("[图片证据续段]")
+    return "\n\n".join(parts)
+
+
+def _split_long_documents(docs: List[Document], max_chars: Optional[int] = None) -> tuple:
+    """在入库前拆分超长 Document，保证图谱与向量使用同一批片段。
+
+    max_chars=None 时读取 embedding.max_input_chars；0 表示关闭二次拆分。
+    拆分后的 Document 保留原 metadata，并增加 original_chunk_index / part_index /
+    part_total；标题和图片证据续段会复用必要的上下文前缀。
+    """
+    if max_chars is None:
+        max_chars = get_embedding_long_split_limit()
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 0:
+        raise ValueError("max_chars must be a non-negative integer")
+    if max_chars == 0:
+        return list(docs), 0
+
+    new_docs = []
+    split_doc_count = 0
+    for original_index, doc in enumerate(docs):
+        content = doc.page_content or ""
+        metadata = dict(doc.metadata or {})
+        if (len(content) <= max_chars
+                or metadata.get("split_policy") == "atomic"
+                or metadata.get("content_kind") == "image_base64"):
+            new_docs.append(doc)
+            continue
+
+        prefix = _continuation_context_prefix(content, metadata, max_chars)
+        prefix_block = f"{prefix}\n\n" if prefix else ""
+        remaining_limit = max_chars - len(prefix_block)
+        if prefix_block and remaining_limit >= max(64, max_chars // 3):
+            raw_parts = _split_long_text(content, remaining_limit)
+            parts = [raw_parts[0]] if raw_parts else []
+            for part in raw_parts[1:]:
+                if prefix and part.lstrip().startswith(prefix.strip()):
+                    parts.append(part)
+                else:
+                    parts.append(prefix_block + part)
+        else:
+            parts = _split_long_text(content, max_chars)
+
+        # 极端情况下（超长前缀回退等）再做一次硬保护，确保最终片段不超过上限。
+        guarded_parts = []
+        for part in parts:
+            if len(part) <= max_chars:
+                guarded_parts.append(part)
+            else:
+                guarded_parts.extend(_split_long_text(part, max_chars))
+        parts = guarded_parts
+        if len(parts) <= 1:
+            new_docs.append(doc)
+            continue
+
+        split_doc_count += 1
+        total_parts = len(parts)
+        for part_index, part in enumerate(parts):
+            item_metadata = dict(metadata)
+            item_metadata["original_chunk_index"] = original_index
+            item_metadata["part_index"] = part_index
+            item_metadata["part_total"] = total_parts
+            new_docs.append(Document(page_content=part, metadata=item_metadata))
+    return new_docs, split_doc_count
 
 
 def _ingest_state_paths(knowledge_name: str, doc_name: str) -> tuple:
@@ -327,6 +453,10 @@ async def _ingest_file(parse_result: dict, knowledge_name: str,
         docs = parse_result["docs"]
         input_chunk_count = len(docs)
         input_text_character_count = sum(len(text) for text in texts)
+        # 超长片段已在解析阶段通过 _split_long_documents 拆分，docs/texts/
+        # meta_data/图谱 raw_text 使用同一批片段。这里保留 _guard_embed_texts
+        # 仅作为历史数据/直接调用 SDK 的兜底，不在正常上传链路启用，避免只拆
+        # texts 而 docs 仍为长 chunk，导致图谱与向量证据不一致。
 
         # 上次进程被强杀或写库异常会留下 partial 标记；先清理本次文档的残渣，
         # 再走正常入库，避免重复节点/三元组叠加。

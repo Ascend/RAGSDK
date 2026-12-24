@@ -66,6 +66,9 @@ DEFAULT_EMBEDDING_CONFIG: Dict[str, Any] = {
     "model_name": "",
     "token": "",
     "instances": [],
+    # 超长 chunk 的二次拆分上限（字符）；默认 0 表示关闭。
+    # 仅在 embedding 输入上下文受限时主动配置，例如 450。
+    "max_input_chars": 0,
 }
 
 # —— 多模态解析默认配置 ——
@@ -225,6 +228,7 @@ DEFAULT_QUERY_LLM_CONFIG: Dict[str, Any] = {
 
 _VALIDATORS: Dict[str, Any] = {
     "max_tokens": lambda v: isinstance(v, int) and 1 <= v <= 131072,
+    "max_input_chars": lambda v: isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1000000,
     "temperature": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 2.0,
     "top_p": lambda v: isinstance(v, (int, float)) and 0.0 <= v <= 1.0,
     "timeout": lambda v: isinstance(v, (int, float)) and 1 <= v <= 7200,
@@ -668,6 +672,8 @@ class ConfigManager:
                 validator = _VALIDATORS.get(field, _VALIDATORS.get("base_url"))
                 if validator and not validator(cfg.get(field, "")):
                     raise ValueError(f"embedding.{field} 值不合法: {cfg.get(field)}")
+            if "max_input_chars" in cfg and not _VALIDATORS["max_input_chars"](cfg["max_input_chars"]):
+                raise ValueError(f"embedding.max_input_chars 值不合法: {cfg['max_input_chars']}")
             instances = cfg.get("instances") or []
             if instances:
                 if not isinstance(instances, list):

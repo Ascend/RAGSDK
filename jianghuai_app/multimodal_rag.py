@@ -44,6 +44,18 @@ _VIDEO_PLAYBACK_CACHE: Dict[str, str] = {}
 _VIDEO_SEGMENTS: Dict[str, dict] = {}
 
 
+def _stable_image_ref_id(metadata: dict, reference: str) -> str:
+    """Return a stable id for one image reference independent of split content."""
+    reference = str(reference or "").strip()
+    if reference.startswith("ref://"):
+        return reference[6:]
+    source = (metadata.get("asset_path") or metadata.get("source")
+              or metadata.get("video_path") or "source")
+    normalized_reference = reference.replace("\\", "/")
+    digest = hashlib.sha1(f"{source}|{normalized_reference}".encode("utf-8")).hexdigest()[:12]
+    return f"mm_img_{digest}"
+
+
 def _annotate_image_evidence(docs: list) -> None:
     """Attach image provenance to chunks containing a preserved evidence block."""
     for doc in docs:
@@ -70,6 +82,7 @@ def _annotate_image_evidence(docs: list) -> None:
             "type": "image", "source_type": "image", "image_reference": reference,
             "image_description": description_match.group(1).strip() if description_match else "",
         })
+        doc.metadata.setdefault("ref_id", _stable_image_ref_id(doc.metadata, reference))
 
 
 def _annotate_audio_segments(docs: list, audio_path: str) -> None:
@@ -116,6 +129,10 @@ def _source_ref_id(metadata: dict, content: str) -> str:
         if segment_index is not None:
             return f"video_{digest}_s{int(segment_index):04d}"
         return f"video_{digest}"
+    if source_type == "image":
+        reference = metadata.get("image_reference") or metadata.get("asset_url")
+        if reference:
+            return _stable_image_ref_id(metadata, str(reference))
     segment = metadata.get("segment_index", metadata.get("page", ""))
     digest = hashlib.sha1(f"{source}|{segment}|{content[:160]}".encode("utf-8")).hexdigest()[:12]
     return f"mm_{digest}"
@@ -455,6 +472,65 @@ def _rerank_sources(query: str, source_items: list, top_k: int,
             for content, score in ranked]
 
 
+def _coalesce_media_sources(contexts: list, top_k: int) -> list:
+    """Merge split parts that belong to the same media ref_id.
+
+    Long audio/video descriptions can produce multiple text chunks with the
+    same ref_id. Keep them as one source for prompt/citation purposes so a
+    single segment does not consume multiple final top_k slots or produce
+    duplicate citations. Non-media contexts are left untouched.
+    """
+    merged = []
+    positions = {}
+    for order, item in enumerate(contexts):
+        source = dict(item.get("source") or {})
+        source_type = source.get("source_type")
+        ref_id = source.get("ref_id")
+        key = (source_type, ref_id) if source_type in {"audio", "video", "image"} and ref_id else None
+        content = item.get("content") or ""
+        score = float(item.get("score") or 0)
+        metadata = source.get("metadata") or {}
+        part_index = metadata.get("part_index", source.get("part_index"))
+        if isinstance(part_index, bool) or not isinstance(part_index, int) or part_index < 0:
+            part_index = None
+        normalized = {
+            **item,
+            "content": content,
+            "score": score,
+            "source": source,
+            "_parts": [(part_index, order, content)] if content else [],
+        }
+        if key is None:
+            merged.append(normalized)
+            continue
+        if key not in positions:
+            positions[key] = len(merged)
+            merged.append(normalized)
+            continue
+
+        existing = merged[positions[key]]
+        if content and all(content != existing_part[2] for existing_part in existing["_parts"]):
+            existing["_parts"].append((part_index, order, content))
+        existing["score"] = max(existing["score"], score)
+        for field, chooser in (("start_time", min), ("end_time", max)):
+            left = existing["source"].get(field)
+            right = source.get(field)
+            if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+                existing["source"][field] = chooser(left, right)
+
+    for index, item in enumerate(merged, start=1):
+        parts = item.pop("_parts", [])
+        parts.sort(key=lambda part: (
+            part[0] is None,
+            part[0] if part[0] is not None else 0,
+            part[1],
+        ))
+        item["content"] = "\n".join(part[2] for part in parts)
+        item["citation_id"] = index
+    merged.sort(key=lambda item: item.get("score", 0), reverse=True)
+    return merged[:top_k] if top_k and top_k > 0 else merged
+
+
 def _citation_prompt(contexts: list, question: str, rag_template: str) -> str:
     """Build the evidence and presentation contract used by all query modes."""
     evidence = []
@@ -676,27 +752,36 @@ def _finalize_answer(answer: str, contexts: list) -> tuple[str, list]:
     # If the model cited an image but omitted its placeholder, add it directly
     # after the first citation marker instead of appending a detached gallery.
     missing_images = {}
+    seen_missing_image_refs = set()
     for number in sorted(used):
         source = valid[number]["source"]
         ref = source.get("ref_id")
-        if is_image_source(source) and ref and ref not in seen_refs:
+        if (is_image_source(source) and ref and ref not in seen_refs
+                and ref not in seen_missing_image_refs):
             # The answer view renders the actual bitmap; do not expose a
             # filename/placeholder alt label next to the image.
             missing_images[number] = f"![](ref://{ref})"
+            seen_missing_image_refs.add(ref)
 
     missing_audio = {}
+    seen_missing_audio_refs = set()
     for number in sorted(used):
         source = valid[number]["source"]
         ref = source.get("ref_id")
-        if source.get("source_type") == "audio" and ref and ref not in seen_audio_refs:
+        if (source.get("source_type") == "audio" and ref
+                and ref not in seen_audio_refs and ref not in seen_missing_audio_refs):
             missing_audio[number] = f"[audio:{ref}]"
+            seen_missing_audio_refs.add(ref)
 
     missing_video = {}
+    seen_missing_video_refs = set()
     for number in sorted(used):
         source = valid[number]["source"]
         ref = source.get("ref_id")
-        if source.get("source_type") == "video" and ref and ref not in seen_video_refs:
+        if (source.get("source_type") == "video" and ref
+                and ref not in seen_video_refs and ref not in seen_missing_video_refs):
             missing_video[number] = f"[video:{ref}]"
+            seen_missing_video_refs.add(ref)
 
     if missing_images:
         def add_image_after_citation(match):

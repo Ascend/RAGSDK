@@ -162,6 +162,9 @@ def load_linked_contexts(matches: list[dict], *, chunk_store=None) -> list[dict]
         preferred = ([chunk for chunk in chunks if _chunk_segment_index(chunk) == int(segment_index)]
                      if segment_index is not None else [])
         candidates = preferred or chunks
+        # 同一 segment 拆分出的 part 必须全部纳入，不能套用跨 segment 的 3 chunk 上限；
+        # 总长度仍由 MAX_LINKED_CONTEXT_CHARS 控制。
+        chunk_limit = None if preferred else MAX_CHUNKS_PER_MATCH
         selected = []
         for chunk in candidates:
             content = str(getattr(chunk, "page_content", "") or "").strip()
@@ -175,7 +178,7 @@ def load_linked_contexts(matches: list[dict], *, chunk_store=None) -> list[dict]
             selected.append(content)
             seen.add(key)
             used_chars += len(content)
-            if len(selected) >= MAX_CHUNKS_PER_MATCH:
+            if chunk_limit is not None and len(selected) >= chunk_limit:
                 break
         if selected:
             contexts.append({
