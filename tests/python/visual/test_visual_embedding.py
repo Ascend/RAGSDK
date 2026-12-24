@@ -165,3 +165,116 @@ def test_vector_dimension_change_is_rejected():
     assert client.embed_image(_image_bytes()) == [0.1, 0.2]
     with pytest.raises(VisualEmbeddingServiceError, match="维度"):
         client.embed_image(_image_bytes())
+
+@pytest.mark.parametrize("url", [
+    "http://vllm.example/v1/embeddings",
+    "http://vllm.example/v1/embeddings/",
+    "http://vllm.example/v1/embeddings?api-version=1",
+    "http://192.168.191.137/v2/infer/d0e31e7d-004e-4acd-83a1-2e8cfefeabd2/v1/embeddings",
+])
+def test_vllm_protocol_detection_accepts_gateway_prefix(url):
+    captured = []
+
+    def respond(request):
+        captured.append(request)
+        payload = json.loads(request.content)
+        assert "messages" in payload
+        assert "data" not in payload
+        assert payload["model"] == "Qwen3-VL-Embedding-2B"
+        return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+
+    settings = _settings(
+        visual_embedding_url=url,
+        visual_embedding_model_id="Qwen3-VL-Embedding-2B",
+    )
+    client = VisualEmbeddingClient(settings, transport=httpx.MockTransport(respond))
+    assert client.embed_image(_image_bytes()) == [0.1, 0.2]
+    assert str(captured[0].url) == url
+
+
+def test_prefixed_clip_url_still_uses_clip_protocol():
+    captured = []
+
+    def respond(request):
+        captured.append(request)
+        payload = json.loads(request.content)
+        assert "parameters" in payload
+        assert "data" in payload
+        assert "messages" not in payload
+        return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+
+    url = "http://gateway.example/v2/infer/demo/encode"
+    client = VisualEmbeddingClient(
+        _settings(visual_embedding_url=url),
+        transport=httpx.MockTransport(respond),
+    )
+    assert client.embed_image(_image_bytes()) == [0.1, 0.2]
+    assert str(captured[0].url) == url
+
+
+def test_explicit_vllm_protocol_overrides_url_suffix():
+    captured = []
+
+    def respond(request):
+        captured.append(request)
+        payload = json.loads(request.content)
+        assert "messages" in payload
+        assert "data" not in payload
+        return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+
+    url = "http://gateway.example/custom/infer"
+    client = VisualEmbeddingClient(
+        _settings(visual_embedding_url=url, visual_embedding_protocol="vllm"),
+        transport=httpx.MockTransport(respond),
+    )
+    assert client.embed_image(_image_bytes()) == [0.1, 0.2]
+    assert str(captured[0].url) == url
+
+
+def test_explicit_clip_protocol_overrides_url_suffix():
+    captured = []
+
+    def respond(request):
+        captured.append(request)
+        payload = json.loads(request.content)
+        assert "parameters" in payload
+        assert "data" in payload
+        assert "messages" not in payload
+        return httpx.Response(200, json={"data": [{"embedding": [0.1, 0.2]}]})
+
+    url = "http://gateway.example/v1/embeddings"
+    client = VisualEmbeddingClient(
+        _settings(visual_embedding_url=url, visual_embedding_protocol="clip"),
+        transport=httpx.MockTransport(respond),
+    )
+    assert client.embed_image(_image_bytes()) == [0.1, 0.2]
+    assert str(captured[0].url) == url
+
+
+def test_auto_protocol_failure_logs_mismatch_hint(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(
+        "jianghuai_app.visual_embedding.logger.warning",
+        lambda message, *args, **kwargs: warnings.append(message.format(*args)),
+    )
+    client = VisualEmbeddingClient(
+        _settings(visual_embedding_url="http://gateway.example/custom"),
+        transport=httpx.MockTransport(lambda request: httpx.Response(404)),
+    )
+    with pytest.raises(VisualEmbeddingServiceError):
+        client.embed_image(_image_bytes())
+    assert warnings
+    assert "visual_embedding_protocol" in warnings[0]
+    assert "clip" in warnings[0]
+
+
+def test_settings_and_config_manager_validate_protocol(tmp_path):
+    with pytest.raises(VisualEmbeddingConfigError, match="协议"):
+        _settings(visual_embedding_protocol="grpc")
+
+    manager = ConfigManager(str(tmp_path))
+    multimodal = manager.get_multimodal_config()
+    assert multimodal["visual_embedding_protocol"] == "auto"
+    multimodal["visual_embedding_protocol"] = "grpc"
+    with pytest.raises(ValueError, match="visual_embedding_protocol"):
+        manager.save_runtime_config("multimodal", multimodal)

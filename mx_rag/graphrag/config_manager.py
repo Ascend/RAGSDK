@@ -92,6 +92,7 @@ DEFAULT_MULTIMODAL_CONFIG: Dict[str, Any] = {
     "visual_embedding_model_id": "",
     "visual_embedding_token": "",
     "visual_embedding_timeout": 60,
+    "visual_embedding_protocol": "auto",
 }
 
 # —— 视频处理服务默认配置（List[Dict]，支持多实例并发） ——
@@ -743,6 +744,9 @@ class ConfigManager:
             visual_timeout = mm.get("visual_embedding_timeout", 60)
             if isinstance(visual_timeout, bool) or not isinstance(visual_timeout, (int, float)) or not 1 <= visual_timeout <= 300:
                 raise ValueError("multimodal.visual_embedding_timeout 须为 1～300 秒")
+            visual_protocol = mm.get("visual_embedding_protocol", "auto")
+            if visual_protocol not in ("auto", "vllm", "clip"):
+                raise ValueError("multimodal.visual_embedding_protocol 值不合法（可选 auto/vllm/clip）")
             # MinerU 任务级总超时（秒）；只校验存在时的取值范围
             if "max_wait" in mm:
                 max_wait = mm["max_wait"]
