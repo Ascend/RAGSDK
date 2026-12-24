@@ -13,8 +13,10 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace, ModuleType
+from typing import Optional
 from unittest.mock import Mock, patch
 
+from mx_rag.graphrag.multimodal.multimodal_config import DEFAULT_OUTPUT_FOLDER
 from unstructured.partition.md import partition_md
 
 SOURCE = Path(__file__).resolve().parents[3] / 'jianghuai_app/multimodal_processing.py'
@@ -23,10 +25,14 @@ NAMES = {
     '_html_table_to_markdown', '_strip_chain_of_thought',
     '_looks_like_real_image_reference', '_remove_standalone_markdown_images',
     '_remove_mineru_flowchart_noise', '_process_image_via_mineru',
+    '_configured_output_root', '_process_image_to_md',
+    '_trim_image_semantic_description', '_normalize_image_semantic_description',
+    '_generate_image_semantic_description',
 }
 TREE = ast.parse(SOURCE.read_text())
 NAMESPACE = dict(re=re, HTMLParser=HTMLParser, Path=Path, os=os, asyncio=asyncio,
-                 logger=Mock())
+                 Optional=Optional, DEFAULT_OUTPUT_FOLDER=DEFAULT_OUTPUT_FOLDER,
+                 IMAGE_SEMANTIC_DESCRIPTION_MAX_LEN=160, logger=Mock())
 exec(compile(ast.Module(body=[node for node in TREE.body if
      isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
      and node.name in NAMES], type_ignores=[]), str(SOURCE), 'exec'), NAMESPACE)
@@ -104,10 +110,18 @@ class TestMineruImageDetails(unittest.TestCase):
             parser_module = ModuleType('mx_rag.graphrag.multimodal.parser')
             parser_module.DocumentParser = lambda config: SimpleNamespace(
                 parse_stream=lambda files: iter([{"input_file": files[0], "md_file": str(source)}]))
-            async def description(_):
+            description_configs = []
+
+            async def description(_, multimodal_config=None):
+                description_configs.append(multimodal_config)
                 return ''  # MinerU caption alone must remain usable.
             config = SimpleNamespace(output_folder=str(source.parent))
-            values = dict(_get_multimodal_config=lambda: config,
+
+            def _isolated_config(*args, **kwargs):
+                self.assertEqual(kwargs.get('run_subfolder_prefix'), 'image_parse')
+                return config
+
+            values = dict(_get_multimodal_config=_isolated_config,
                           _config_manager=SimpleNamespace(get_multimodal_config=lambda: {}),
                           _generate_image_semantic_description=description)
             with patch.dict(NAMESPACE, values), patch.dict(sys.modules, {parser_module.__name__: parser_module}):
@@ -122,6 +136,81 @@ class TestMineruImageDetails(unittest.TestCase):
             self.assertIn(CAPTION, '\n'.join(e.text for e in elements))
             self.assertTrue(any(e.category == 'Table' and '轮胎' in e.text for e in elements))
             self.assertEqual(source.read_text(), WRAPPED + '\n' + table)
+            self.assertEqual(description_configs, [config])
+
+    def test_image_vlm_uses_isolated_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / 'standalone.png'
+            image.write_bytes(b'fake-image')
+
+            async def run(batch, idx=0):
+                return ['整图语义描述']
+
+            engine_module = ModuleType('mx_rag.graphrag.multimodal.vlm_inference')
+            engine_module.VLMInferenceEngine = lambda config: SimpleNamespace(run=run)
+            prompt_module = ModuleType('mx_rag.graphrag.prompts.multimodal_prompt')
+            prompt_module.IMAGE_INIT_PROMPT_CN = 'init'
+            prompt_module.IMAGE_FINE_PROMPT_CN = 'fine'
+
+            calls = []
+
+            def isolated_config(**kwargs):
+                calls.append(kwargs)
+                return SimpleNamespace(vlm_servers=[['http://vlm']])
+
+            modules = {
+                engine_module.__name__: engine_module,
+                prompt_module.__name__: prompt_module,
+            }
+            with patch.dict(NAMESPACE, {'_get_multimodal_config': isolated_config}), \
+                    patch.dict(sys.modules, modules):
+                output = asyncio.run(NAMESPACE['_process_image_to_md'](str(image)))
+
+            self.assertEqual(output, str(image.with_suffix('.md')))
+            self.assertEqual(calls, [{'run_subfolder_prefix': 'image_vlm'}])
+
+    def test_semantic_description_reuses_supplied_config_without_shared_scan(self):
+        async def run(batch, idx=0):
+            return ['整图语义描述']
+
+        engine_module = ModuleType('mx_rag.graphrag.multimodal.vlm_inference')
+        engine_module.VLMInferenceEngine = lambda config: SimpleNamespace(run=run)
+        config = SimpleNamespace(vlm_servers=[['http://vlm']])
+        get_config = Mock(side_effect=AssertionError('must not scan shared output root'))
+
+        with patch.dict(NAMESPACE, {
+            '_get_multimodal_config': get_config,
+            '_config_manager': SimpleNamespace(get_multimodal_config=lambda: {}),
+        }), patch.dict(sys.modules, {engine_module.__name__: engine_module}):
+            description = asyncio.run(
+                NAMESPACE['_generate_image_semantic_description'](
+                    'dummy.png', multimodal_config=config
+                )
+            )
+
+        self.assertEqual(description, '图片描述：整图语义描述')
+        get_config.assert_not_called()
+
+    def test_semantic_description_without_config_uses_isolated_dir(self):
+        async def run(batch, idx=0):
+            return ['整图语义描述']
+
+        engine_module = ModuleType('mx_rag.graphrag.multimodal.vlm_inference')
+        engine_module.VLMInferenceEngine = lambda config: SimpleNamespace(run=run)
+        calls = []
+
+        def isolated_config(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(vlm_servers=[['http://vlm']])
+
+        with patch.dict(NAMESPACE, {'_get_multimodal_config': isolated_config}), \
+                patch.dict(sys.modules, {engine_module.__name__: engine_module}):
+            description = asyncio.run(
+                NAMESPACE['_generate_image_semantic_description']('dummy.png')
+            )
+
+        self.assertEqual(description, '图片描述：整图语义描述')
+        self.assertEqual(calls, [{'run_subfolder_prefix': 'image_vlm'}])
 
 
 if __name__ == '__main__':

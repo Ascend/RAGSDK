@@ -20,7 +20,7 @@ See the Mulan PSL v2 for more details.
 
 import os
 import shutil
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from loguru import logger
 
 
@@ -131,7 +131,7 @@ class FileCheck:
         if len(path) > FileCheck.MAX_PATH_LENGTH:
             raise FileCheckError(f"Input path '{path[:FileCheck.MAX_PATH_LENGTH]}'... length over limit")
 
-        if ".." in path:
+        if any(part == ".." for part in PurePosixPath(path).parts):
             raise FileCheckError(f"there are illegal characters in path '{path}'")
 
         if check_real_path and Path(path).resolve() != Path(path).absolute():
