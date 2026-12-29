@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 import shutil
+import time
 import uuid
 from copy import deepcopy
 from html.parser import HTMLParser
@@ -27,6 +28,94 @@ _CAPTION_BASE_SECONDS = 300
 # 因此这里只做一次很短的等待：赶上它恰好结束就顺带收集异常，否则立即返回，
 # 绝不重复消耗一份完整预算。
 _STALLED_FINALIZE_SECONDS = 5.0
+
+# batch_parse_* 目录的保留时长：仅用于兜底清理异常退出（进程被杀、超时放弃）
+# 留下的中间产物。正常流程会在批次结束时自行删除，因此这里的阈值只需覆盖
+# 「同一时刻可能并存的批次」这一窗口。
+_STALE_BATCH_DIR_SECONDS = 6 * 3600
+
+
+def _rmtree_checked(path: str) -> bool:
+    """删除目录并返回是否真的删除成功。
+
+    不使用 ignore_errors=True：否则删除失败（权限、占用）会被静默吞掉，
+    调用方还会打印「已删除」的假日志，磁盘泄漏无从察觉。
+    """
+    if not path or not os.path.exists(path):
+        return False
+    try:
+        shutil.rmtree(path)
+        return True
+    except OSError as e:
+        logger.warning(f"remove batch dir failed: {path}, {e}")
+        return False
+
+
+_BATCH_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+
+
+def _persist_batch_image_assets(config, task_output: str, batch_output: str) -> int:
+    """把 batch 目录内的图片资产复制到持久化资产区。
+
+    Markdown 中的图片引用仍写成相对路径 images/<name>，而 batch_parse_* 目录
+    会在批次结束时删除；因此先复制到 <upload_file_dir>/_multimodal_assets/<批次名>，
+    保证 _infer_image_metadata 在入库和后续检索时仍能解析到原图。
+    """
+    from .upload_utils import upload_file_dir
+
+    source_root = task_output if task_output and os.path.isdir(task_output) else batch_output
+    if not source_root or not os.path.isdir(source_root):
+        return 0
+    asset_root = os.path.join(
+        upload_file_dir, "_multimodal_assets", Path(batch_output).name
+    )
+    copied = 0
+    for asset in Path(source_root).rglob("*"):
+        if not asset.is_file() or asset.suffix.lower() not in _BATCH_IMAGE_SUFFIXES:
+            continue
+        relative_asset = asset.relative_to(source_root)
+        destination = Path(asset_root) / relative_asset
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(asset, destination)
+        copied += 1
+    if copied:
+        logger.info(f"batch MinerU image assets persisted: root={asset_root}, count={copied}")
+    return copied
+
+
+def _cleanup_stale_batch_dirs(output_folder: str) -> None:
+    """清理 output_folder 下过期的 batch_parse_* 中间目录。
+
+    正常流程在批次结束时删除自己的 batch 目录，但以下情况会残留：
+    - 进程被 kill / 容器重启，finally 未执行；
+    - 消费侧超时后 producer 线程仍在后台运行，目录被跳过清理。
+
+    残留目录会持续占用磁盘（含解压出的图片资产），且其中的中间产物可能让
+    后续批次误判文件已解析，从而回退到普通 Loader 丢失图表内容。
+    这里按修改时间清理超过阈值的目录，清理失败只告警不影响主流程。
+    """
+    if not output_folder or not os.path.isdir(output_folder):
+        return
+    deadline = time.time() - _STALE_BATCH_DIR_SECONDS
+    try:
+        entries = os.listdir(output_folder)
+    except OSError as e:
+        logger.warning(f"list multimodal output folder failed: {e}")
+        return
+    for name in entries:
+        if not name.startswith("batch_parse_"):
+            continue
+        path = os.path.join(output_folder, name)
+        if not os.path.isdir(path):
+            continue
+        try:
+            if os.path.getmtime(path) > deadline:
+                continue
+        except OSError as e:
+            logger.warning(f"stat stale batch dir failed: {path}, {e}")
+            continue
+        if _rmtree_checked(path):
+            logger.info(f"removed stale batch dir: {path}")
 
 
 def _consumer_timeout(multimodal_config, candidate_count: int) -> int:
@@ -778,6 +867,13 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict], on_ev
             }
         return
 
+    # 上游已通过 run_subfolder_prefix="batch_parse" 为每次运行分配独立子目录，
+    # 解决了「历史残留污染后续批次」的问题；但旧目录不会被回收，磁盘泄漏仍在。
+    # 这里在批次开始前清理过期的 batch_parse_* 目录（按修改时间阈值）。
+    # 递归删除是阻塞 IO，放到线程中执行，避免阻塞事件循环调度。
+    await asyncio.to_thread(
+        _cleanup_stale_batch_dirs, os.path.dirname(multimodal_config.output_folder)
+    )
     batch_output = multimodal_config.output_folder
     file_paths = [item["file_path"] for item in candidates]
     logger.info(f"batch MinerU parsing {len(file_paths)} file(s), output={batch_output}")
@@ -837,6 +933,13 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict], on_ev
                     target_md = os.path.splitext(source_path)[0] + ".md"
                     try:
                         shutil.copy2(merged_md, target_md)
+                        # Markdown 中的图片引用仍使用 images/<name>，而 batch 目录
+                        # 会在批次结束时删除；参照 upload_service 的持久化约定，
+                        # 先把图片资产复制到上传目录下的 _multimodal_assets，
+                        # 供 _infer_image_metadata 在入库和后续检索时恢复 asset_path。
+                        _persist_batch_image_assets(
+                            file_config, parse_result.get("output_dir", ""), batch_output
+                        )
                         item["md_path"] = target_md
                         logger.info(
                             f"batch MinerU markdown copied: original={source_path}, "
@@ -888,52 +991,68 @@ async def _process_mineru_batch_to_markdown_stream(candidates: List[dict], on_ev
     per_item_timeout = _consumer_timeout(multimodal_config, len(candidates))
     reported_paths = set()
     stalled = False
-    while True:
-        try:
-            item = await asyncio.wait_for(result_queue.get(), timeout=per_item_timeout)
-        except asyncio.TimeoutError:
-            stalled = True
-            break
-        if item is None:
-            break
-        produced += 1
-        reported_paths.add(item.get("file_path"))
-        if item.get("md_path"):
-            matched += 1
-        yield item
-    if stalled:
-        # producer 线程无法从外部打断（阻塞在 requests.sleep 轮询中），
-        # 这里只把未返回的文件补成显式失败并返回，避免上传端永久挂起。
-        missing = [
-            candidate for candidate in candidates
-            if candidate["file_path"] not in reported_paths
-        ]
-        logger.error(
-            f"batch MinerU consumer timed out after {per_item_timeout}s, "
-            f"marking {len(missing)} file(s) as failed"
-        )
-        for candidate in missing:
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(result_queue.get(), timeout=per_item_timeout)
+            except asyncio.TimeoutError:
+                stalled = True
+                break
+            if item is None:
+                break
             produced += 1
-            yield {
-                "candidate": candidate,
-                "file_path": candidate["file_path"],
-                "md_path": "",
-                "server": "",
-                "error": f"MinerU batch timed out after {per_item_timeout}s",
-            }
-    # 收尾 producer_task。
-    # - 非 stalled：producer 已投递哨兵并即将返回，正常 await 即可（与改动前
-    #   一致，异常会在这里抛出）。
-    # - stalled：线程仍在后台跑且无法打断，异常已由 _record_producer_outcome
-    #   记录，因此只等一个很短的窗口，不再消耗第二份完整预算（否则失败响应
-    #   会被成倍延迟）。
-    if stalled:
-        await asyncio.wait({producer_task}, timeout=_STALLED_FINALIZE_SECONDS)
+            reported_paths.add(item.get("file_path"))
+            if item.get("md_path"):
+                matched += 1
+            yield item
+        if stalled:
+            # producer 线程无法从外部打断（阻塞在 requests.sleep 轮询中），
+            # 这里只把未返回的文件补成显式失败并返回，避免上传端永久挂起。
+            missing = [
+                candidate for candidate in candidates
+                if candidate["file_path"] not in reported_paths
+            ]
+            logger.error(
+                f"batch MinerU consumer timed out after {per_item_timeout}s, "
+                f"marking {len(missing)} file(s) as failed"
+            )
+            for candidate in missing:
+                produced += 1
+                yield {
+                    "candidate": candidate,
+                    "file_path": candidate["file_path"],
+                    "md_path": "",
+                    "server": "",
+                    "error": f"MinerU batch timed out after {per_item_timeout}s",
+                }
+        # 收尾 producer_task。
+        # - 非 stalled：producer 已投递哨兵并即将返回，正常 await 即可（与改动前
+        #   一致，异常会在这里抛出）。
+        # - stalled：线程仍在后台跑且无法打断，异常已由 _record_producer_outcome
+        #   记录，因此只等一个很短的窗口，不再消耗第二份完整预算（否则失败响应
+        #   会被成倍延迟）。
+        if stalled:
+            await asyncio.wait({producer_task}, timeout=_STALLED_FINALIZE_SECONDS)
+            if not producer_task.done():
+                logger.warning(
+                    "batch MinerU producer still running in background after consumer timeout; "
+                    "its output will be ignored"
+                )
+        else:
+            await producer_task
+        logger.info(f"batch MinerU matched markdown: {matched}/{produced}")
+    finally:
+        # 清理本批次中间产物：markdown 已复制到源文件同目录、图片资产已持久化到
+        # _multimodal_assets，batch 目录内的解压内容不再需要。不清理会持续占用
+        # 磁盘，且残留目录会让后续批次误判为「已解析」而回退到普通 Loader。
+        # 放在 finally 中，保证消费侧取消、生成器提前关闭或 await producer_task
+        # 抛异常时仍执行清理；producer 线程可能仍在后台运行（stalled 路径），
+        # 此时目录可能被写入，因此仅在 producer 已结束时清理，否则留给下次启动
+        # 的过期清理兜底。
         if not producer_task.done():
             logger.warning(
-                "batch MinerU producer still running in background after consumer timeout; "
-                "its output will be ignored"
+                "batch MinerU producer still running; skip removing batch dir, "
+                f"left for stale cleanup: {batch_output}"
             )
-    else:
-        await producer_task
-    logger.info(f"batch MinerU matched markdown: {matched}/{produced}")
+        elif _rmtree_checked(batch_output):
+            logger.info(f"removed batch dir: {batch_output}")
