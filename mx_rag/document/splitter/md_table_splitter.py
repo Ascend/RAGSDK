@@ -133,8 +133,19 @@ class MarkdownTableSplitter(TextSplitter):
             if selected_data:
                 sub_table = "\n".join([header_line, sep_line] + selected_data)
                 chunks.append(sub_table)
-                # 计算下一轮起始索引
-                next_start = end_idx - self.chunk_overlap
+                if end_idx >= total_data_num:
+                    # 数据已全部消费，无需再为下一分片预留重叠，避免尾部重复分片
+                    break
+                # 计算下一轮起始索引：chunk_overlap 是字符预算，需从尾部按行回退，
+                # 不能直接当作行数（否则重叠字符数被成倍放大或丢失）
+                next_start = end_idx
+                overlap_len = 0
+                while next_start > start_idx:
+                    row_len = len(data_lines[next_start - 1])
+                    if overlap_len + row_len > self.chunk_overlap:
+                        break
+                    overlap_len += row_len
+                    next_start -= 1
                 if next_start <= start_idx:
                     next_start = end_idx
                 start_idx = next_start
