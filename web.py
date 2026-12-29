@@ -2342,6 +2342,29 @@ def _do_test_connection(endpoint: str, payload: dict, render: bool = True):
     return result
 
 
+def _pop_instance_and_shift_test_results(instances_key: str, result_prefix: str,
+                                         index: int) -> None:
+    """删除指定实例，并把后续实例的测试结果 key 依次前移，避免结果错位。
+
+    测试结果按索引存放在 session_state[f"{result_prefix}_{i}"]，
+    删除第 index 个实例后，原 index+1..n-1 的实例会前移一位，对应结果
+    必须同步前移，否则后续实例会显示上一个实例的测试结果。
+    """
+    instances = st.session_state.get(instances_key, [])
+    if index < 0 or index >= len(instances):
+        return
+    instances.pop(index)
+    last = len(instances) - 1
+    for j in range(index, last + 1):
+        src = f"{result_prefix}_{j + 1}"
+        dst = f"{result_prefix}_{j}"
+        if src in st.session_state:
+            st.session_state[dst] = st.session_state.pop(src)
+        else:
+            st.session_state.pop(dst, None)
+    st.session_state.pop(f"{result_prefix}_{last + 1}", None)
+
+
 def _render_url_instances(label: str,
                           urls_key: str,
                           state_prefix: str,
@@ -2384,8 +2407,8 @@ def _render_url_instances(label: str,
         with c_del:
             if len(st.session_state[urls_key]) > 1:
                 if st.button("删除", key=f"del_{state_prefix}_{cfg_ver}_{i}", use_container_width=True):
-                    st.session_state[urls_key].pop(i)
-                    st.session_state.pop(f"{state_prefix}_test_result_{i}", None)
+                    _pop_instance_and_shift_test_results(
+                        urls_key, f"{state_prefix}_test_result", i)
                     st.rerun()
 
         result = st.session_state.get(f"{state_prefix}_test_result_{i}")

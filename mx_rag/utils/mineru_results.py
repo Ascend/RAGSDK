@@ -40,7 +40,7 @@ class MineruResultStore:
             if temporary and os.path.exists(temporary):
                 os.unlink(temporary)
 
-    def save(self, content, input_file, server, task_id):
+    def save(self, content, input_file, server, task_id, started_at=None):
         record_id = uuid.uuid4().hex
         directory = self.root / record_id
         directory.mkdir(parents=True, exist_ok=False)
@@ -55,6 +55,11 @@ class MineruResultStore:
             "size": len(content),
             "status": "downloaded",
             "error": "",
+            # 解析开始时间（UTC ISO8601）：由调用方在提交任务前记录。
+            # 结束时间在 finish() 中补齐，二者之差即该文件的解析耗时。
+            "parse_started_at": started_at or "",
+            "parse_finished_at": "",
+            "parse_duration_seconds": None,
         }
         self._atomic_write(directory / "metadata.json", json.dumps(
             metadata, ensure_ascii=False, indent=2).encode("utf-8"))
@@ -70,11 +75,37 @@ class MineruResultStore:
             raise ValueError("Invalid MinerU result metadata")
         return metadata
 
-    def finish(self, record_id, error):
+    def finish(self, record_id, error, finished_at=None):
         metadata = self.get(record_id)
-        metadata.update(status="error" if error else "parsed", error=error)
+        finished = finished_at or datetime.now(timezone.utc).isoformat()
+        metadata.update(status="error" if error else "parsed", error=error,
+                        parse_finished_at=finished)
+        # 耗时由起止时间戳推导，避免依赖调用方传入的秒数（进程中断时仍可算出）
+        started = metadata.get("parse_started_at") or ""
+        metadata["parse_duration_seconds"] = self._duration_seconds(started, finished)
         self._atomic_write(self._path(record_id, "metadata.json"), json.dumps(
             metadata, ensure_ascii=False, indent=2).encode("utf-8"))
+
+    @staticmethod
+    def _duration_seconds(started_at, finished_at):
+        """由两个 ISO8601 时间戳计算耗时（秒）；任一缺失或非法时返回 None。
+
+        对 naive 时间戳按 UTC 补齐时区，避免 naive/aware 混合相减抛 TypeError
+        被静默吞掉导致耗时丢失。
+        """
+        if not started_at or not finished_at:
+            return None
+        try:
+            started = datetime.fromisoformat(started_at)
+            finished = datetime.fromisoformat(finished_at)
+        except (TypeError, ValueError):
+            return None
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        if finished.tzinfo is None:
+            finished = finished.replace(tzinfo=timezone.utc)
+        seconds = (finished - started).total_seconds()
+        return round(seconds, 3) if seconds >= 0 else None
 
     def archive(self, record_id):
         metadata = self.get(record_id)
