@@ -1,9 +1,43 @@
 """Streamlit panel for persisted MinerU ZIP results."""
 
+from datetime import datetime, timezone
 from functools import partial
 
 import requests
 import streamlit as st
+
+
+def _to_local_text(value):
+    """把 UTC ISO8601 时间戳转为本地时区 `YYYY-MM-DD HH:MM:SS`；非法值返回空串。"""
+    if not value or not isinstance(value, str):
+        return ""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _format_duration(archive_item):
+    """生成「耗时时长(分钟):x.xx  开始~结束」文本；无时间信息时返回空串。
+
+    旧记录（本次改动前保存）没有起止时间，此时不展示该行，避免出现空值或 0。
+    """
+    started = _to_local_text(archive_item.get("parse_started_at"))
+    finished = _to_local_text(archive_item.get("parse_finished_at"))
+    seconds = archive_item.get("parse_duration_seconds")
+    if not started and not finished and seconds is None:
+        return ""
+    if isinstance(seconds, (int, float)) and seconds >= 0:
+        duration_text = f"{seconds / 60:.2f}"
+    else:
+        duration_text = "未知"
+    line = f"耗时时长(分钟):{duration_text}"
+    if started or finished:
+        line += f"  {started or '未知'}~{finished or '解析未完成'}"
+    return line
 
 
 def _download_zip(base_url, record_id):
@@ -68,6 +102,9 @@ def render_mineru_results(request, api_base):
                                       archive_item["status"], archive_item["status"])
                 st.write(f"状态：{archive_status}；大小：{archive_item['size']:,} 字节")
                 st.text(f"任务 ID：{archive_item['task_id']}\n服务：{archive_item['server']}\n记录 ID：{archive_id}")
+                duration_line = _format_duration(archive_item)
+                if duration_line:
+                    st.text(duration_line)
                 if archive_item.get("error"):
                     st.warning(archive_item["error"])
                 download_column, delete_column = st.columns(2)

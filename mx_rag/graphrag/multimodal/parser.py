@@ -25,6 +25,7 @@ import tempfile
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -211,7 +212,11 @@ class DocumentParser:
             if self._config.save_mineru_zip:
                 try:
                     store = MineruResultStore(self._config.mineru_zip_dir)
-                    record_id, zip_path = store.save(resp.content, input_file, server, task_id)
+                    # 记录解析开始时间（提交任务前），供记录页展示耗时
+                    started_iso = datetime.fromtimestamp(
+                        start_time, timezone.utc).isoformat()
+                    record_id, zip_path = store.save(
+                        resp.content, input_file, server, task_id, started_at=started_iso)
                     result.update(zip_file=zip_path, zip_record_id=record_id)
                     logger.info("MinerU ZIP saved: input={}, task_id={}, path={}",
                                 input_file, task_id, zip_path)

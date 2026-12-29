@@ -1,6 +1,7 @@
 """Run with pytest; no model, vector database, or live MinerU is required."""
 import importlib.util
 import io
+import json
 import shutil
 import sys
 import types
@@ -246,6 +247,67 @@ def test_config_persistence_and_validation(tmp_path, monkeypatch, parser_modules
     restored = module.ConfigManager(str(tmp_path)).get_multimodal_config()
     assert restored['save_mineru_zip'] is True
     assert restored['mineru_zip_dir'] == './mineru_results'
+
+
+def test_parse_duration_recorded_from_timestamps(tmp_path):
+    """解析耗时由起止时间戳推导，供记录页展示「耗时时长(分钟)」。"""
+    store = MineruResultStore(tmp_path)
+    record_id, _ = store.save(b'zip', 'a.pdf', 'http://mineru', 'task',
+                              started_at='2026-12-14T06:00:00+00:00')
+    store.finish(record_id, '', finished_at='2026-12-14T07:15:23+00:00')
+    metadata = store.get(record_id)
+    assert metadata['parse_started_at'] == '2026-12-14T06:00:00+00:00'
+    assert metadata['parse_finished_at'] == '2026-12-14T07:15:23+00:00'
+    assert metadata['parse_duration_seconds'] == 4523.0
+    assert metadata['status'] == 'parsed'
+    # 列表接口需带上耗时字段，前端才能渲染
+    assert store.list_records()['items'][0]['parse_duration_seconds'] == 4523.0
+
+
+def test_parse_duration_missing_start_degrades_gracefully(tmp_path):
+    """未传开始时间（如旧调用方）时耗时为 None，不应抛异常。"""
+    store = MineruResultStore(tmp_path)
+    record_id, _ = store.save(b'zip', 'a.pdf', 'http://mineru', 'task')
+    store.finish(record_id, 'boom', finished_at='2026-12-14T07:15:23+00:00')
+    metadata = store.get(record_id)
+    assert metadata['parse_duration_seconds'] is None
+    assert metadata['status'] == 'error'
+
+
+@pytest.mark.parametrize('started,finished', [
+    ('bad', '2026-12-14T07:15:23+00:00'),
+    ('2026-12-14T07:15:23+00:00', 'bad'),
+    ('2026-12-14T07:15:23+00:00', '2026-12-14T06:00:00+00:00'),  # 结束早于开始
+])
+def test_duration_seconds_rejects_invalid_input(tmp_path, started, finished):
+    assert MineruResultStore._duration_seconds(started, finished) is None
+
+
+@pytest.mark.parametrize('started,finished', [
+    ('2026-12-14T06:00:00', '2026-12-14T07:15:23'),                      # 两端均为 naive
+    ('2026-12-14T06:00:00', '2026-12-14T07:15:23+00:00'),                # naive + aware
+    ('2026-12-14T06:00:00+00:00', '2026-12-14T07:15:23'),                # aware + naive
+])
+def test_duration_seconds_normalizes_naive_timestamps(tmp_path, started, finished):
+    """naive/aware 混合时间戳应按 UTC 归一化后计算，避免 TypeError 丢耗时。"""
+    assert MineruResultStore._duration_seconds(started, finished) == 4523.0
+
+
+def test_legacy_record_without_duration_still_listed(tmp_path):
+    """本次改动前保存的记录没有耗时字段，必须仍能正常列出与下载。"""
+    store = MineruResultStore(tmp_path)
+    legacy = tmp_path / ('d' * 32)
+    legacy.mkdir()
+    (legacy / 'result.zip').write_bytes(b'zip')
+    (legacy / 'metadata.json').write_text(json.dumps({
+        'record_id': 'd' * 32, 'file_name': 'old.pdf', 'input_file': '/in/old.pdf',
+        'server': 'http://mineru', 'task_id': 't', 'created_at': '2026-12-01T00:00:00+00:00',
+        'size': 3, 'status': 'parsed', 'error': '',
+    }), encoding='utf-8')
+    data = store.list_records()
+    assert data['total'] == 1
+    assert data['items'][0]['file_name'] == 'old.pdf'
+    assert data['items'][0].get('parse_duration_seconds') is None
 
 
 def test_parse_tuple_compatibility(tmp_path, monkeypatch, parser_modules):
