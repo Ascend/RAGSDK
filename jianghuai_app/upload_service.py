@@ -4,15 +4,20 @@ import asyncio
 import os
 import shutil
 import time
+import uuid
 from http import HTTPStatus
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import UploadFile
 from loguru import logger
 from mx_rag.graphrag.multimodal import MultimodalPrepare
 
-from .archive_processing import _plan_archive_parse, _recursive_extract
+from .archive_processing import (
+    MAX_ARCHIVE_TOTAL_SIZE,
+    _plan_archive_parse,
+    _recursive_extract,
+)
 from .audio_processing import _process_audio_to_documents
 from .documents import _load_and_split_documents, _log_split_chunks, _prepare_texts_and_metadata, _annotate_media_documents
 from .ingest import (
@@ -70,6 +75,23 @@ _LV_PARSE_START_TS: dict = {}
 # 可通过环境变量 PARSE_CONCURRENCY 调整
 PARSE_CONCURRENCY = int(os.environ.get("PARSE_CONCURRENCY", "4"))
 _parse_semaphore = asyncio.Semaphore(PARSE_CONCURRENCY)
+
+
+def _allocate_unique_name(dest_fn: str, used_names: set) -> str:
+    """为目标文件名分配唯一名称（小写不敏感），并登记到 used_names。
+
+    同名（内容不同）时追加序号：a.pdf → a_1.pdf → a_2.pdf。
+    用于跨压缩包 / 与同批普通文件避让重名，避免后写入覆盖先写入的内容。
+    """
+    candidate = dest_fn
+    if candidate.lower() in used_names:
+        stem, suffix = os.path.splitext(dest_fn)
+        seq = 1
+        while f"{stem}_{seq}{suffix}".lower() in used_names:
+            seq += 1
+        candidate = f"{stem}_{seq}{suffix}"
+    used_names.add(candidate.lower())
+    return candidate
 
 
 def _should_skip_existing_ingest(knowledge_name: str, doc_name: str,
@@ -565,6 +587,126 @@ async def _extract_archive(file: UploadFile, knowledge_name: str, ingest_mode: s
             shutil.rmtree(temp_dir, ignore_errors=True)
 
     return results, pending_parse_results
+
+
+async def _expand_archive_to_candidates(file: UploadFile, base_index: int = 0,
+                                        progress_id: Optional[str] = None,
+                                        reserved_names: Optional[set] = None) -> tuple:
+    """把压缩包展开为「候选文件列表」，供两阶段（流式会话）解析流程复用。
+
+    与 `_extract_archive` 的区别：本函数只做「解压 + 规划 + 拷贝到上传目录」，
+    不执行解析与入库，返回的每个候选与 `/upload_file_session` 中普通文件的候选结构一致，
+    由调用方统一交给 `_run_upload_file_session` 并行解析、逐文件确认入库。
+
+    压缩包内不受支持的文件类型（如 .json/.tsv）直接忽略，不产生候选也不报错，
+    仅通过 skipped 列表回传，便于前端提示「已忽略 N 个不支持的文件」。
+
+    Args:
+        file: 上传的压缩包（zip/tar/gz/tgz）。
+        base_index: 候选起始序号，用于与同批次其他文件的展示顺序保持一致。
+        progress_id: 进度任务 id，透传给 _progress_step 使「解压压缩包」阶段可见。
+        reserved_names: 已占用的目标文件名（小写），用于跨压缩包/与同批普通文件
+            避让重名，避免后解压的覆盖先写入的内容。
+
+    Returns:
+        (candidates, skipped, error_info)：
+          candidates: [{index, _upload_index, filename, file_path, file_size, from_archive}]
+          skipped:    [{file, reason}] —— 被忽略的不支持/重复文件
+          error_info: 解压失败时的错误信息，成功为 None
+    """
+    candidates: List[dict] = []
+    skipped: List[dict] = []
+    archive_name = file.filename
+    # 临时目录由服务端命名，避免客户端文件名参与路径拼接
+    temp_dir = os.path.join(upload_file_dir, "_temp_archive", uuid.uuid4().hex)
+    os.makedirs(temp_dir, exist_ok=True)
+    # 保留原始文件名（仅做路径归属校验后取 basename）：
+    # .gz 单文件解压时内层文件名取自压缩包自身的 stem，若这里统一改名为
+    # archive.gz，解压产物会变成没有扩展名的 archive，后续扩展名校验必然失败。
+    safe_archive_name = os.path.basename(archive_name.replace("\\", "/")) or "archive"
+    archive_path = os.path.join(temp_dir, safe_archive_name)
+    try:
+        # 流式写盘：压缩包本身可能很大（视频/图片素材包），
+        # 一次性 read() 会把整个包读进内存，容易 OOM。
+        # 复用视频分支的流式写入（分块 + 大小上限），上限放宽到压缩包限制。
+        try:
+            await _save_upload_file_stream(file, archive_path,
+                                           max_size=MAX_ARCHIVE_TOTAL_SIZE)
+        except ValueError as e:
+            raise UploadError(HTTPStatus.BAD_REQUEST, str(e))
+        file.file.close()
+
+        _progress_step(
+            progress_id,
+            stage="解压压缩包",
+            current_file=archive_name,
+            message=f"正在解压压缩包：{archive_name}",
+        )
+        # 安全校验 + 递归解压（支持嵌套压缩包与目录结构，安全限制跨层累计）
+        _recursive_extract(archive_path, temp_dir, 0)
+
+        extracted_files = []
+        for root, _dirs, files in os.walk(temp_dir):
+            for fname in sorted(files):
+                fpath = os.path.join(root, fname)
+                if os.path.abspath(fpath) == os.path.abspath(archive_path):
+                    continue
+                extracted_files.append(fpath)
+
+        if not extracted_files:
+            return [], [], f"压缩包 {archive_name} 内无可支持的文件"
+
+        # 解析规划：内容去重（跨嵌套层）+ 目标文件名预分配（防并行重名竞态）；
+        # 不支持的类型在此被过滤进 skipped_files
+        parse_plans, skipped_files = _plan_archive_parse(extracted_files)
+        for item in skipped_files:
+            skipped.append({"file": item.get("file"), "reason": item.get("error_info")})
+
+        # 包内文件全部为不支持类型（或全部内容重复）时，明确报错而非静默返回空候选，
+        # 否则调用方会误判为「解压成功但无文件」，用户看不到任何原因
+        if not parse_plans:
+            return [], skipped, (
+                f"压缩包 {archive_name} 内无可支持的文件"
+                f"（共 {len(extracted_files)} 个文件，已忽略 {len(skipped)} 个）"
+            )
+
+        upload_dir_abs = os.path.abspath(upload_file_dir)
+        # 跨压缩包 / 与同批普通文件避让重名：_plan_archive_parse 只在本包内去重，
+        # 同批两个压缩包含同名文件、或压缩包与普通文件同名时，后写入会覆盖先写入，
+        # 导致两个候选指向同一路径、内容丢一份。这里在拷贝前统一分配唯一目标名。
+        used_names = set(reserved_names or ())
+        for offset, (src_path, dest_fn) in enumerate(parse_plans):
+            dest_fn = _allocate_unique_name(dest_fn, used_names)
+            dest_path = os.path.abspath(os.path.normpath(os.path.join(upload_file_dir, dest_fn)))
+            if not dest_path.startswith(upload_dir_abs):
+                skipped.append({"file": dest_fn, "reason": "非法文件路径，已忽略"})
+                continue
+            dest_dir = os.path.dirname(dest_path)
+            if dest_dir and not os.path.exists(dest_dir):
+                os.makedirs(dest_dir, exist_ok=True)
+            if os.path.abspath(src_path) != os.path.abspath(dest_path):
+                shutil.copy2(src_path, dest_path)
+            candidates.append({
+                "index": base_index + offset,
+                "_upload_index": base_index + offset,
+                "filename": dest_fn,
+                "file_path": dest_path,
+                "file_size": os.path.getsize(dest_path),
+                "from_archive": archive_name,
+            })
+
+        logger.info(
+            f"archive expanded: archive={archive_name}, candidates={len(candidates)}, "
+            f"skipped={len(skipped)}"
+        )
+        return candidates, skipped, None
+    except UploadError as e:
+        return [], skipped, e.error_info
+    except Exception as e:
+        logger.exception(f"解压压缩包 {archive_name} 失败: {e}")
+        return [], skipped, f"解压失败: {e}"
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 async def _upload_file_from_path(src_path: str, knowledge_name: str, original_name: str = None):

@@ -211,13 +211,20 @@ def _video_result_to_documents(result: VideoSummaryResult) -> List[Document]:
     return docs
 
 
-async def _save_upload_file_stream(file: UploadFile, dest_path: str) -> int:
+async def _save_upload_file_stream(file: UploadFile, dest_path: str,
+                                   max_size: int = None) -> int:
     """流式写入上传文件到磁盘，返回文件总字节数。
 
     分块读取避免一次性加载大文件到内存，每块 1MB。
     优化点：任何异常（超限 / IO 错误 / 上传中断）均清理已写入的部分文件，
     避免大文件残留；文档示例仅在超限时清理（§2.3.3 超限清理/临时文件按需清理）。
+
+    Args:
+        file: 上传文件对象。
+        dest_path: 目标路径。
+        max_size: 大小上限（字节）。默认沿用视频上限；压缩包等场景可传更大值。
     """
+    limit = max_size if max_size is not None else VIDEO_MAX_FILE_SIZE
     total_size = 0
     try:
         with open(dest_path, "wb") as f:
@@ -226,9 +233,9 @@ async def _save_upload_file_stream(file: UploadFile, dest_path: str) -> int:
                 if not chunk:
                     break
                 total_size += len(chunk)
-                if total_size > VIDEO_MAX_FILE_SIZE:
+                if total_size > limit:
                     raise ValueError(
-                        f"File size exceeds limit ({VIDEO_MAX_FILE_SIZE} bytes)"
+                        f"File size exceeds limit ({limit} bytes)"
                     )
                 f.write(chunk)
         # 写入完成后显式置为 644，确保 NFS 对端（视频服务可能是不同用户）可读

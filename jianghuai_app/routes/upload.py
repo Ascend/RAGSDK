@@ -33,6 +33,7 @@ from ..multimodal_processing import (
 from ..parse_progress import PARSE_HIGH_AUTO, PARSE_HIGH_SESSION, ParseProgressTracker
 from ..runtime import _config_manager
 from ..upload_service import (
+    _expand_archive_to_candidates,
     _extract_archive,
     _parse_file_from_disk,
     _parse_semaphore,
@@ -396,6 +397,38 @@ async def _run_upload_file_session(task_id: str, candidates: List[dict],
     """后台解析会话：每完成一个文件就放入 pending，供前端确认入库。"""
     result_queue = asyncio.Queue()
     parse_tasks = []
+    # 压缩包内候选的解析完成情况：按 from_archive 汇总，待包内全部候选
+    # 解析结束后再触发压缩包本身的进度完成，避免「解压成功即完成」的
+    # 进度与真实解析结果不符。
+    archive_pending = {}
+    for candidate in candidates:
+        archive_name = candidate.get("from_archive")
+        if archive_name:
+            archive_pending.setdefault(archive_name, {"total": 0, "done": 0, "failed": 0})
+            archive_pending[archive_name]["total"] += 1
+
+    def _record_archive_item_done(candidate: dict, success: bool) -> None:
+        archive_name = candidate.get("from_archive")
+        if not archive_name or archive_name not in archive_pending:
+            return
+        stat = archive_pending[archive_name]
+        stat["done"] += 1
+        if not success:
+            stat["failed"] += 1
+        if stat["done"] < stat["total"]:
+            return
+        # 包内候选全部解析结束，此时才标记压缩包完成/失败
+        archive_pending.pop(archive_name, None)
+        _progress_file_done(
+            progress_id,
+            filename=archive_name,
+            success=stat["failed"] == 0,
+            message=(
+                f"压缩包解析完成：{stat['total']} 个文件"
+                if stat["failed"] == 0
+                else f"压缩包解析完成：{stat['total']} 个文件，{stat['failed']} 个失败"
+            ),
+        )
 
     async def _parse_candidate(candidate: dict, preprocessed_md: Optional[str] = None) -> dict:
         filename = candidate["filename"]
@@ -418,6 +451,7 @@ async def _run_upload_file_session(task_id: str, candidates: List[dict],
                     success=result.get("error_info") is None,
                     message=result.get("error_info") or f"解析完成：{filename}",
                 )
+                _record_archive_item_done(candidate, result.get("error_info") is None)
                 return result
         except Exception as e:
             logger.exception(f"pipeline parse stage failed for {filename}: {e}")
@@ -427,6 +461,7 @@ async def _run_upload_file_session(task_id: str, candidates: List[dict],
                 success=False,
                 message=f"解析失败: {e}",
             )
+            _record_archive_item_done(candidate, False)
             return {
                 "filename": filename,
                 "_upload_index": candidate.get("index", 10 ** 9),
@@ -558,12 +593,83 @@ async def upload_file_session(files: List[UploadFile] = File(...),
         }
 
     candidates = []
+    archive_skipped = []
+    # 已占用的目标文件名（小写）：普通文件与压缩包展开共用，避免同批同名覆盖
+    reserved_names = set()
     for idx, file in enumerate(files):
         file.filename = _repair_filename_encoding(file.filename)
         filename = file.filename
+        # 压缩包分支：解压后把包内「受支持类型」的文件展开为独立候选，
+        # 与普通文件一同进入并行解析 → 逐文件确认入库流程；
+        # 包内不受支持的类型（如 .json/.tsv）直接忽略，仅记录提示。
+        if _is_archive_file(filename):
+            _progress_step(
+                progress_id,
+                stage="解压压缩包",
+                current_file=filename,
+                message=f"正在解压压缩包：{filename}",
+            )
+            # base_index 用「已收集候选数」而非外层文件序号 idx：
+            # 压缩包会展开出多个候选，若用 idx，包内第 2 个文件会与下一个
+            # 普通文件撞号，前端按 index 排序/定位时会出现错位。
+            try:
+                archive_candidates, skipped_items, archive_error = await _expand_archive_to_candidates(
+                    file, base_index=len(candidates), progress_id=progress_id,
+                    reserved_names=reserved_names,
+                )
+            except Exception as e:
+                # 兜底：_expand_archive_to_candidates 内部已捕获 UploadError 与
+                # 一般异常，但解压库可能抛出未预期异常（如磁盘满、权限错误）。
+                # 不兜底会让整个 /upload_file_session 请求 500，同批其他文件
+                # 也无法提交，用户只看到「服务器内部错误」。
+                logger.exception(f"expand archive failed: {filename}, {e}")
+                archive_candidates, skipped_items, archive_error = [], [], f"解压失败: {e}"
+            archive_skipped.extend(skipped_items)
+            if archive_error:
+                parse_result = {
+                    "filename": filename,
+                    "_upload_index": idx,
+                    "error_info": f"解析失败: {archive_error}",
+                }
+                _pending_add_parse_result(task_id, parse_result)
+                _progress_file_done(
+                    progress_id,
+                    filename=filename,
+                    success=False,
+                    message=parse_result["error_info"],
+                )
+            elif not archive_candidates:
+                # 解压成功但包内没有受支持的文件：给出明确提示而非静默成功
+                parse_result = {
+                    "filename": filename,
+                    "_upload_index": idx,
+                    "error_info": f"解析失败: 压缩包内无可支持的文件"
+                                  f"（已忽略 {len(skipped_items)} 个不支持的文件）",
+                }
+                _pending_add_parse_result(task_id, parse_result)
+                _progress_file_done(
+                    progress_id,
+                    filename=filename,
+                    success=False,
+                    message=parse_result["error_info"],
+                )
+            else:
+                candidates.extend(archive_candidates)
+                # 登记展开出的文件名，供后续压缩包/普通文件避让重名
+                for item in archive_candidates:
+                    reserved_names.add(os.path.basename(item["filename"]).lower())
+                # 不在此处标记压缩包完成：包内候选的实际解析尚未开始，
+                # 由 _run_upload_file_session 在包内候选全部解析结束后汇总触发，
+                # 避免「解压成功即完成」的进度与真实解析结果不符。
+                _progress_step(
+                    progress_id,
+                    stage="解压压缩包",
+                    current_file=filename,
+                    message=f"压缩包解压完成：{len(archive_candidates)} 个文件待解析"
+                            + (f"，已忽略 {len(skipped_items)} 个不支持的文件" if skipped_items else ""),
+                )
+            continue
         try:
-            if _is_archive_file(filename):
-                raise UploadError(HTTPStatus.BAD_REQUEST, "流水线解析暂不支持压缩包，请使用普通上传流程")
             file_ext = _validate_upload_extension(filename)
             _progress_step(
                 progress_id,
@@ -588,11 +694,15 @@ async def upload_file_session(files: List[UploadFile] = File(...),
                 finally:
                     file.file.close()
             candidates.append({
-                "index": idx,
+                # 与压缩包分支保持一致：index 取「已收集候选数」，
+                # 保证展开后的候选序号全局唯一且连续
+                "index": len(candidates),
+                "_upload_index": len(candidates),
                 "filename": filename,
                 "file_path": file_path,
                 "file_size": file_size,
             })
+            reserved_names.add(os.path.basename(filename).lower())
         except UploadError as e:
             parse_result = {
                 "filename": filename,
@@ -638,4 +748,6 @@ async def upload_file_session(files: List[UploadFile] = File(...),
     return JSONResponse(content={
         "task_id": task_id,
         "message": "解析任务已启动",
+        # 压缩包内被忽略的不支持文件，供前端提示，不影响任务本身
+        "archive_skipped": archive_skipped,
     })
